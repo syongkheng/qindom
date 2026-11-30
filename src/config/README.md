@@ -9,7 +9,8 @@ No routes. Process-wide settings: which env file is loaded, environment flags, t
 | `db/connection.ts` | `DB_CLIENT`, `DB_PORT` (3306) and `readDbConnection()`: `DB_URL` / `DB_USER` / `DB_PW` / `DB_NAME`, read on call. Missing `DB_URL` throws (no silent `localhost`). Shared by the app, `migrate.ts` and `knexfile.ts`.                                                                                 |
 | `db/mysql.ts`      | The app's knex instance + default-exported `KnexSqlUtilities` (`import db from "config/db/mysql.js"`), and `initializeDatabase()` (boot: logs host/db/user, `SELECT 1`, optional `RUN_MIGRATIONS=true`, exits on failure).                                                                            |
 | `cors.ts`          | `parseAllowedOrigins(ALLOWED_ORIGINS)`, `requireAllowedOrigins` (boot: empty/blank → throws) and `createCorsOptions(origins)`: exact-match allow-list, credentials, methods `GET,POST,OPTIONS`, 204 preflight; requests without `Origin` pass; a foreign origin → `Exceptions.ForbiddenAccess` (403). |
-| `crashGuard.ts`    | `installCrashGuard()`: process-level `uncaughtException` / `unhandledRejection` listeners that log and keep the process running (see below). Installed at the top of `index.ts`.                                                                                                                      |
+| `crashGuard.ts`    | `installCrashGuard()`: process-level `uncaughtException` / `unhandledRejection` listeners that log, hand the error to the crash alert and keep the process running (see below). Installed at the top of `index.ts`.                                                                                   |
+| `crashAlert.ts`    | The crash guard's Telegram path: `setupCrashAlerts(db)` (index.ts, once the DB is up), `alertCrash` (what the guard calls; a no-op before setup), `createCrashAlerter` (dedupe + cap, never throws), `buildCrashAlertHtml`. Sends only in prd with a bot token.                                       |
 
 ## Which env file is loaded
 
@@ -44,10 +45,20 @@ server    Environment: <APP_ENV> (env file: <.env | .env.dev>)
 
 ## Crash guard (log and keep serving)
 
-`installCrashGuard()` (user decision C2, 2026-11-26) registers `uncaughtException` and `unhandledRejection` listeners. An error that escapes every handler while serving (a stream or event callback nobody awaits, a forgotten promise) is written to the PM2 error log as one `crashGuard` line, `[uncaughtException|unhandledRejection] process kept running: <message>` followed by the stack, and **the process does not exit**. It isn't sent to Telegram: the Telegram alerts are rendered from a request log and sent to the chats `RestRequestLogger` resolves per request, and a process-level error has neither.
+`installCrashGuard()` (user decision C2, 2026-11-26) registers `uncaughtException` and `unhandledRejection` listeners. An error that escapes every handler while serving (a stream or event callback nobody awaits, a forgotten promise) is written to the PM2 error log as one `crashGuard` line, `[uncaughtException|unhandledRejection] process kept running: <message>` followed by the stack, and **the process does not exit**. It is then also sent to Telegram (user decision X1, 2026-11-27, see below).
 
 Trade-off, chosen deliberately: Node's default (exit, then PM2 restarts) guarantees a clean state but drops every in-flight request and every camera WebSocket, and a request that triggers the bug repeatedly can keep the API down in a restart loop. Keeping the process alive means one bad request can't stop other clients, but the state after an uncaught exception isn't guaranteed (a half-finished operation, a leaked socket or timer). So:
 
 - the guard is a backstop, not error handling: every known un-awaited callback still has its own `try`/`.catch` (camera WS `guard()`, RestRequestLogger's flush, tgimage streams, bot `polling_error`), and each `crashGuard` line in the PM2 log is a bug to fix where it happened;
 - boot failures still exit: `startServer().catch(… process.exit(1))` (missing `JWT_SECRET` / `ALLOWED_ORIGINS`, …) and `initializeDatabase()`'s exit when the DB is unreachable at boot, so PM2's restart loop and deploy.sh's health check still catch a broken deploy;
 - if the process ends up unhealthy anyway, `GET /connectivity` (deploy.sh's health check) or a manual `pm2 restart` is the way out.
+
+### Telegram alert (`crashAlert.ts`)
+
+The request-log alerts can't carry a process-level error (they are rendered from a request log and sent to the chats `RestRequestLogger` resolves per request), so the guard has its own send path:
+
+- **Who:** every subscribed chat (active `tb_tg_stats_whitelist` rows with a `telegram_chat_id`, `TelegramLogSubscriptionService.listSubscribedChatIdsCached`), like request errors, which also ignore the per-module toggles. Sent with `sendTelegramHtml`.
+- **When:** only when `IS_PRD` and `AWENSE_CDN_TELEGRAM_BOT_TOKEN` is set (the token is read on every crash; blank = unset), and only after `setupCrashAlerts(db)` ran in the `listen` callback. A crash during boot, before that, is only logged. Dev crashes stay in the console.
+- **What:** `🚨 Process error (kept running)`, the event type, `APP_ENV`, the message (≤ 500 code points) and the stack (≤ 1500 code points) in a `<pre>`. Text goes through the same best-effort scrubbing as the PM2 lines (`redactTextForLog` + emails masked) and is escaped.
+- **How often:** the same event type + message at most once per `CRASH_ALERT_DEDUPE_WINDOW_MS` (5 min), and at most `CRASH_ALERT_MAX_PER_WINDOW` (10) alerts per 5 min in total, so a crash loop (even one whose message carries an id) can't flood the chat. Suppressed repeats are still in the PM2 log, one line each.
+- **Never makes things worse:** the PM2 line is written first; the alert is fire-and-forget (the send's rejection is caught and logged as a `crashAlert` warning), the synchronous part is wrapped in `try`/`catch` and not re-entrant, and the guard wraps both the logger and the alert, because an exception thrown inside an `uncaughtException` listener would end the process. So a failed send never throws, never becomes an unhandled rejection, and can't loop back into the guard (any other error raised by the send path is bounded by the dedupe and the cap).

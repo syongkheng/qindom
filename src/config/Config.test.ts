@@ -8,6 +8,22 @@ import { DB_PORT, readDbConnection } from "./db/connection.js";
 import { EventEmitter } from "node:events";
 import { createCorsOptions, parseAllowedOrigins, requireAllowedOrigins } from "./cors.js";
 import { CRASH_GUARD_TAG, describeCrash, installCrashGuard } from "./crashGuard.js";
+import {
+  alertCrash,
+  buildCrashAlertHtml,
+  CRASH_ALERT_DEDUPE_WINDOW_MS,
+  CRASH_ALERT_MAX_PER_WINDOW,
+  CRASH_ALERT_MESSAGE_MAX_CHARS,
+  CRASH_ALERT_STACK_MAX_CHARS,
+  crashAlertsEnabled,
+  createCrashAlerter,
+  resetCrashAlerts,
+  setupCrashAlerts,
+  truncateText,
+} from "./crashAlert.js";
+import type KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
+import { TELEGRAM_BOT_TOKEN_ENV } from "../utils/TelegramUtilities.js";
+import { clearTelegramLogSubscriptionCaches } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { BaseException, ForbiddenAccessException } from "../exceptions/AppExceptions.js";
 
 const SRC_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -169,7 +185,11 @@ describe("crashGuard (C2)", () => {
   function setup() {
     const target = new EventEmitter();
     const logged: { tag: string; message: string }[] = [];
-    installCrashGuard(target, (tag, message) => logged.push({ tag, message }));
+    installCrashGuard(
+      target,
+      (tag, message) => logged.push({ tag, message }),
+      () => undefined,
+    );
     return { target, logged };
   }
 
@@ -204,6 +224,374 @@ describe("crashGuard (C2)", () => {
   test("index.ts installs the guard; boot failures still exit 1", () => {
     const index = readFileSync(join(SRC_DIR, "index.ts"), "utf8");
     assert.match(index, /^installCrashGuard\(\);$/m);
+    assert.match(index, /^\s+setupCrashAlerts\(db\);$/m, "crash alerts are registered once the DB is up");
     assert.match(index, /startServer\(\)\.catch\([\s\S]*process\.exit\(1\)/);
+  });
+});
+
+/** Lets the fire-and-forget `.catch` of a rejected send run. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Runs `fn` with the bot token set (or unset), restoring it afterwards. */
+async function withBotToken(token: string | undefined, fn: () => unknown) {
+  const previous = process.env[TELEGRAM_BOT_TOKEN_ENV];
+  if (token === undefined) delete process.env[TELEGRAM_BOT_TOKEN_ENV];
+  else process.env[TELEGRAM_BOT_TOKEN_ENV] = token;
+  try {
+    await fn();
+  } finally {
+    if (previous === undefined) delete process.env[TELEGRAM_BOT_TOKEN_ENV];
+    else process.env[TELEGRAM_BOT_TOKEN_ENV] = previous;
+  }
+}
+
+describe("crash alerts (X1)", () => {
+  function alerter(options: { enabled?: boolean; send?: (html: string) => Promise<void> } = {}) {
+    const sent: string[] = [];
+    const warned: string[] = [];
+    let clock = 1_000_000;
+    const alert = createCrashAlerter({
+      isEnabled: () => options.enabled ?? true,
+      send:
+        options.send ??
+        (async (html) => {
+          sent.push(html);
+        }),
+      warn: (_tag, message) => warned.push(message),
+      now: () => clock,
+    });
+    return { alert, sent, warned, advance: (ms: number) => (clock += ms) };
+  }
+
+  test("the guard sends one alert with the event type, message and stack, after the PM2 line", () => {
+    const target = new EventEmitter();
+    const order: string[] = [];
+    const { alert, sent } = alerter();
+    installCrashGuard(
+      target,
+      () => order.push("log"),
+      (type, error) => {
+        order.push("alert");
+        alert(type, error);
+      },
+    );
+    const error = new Error("stream blew up");
+    target.emit("uncaughtException", error);
+    assert.deepEqual(order, ["log", "alert"]);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /<code>uncaughtException<\/code>/);
+    assert.match(sent[0], /Message: <code>stream blew up<\/code>/);
+    assert.match(sent[0], /<pre>Error: stream blew up\n {4}at /);
+
+    target.emit("unhandledRejection", "plain reason");
+    assert.equal(sent.length, 2);
+    assert.match(sent[1], /<code>unhandledRejection<\/code>/);
+    assert.doesNotMatch(sent[1], /<pre>/, "no stack for a non-Error reason");
+  });
+
+  test("a failed send (rejection or synchronous throw) is swallowed and logged as a warning", async () => {
+    const rejecting = alerter({ send: () => Promise.reject(new Error("telegram down")) });
+    assert.doesNotThrow(() => rejecting.alert("uncaughtException", new Error("boom")));
+    await settle();
+    assert.deepEqual(rejecting.warned, ["Crash alert not sent: telegram down"]);
+
+    const throwing = alerter({
+      send: () => {
+        throw new Error("sync failure");
+      },
+    });
+    assert.doesNotThrow(() => throwing.alert("uncaughtException", new Error("boom")));
+    assert.deepEqual(throwing.warned, ["Crash alert failed: sync failure"]);
+  });
+
+  test("a failing send never reaches the guard again: no unhandled rejection, no second alert", async () => {
+    const target = new EventEmitter();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let sends = 0;
+      const { alert } = alerter({
+        send: () => {
+          sends++;
+          return Promise.reject(new Error("telegram down"));
+        },
+      });
+      installCrashGuard(target, () => undefined, alert);
+      target.emit("uncaughtException", new Error("boom"));
+      await settle();
+      assert.equal(sends, 1);
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("a throwing logger or alert can't make the guard throw (that would end the process)", () => {
+    const target = new EventEmitter();
+    let alerted = 0;
+    installCrashGuard(
+      target,
+      () => {
+        throw new Error("logger broke");
+      },
+      () => {
+        alerted++;
+        throw new Error("alert broke");
+      },
+    );
+    assert.doesNotThrow(() => target.emit("uncaughtException", new Error("boom")));
+    assert.equal(alerted, 1, "the alert still runs when the logger throws");
+  });
+
+  test("re-entry while alerting (a send that crashes synchronously into the guard) sends once", () => {
+    let alert: (type: "uncaughtException", error: unknown) => void = () => undefined;
+    let sends = 0;
+    ({ alert } = alerter({
+      send: async () => {
+        sends++;
+        alert("uncaughtException", new Error("from inside the send"));
+      },
+    }));
+    alert("uncaughtException", new Error("boom"));
+    assert.equal(sends, 1);
+  });
+
+  test("dedupe: the same type + message once per window; another message or type still goes out", () => {
+    const { alert, sent, advance } = alerter();
+    alert("uncaughtException", new Error("loop"));
+    alert("uncaughtException", new Error("loop"));
+    advance(CRASH_ALERT_DEDUPE_WINDOW_MS - 1);
+    alert("uncaughtException", new Error("loop"));
+    assert.equal(sent.length, 1);
+    alert("unhandledRejection", new Error("loop"));
+    alert("uncaughtException", new Error("other"));
+    assert.equal(sent.length, 3);
+    advance(1);
+    alert("uncaughtException", new Error("loop"));
+    assert.equal(sent.length, 4, "sent again once the window has passed");
+  });
+
+  test("cap: at most CRASH_ALERT_MAX_PER_WINDOW alerts per window, even with varying messages", () => {
+    const { alert, sent, advance } = alerter();
+    for (let i = 0; i < CRASH_ALERT_MAX_PER_WINDOW + 5; i++) alert("uncaughtException", new Error(`id ${i}`));
+    assert.equal(sent.length, CRASH_ALERT_MAX_PER_WINDOW);
+    advance(CRASH_ALERT_DEDUPE_WINDOW_MS);
+    alert("uncaughtException", new Error("after the window"));
+    assert.equal(sent.length, CRASH_ALERT_MAX_PER_WINDOW + 1);
+  });
+
+  test("disabled (dev, or no bot token): nothing is sent", () => {
+    const { alert, sent } = alerter({ enabled: false });
+    alert("uncaughtException", new Error("boom"));
+    assert.deepEqual(sent, []);
+  });
+
+  test("crashAlertsEnabled: only prd with a bot token (blank = unset)", async () => {
+    await withBotToken("123:abc", () => {
+      assert.equal(crashAlertsEnabled(true), true);
+      assert.equal(crashAlertsEnabled(false), false);
+    });
+    await withBotToken("", () => assert.equal(crashAlertsEnabled(true), false));
+    await withBotToken(undefined, () => assert.equal(crashAlertsEnabled(true), false));
+  });
+
+  test("alert HTML: escaped, emails masked, message and stack truncated", () => {
+    const error = new Error(`<b>bad</b> & "x" for alice@example.com ${"m".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}`);
+    error.stack = `Error: top\n${"s".repeat(CRASH_ALERT_STACK_MAX_CHARS * 2)}`;
+    const html = buildCrashAlertHtml("uncaughtException", error, "prd");
+    assert.match(html, /Env: <code>prd<\/code>/);
+    assert.match(html, /&lt;b&gt;bad&lt;\/b&gt; &amp; "x"/);
+    assert.doesNotMatch(html, /alice@example\.com/);
+    const stack = html.slice(html.indexOf("<pre>") + "<pre>".length, html.indexOf("</pre>"));
+    assert.equal(Array.from(stack).length, CRASH_ALERT_STACK_MAX_CHARS + 1, "cut + truncation mark");
+    assert.ok(stack.endsWith("…"));
+  });
+
+  test("truncateText counts code points and leaves short text alone", () => {
+    assert.equal(truncateText("abc", 3), "abc");
+    assert.equal(truncateText("😀😀😀", 2), "😀😀…");
+  });
+
+  describe("setupCrashAlerts → subscribed chats via sendTelegramHtml (fetch stubbed)", () => {
+    const fakeDb = {
+      raw: async () => [
+        { telegram_user_id: 1, telegram_chat_id: 111 },
+        { telegram_user_id: 2, telegram_chat_id: 222 },
+      ],
+    } as unknown as KnexSqlUtilities;
+
+    async function run(isPrd: boolean, token: string | undefined, fetchImpl: typeof fetch) {
+      const chatIds: number[] = [];
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        chatIds.push(JSON.parse(String(init?.body)).chat_id);
+        return fetchImpl(input, init);
+      }) as typeof fetch;
+      clearTelegramLogSubscriptionCaches();
+      try {
+        await withBotToken(token, async () => {
+          setupCrashAlerts(fakeDb, { isPrd });
+          alertCrash("uncaughtException", new Error(`setup test ${isPrd} ${token}`));
+          await settle();
+          await settle();
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+        resetCrashAlerts();
+        clearTelegramLogSubscriptionCaches();
+      }
+      return chatIds;
+    }
+
+    const ok = (async () => new Response("{}", { status: 200 })) as typeof fetch;
+
+    test("prd + token: every subscribed chat gets the alert", async () => {
+      assert.deepEqual(await run(true, "123:abc", ok), [111, 222]);
+    });
+
+    test("dev, or no token: no send", async () => {
+      assert.deepEqual(await run(false, "123:abc", ok), []);
+      assert.deepEqual(await run(true, undefined, ok), []);
+    });
+
+    test("Telegram answering 500 is swallowed", async () => {
+      const failing = (async () => new Response("{}", { status: 500 })) as typeof fetch;
+      assert.deepEqual(await run(true, "123:abc", failing), [111, 222]);
+    });
+
+    test("before setup (boot, DB not up yet) alertCrash is a no-op", () => {
+      resetCrashAlerts();
+      assert.doesNotThrow(() => alertCrash("uncaughtException", new Error("early")));
+    });
+  });
+});
+
+describe("crash alerts (X1): edge cases", () => {
+  function alerter(isEnabled: () => boolean = () => true, warn?: (tag: string, message: string) => void) {
+    const sent: string[] = [];
+    const warned: string[] = [];
+    let clock = 5_000_000;
+    let failNext = false;
+    const alert = createCrashAlerter({
+      isEnabled,
+      send: async (html) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("telegram down");
+        }
+        sent.push(html);
+      },
+      warn: warn ?? ((_tag, message) => warned.push(message)),
+      now: () => clock,
+    });
+    return { alert, sent, warned, advance: (ms: number) => (clock += ms), rejectOnce: () => (failNext = true) };
+  }
+
+  test("a throwing isEnabled is swallowed and logged; the next alert still goes out", () => {
+    let throwOnce = true;
+    const { alert, sent, warned } = alerter(() => {
+      if (throwOnce) {
+        throwOnce = false;
+        throw new Error("env read broke");
+      }
+      return true;
+    });
+    assert.doesNotThrow(() => alert("uncaughtException", new Error("boom")));
+    assert.deepEqual(warned, ["Crash alert failed: env read broke"]);
+    alert("uncaughtException", new Error("boom"));
+    assert.equal(sent.length, 1, "the re-entry flag is reset after a failure");
+  });
+
+  test("alerts skipped while disabled don't count towards dedupe or the cap", () => {
+    let enabled = false;
+    const { alert, sent } = alerter(() => enabled);
+    for (let i = 0; i < CRASH_ALERT_MAX_PER_WINDOW + 2; i++) alert("uncaughtException", new Error("loop"));
+    assert.equal(sent.length, 0);
+    enabled = true;
+    alert("uncaughtException", new Error("loop"));
+    assert.equal(sent.length, 1);
+  });
+
+  test("deduplicated repeats don't use up the per-window cap", () => {
+    const { alert, sent } = alerter();
+    for (let i = 0; i < CRASH_ALERT_MAX_PER_WINDOW * 3; i++) alert("uncaughtException", new Error("same"));
+    assert.equal(sent.length, 1);
+    for (let i = 1; i < CRASH_ALERT_MAX_PER_WINDOW; i++) alert("uncaughtException", new Error(`distinct ${i}`));
+    assert.equal(sent.length, CRASH_ALERT_MAX_PER_WINDOW);
+    alert("uncaughtException", new Error("one too many"));
+    assert.equal(sent.length, CRASH_ALERT_MAX_PER_WINDOW);
+  });
+
+  test("a message dropped by the cap is not marked as sent: it goes out once the window has passed", () => {
+    const { alert, sent, advance } = alerter();
+    for (let i = 0; i < CRASH_ALERT_MAX_PER_WINDOW; i++) alert("uncaughtException", new Error(`id ${i}`));
+    alert("uncaughtException", new Error("capped"));
+    assert.equal(sent.length, CRASH_ALERT_MAX_PER_WINDOW);
+    advance(CRASH_ALERT_DEDUPE_WINDOW_MS);
+    alert("uncaughtException", new Error("capped"));
+    assert.equal(sent.length, CRASH_ALERT_MAX_PER_WINDOW + 1);
+    assert.match(sent.at(-1)!, /Message: <code>capped<\/code>/);
+  });
+
+  test("a rejected send with a throwing warn logger still produces no unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { alert, rejectOnce } = alerter(
+        () => true,
+        () => {
+          throw new Error("logger broke");
+        },
+      );
+      rejectOnce();
+      assert.doesNotThrow(() => alert("unhandledRejection", new Error("boom")));
+      await settle();
+      await settle();
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("alert HTML redacts secrets by field name, like the PM2 lines", () => {
+    const html = buildCrashAlertHtml(
+      "unhandledRejection",
+      new Error('bad body {"password":"hunter2","token":"tok-123","email":"bob@example.com"}'),
+      "prd",
+    );
+    assert.doesNotMatch(html, /hunter2/);
+    assert.doesNotMatch(html, /tok-123/);
+    assert.doesNotMatch(html, /bob@example\.com/);
+    assert.match(html, /REDACTED/);
+  });
+
+  test("alert HTML: an Error without a stack and a non-Error reason have no <pre> block", () => {
+    const noStack = new Error("no stack here");
+    noStack.stack = undefined;
+    const html = buildCrashAlertHtml("uncaughtException", noStack, "prd");
+    assert.match(html, /Message: <code>no stack here<\/code>/);
+    assert.doesNotMatch(html, /<pre>/);
+
+    const fromObject = buildCrashAlertHtml("unhandledRejection", { toString: () => "<obj>" }, "prd");
+    assert.match(fromObject, /Message: <code>&lt;obj&gt;<\/code>/);
+    assert.doesNotMatch(fromObject, /<pre>/);
+  });
+
+  test("message at exactly the limit is not truncated; one over is", () => {
+    const exact = buildCrashAlertHtml("uncaughtException", "x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS), "prd");
+    assert.ok(exact.includes(`<code>${"x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}</code>`));
+    const over = buildCrashAlertHtml("uncaughtException", "x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS + 1), "prd");
+    assert.ok(over.includes(`<code>${"x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}…</code>`));
+  });
+
+  test("installCrashGuard's default alert is alertCrash (no-op before setupCrashAlerts)", () => {
+    resetCrashAlerts();
+    const target = new EventEmitter();
+    const logged: string[] = [];
+    installCrashGuard(target, (_tag, message) => logged.push(message));
+    assert.doesNotThrow(() => target.emit("uncaughtException", new Error("early boot")));
+    assert.equal(logged.length, 1);
   });
 });

@@ -16,7 +16,13 @@ import {
   toPackingItemDto,
   toPublicItineraryDto,
 } from "./Itinerary.service.js";
-import { agendaColumns, bookingColumns, noteColumns, packingColumns } from "./ItinerarySave.service.js";
+import {
+  agendaColumns,
+  bookingColumns,
+  itineraryColumns,
+  noteColumns,
+  packingColumns,
+} from "./ItinerarySave.service.js";
 import {
   normaliseCityRaw,
   validateAgendaItemBody,
@@ -660,11 +666,26 @@ describe("column mappers: absent = unchanged, sent blank = NULL", () => {
     );
   });
 
-  test("agenda: 0 has always meant 'not set' for budget / duration / day", () => {
+  test("I5: an agenda budget / duration of 0 is a real amount and stored as 0; day 0 still means 'not set'", () => {
     const cols = agendaCols({ budget: 0, durationInHours: 0, day: 0 });
-    assert.equal(cols.budget, null);
-    assert.equal(cols.duration_in_hours, null);
+    assert.strictEqual(cols.budget, 0);
+    assert.strictEqual(cols.duration_in_hours, 0);
     assert.equal(cols.day, null);
+    // The GET's DECIMAL strings round-trip as 0 too (snake_case duration included).
+    const fromGet = agendaCols({ budget: "0.00", duration_in_hours: "0.00" });
+    assert.strictEqual(fromGet.budget, 0);
+    assert.strictEqual(fromGet.duration_in_hours, 0);
+    // Blank still clears, absent still leaves the column alone.
+    assert.equal(agendaCols({ budget: "", durationInHours: null }).budget, null);
+    assert.equal(agendaCols({ budget: "", durationInHours: null }).duration_in_hours, null);
+    assert.equal(agendaCols({ title: "x" }).budget, undefined);
+    assert.equal(agendaCols({ title: "x" }).duration_in_hours, undefined);
+  });
+
+  test("I5: trip start / end date 0 still means 'not set' (NULL)", () => {
+    const cols = itineraryColumns(validateUpdateBody({ startDate: 0, endDate: 0 }));
+    assert.equal(cols.start_date, null);
+    assert.equal(cols.end_date, null);
   });
 
   test("agenda: date cleared without a day → unscheduled (day NULL too); a day that was sent is kept", () => {
@@ -1346,6 +1367,33 @@ describe("HTTP /itinerary", () => {
     assert.equal(row.budget, null);
     assert.equal(row.title, "Agenda 101", "round-tripped values are written unchanged");
     assert.equal(row.category, "food");
+  });
+
+  test("I5: a budget / duration of 0 is stored as 0 and the GET returns 0 (update and create)", async () => {
+    reset();
+    const upd = await call("POST", "/s10/update", {
+      user: ALICE,
+      body: { agendaItems: [{ id: 101, budget: 0, durationInHours: 0 }] },
+    });
+    assert.equal(upd.status, 200);
+    const row = fake.tables().tb_travel_agenda_item.find((r) => r.id === 101)!;
+    assert.strictEqual(row.budget, 0);
+    assert.strictEqual(row.duration_in_hours, 0);
+    const { json } = await call("GET", "/s10", { user: ALICE });
+    const item = json.data.agendaItems.find((i: Row) => i.id === 101);
+    assert.strictEqual(item.budget, 0);
+    assert.strictEqual(item.duration_in_hours, 0);
+
+    const created = await call("POST", "/", {
+      user: ALICE,
+      body: { sessionTitle: "Free day", agendaItems: [{ title: "Park", budget: 0 }, { title: "Museum" }] },
+    });
+    assert.equal(created.status, 200);
+    const [park, museum] = created.json.data.agendaToFileMap.map((m: Row) =>
+      fake.tables().tb_travel_agenda_item.find((r) => r.id === m.agendaId),
+    );
+    assert.strictEqual(park!.budget, 0);
+    assert.equal(museum!.budget ?? null, null, "absent budget on create stays NULL");
   });
 
   test("agenda: an item sent with only its id changes nothing", async () => {

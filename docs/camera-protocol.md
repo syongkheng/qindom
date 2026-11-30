@@ -1,7 +1,7 @@
 # Camera relay protocol (v1)
 
-Master copy: `qindom/docs/camera-protocol.md`. The fndom and fndom-react-native
-copies are being removed in favour of this file; treat any other copy as stale.
+Master copy: `qindom/docs/camera-protocol.md`, the only copy (the fndom and
+fndom-react-native copies were removed; their MINDMAPs point here).
 A protocol change still needs the server, the dashboard and the phone app updated
 together.
 
