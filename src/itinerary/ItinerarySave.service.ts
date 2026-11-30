@@ -67,7 +67,10 @@ type ChildRowScope = { itinerary_id: number; record_status: RecordStatus };
 const jsonList = (values: string[] | null | undefined) =>
   values === undefined ? undefined : values?.length ? JSON.stringify(values) : null;
 
-/** For columns where 0 has always meant "not set" (budget, duration, day, trip dates): 0 → NULL. */
+/**
+ * For columns where 0 isn't a meaningful value (agenda `day`, trip start/end epoch dates): 0 → NULL.
+ * Amounts are not in this list: an agenda `budget` / `duration_in_hours` of 0 is stored as 0 (user, I5).
+ */
 const zeroAsBlank = (n: number | null | undefined) => (n === undefined ? undefined : n || null);
 
 const asFlag = (b: boolean | undefined) => (b === undefined ? undefined : b ? 1 : 0);
@@ -102,7 +105,7 @@ const PACKING_INSERT_DEFAULTS: Columns<ITB_TRAVEL_PACKING_ITEM> = {
 const NOTE_INSERT_DEFAULTS: Columns<ITB_TRAVEL_NOTE_ITEM> = { label: "", done: 0 };
 
 /** Columns shared by create and update. Pax count and duration can't be blank: blank/0 → 1. */
-function itineraryColumns(body: ItineraryFieldsBody): Columns<ITB_TRAVEL_ITINERARY> {
+export function itineraryColumns(body: ItineraryFieldsBody): Columns<ITB_TRAVEL_ITINERARY> {
   return {
     destination: body.destination,
     destination_raw: jsonList(body.destinationRaw),
@@ -134,9 +137,9 @@ export function agendaColumns(item: AgendaItemBody): Columns<ITB_TRAVEL_AGENDA_I
     coordinates_lng: item.coordinates === undefined ? undefined : (item.coordinates?.lng ?? null),
     start_time: item.startTime === undefined ? undefined : (timeToMinutes(item.startTime) ?? null),
     end_time: item.endTime === undefined ? undefined : (timeToMinutes(item.endTime) ?? null),
-    duration_in_hours: zeroAsBlank(item.durationInHours),
+    duration_in_hours: item.durationInHours,
     unknown_time: asFlag(item.unknownTime),
-    budget: zeroAsBlank(item.budget),
+    budget: item.budget,
     day,
     date: item.date,
   };

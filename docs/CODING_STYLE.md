@@ -175,6 +175,8 @@ Each feature folder `src/<module>/` holds:
 - All raw SQL uses bindings, including status values (`SET record_status = ?` with `RecordStatus.DELETED`, never `'D'` inline).
 - Responses that report a count (`deleted`, `updated`) return what the DB actually affected, not the input length.
 - Never edit the logic of an already-applied migration; add a new one.
+- A numeric amount of 0 (money, quantity, duration) is a real value: never coerce it with `||` or store it as NULL. Only fields where 0 has no meaning (agenda `day`, epoch dates) may map 0 → NULL, with a comment saying why. fndom: no truthiness `v-if` on a number field; use `!= null` or a named helper.
+- Process-level listeners (`uncaughtException`, `unhandledRejection`) must never throw: wrap every step; outbound side effects (alerts) are fire-and-forget with the rejection caught, not re-entrant, and rate-limited with named window/cap constants.
 
 ## 8. Documentation
 - Every module has a `README.md` (endpoints, auth, request + response shapes). Update it in the same change as the code; create one when a module has none.
@@ -185,6 +187,9 @@ Each feature folder `src/<module>/` holds:
 ## Decisions log
 | Date | Decision |
 |---|---|
+| 2026-11-27 | I5: an agenda budget / duration of 0 is stored and returned as 0 (amounts of 0 are real values). |
+| 2026-11-27 | X1: process crashes also send a deduplicated Telegram alert to the subscribed chats (prd + bot token only). |
+| 2026-11-27 | X2: `qindom/docs/camera-protocol.md` is the only protocol copy; fndom and fndom-react-native point to it. |
 | 2026-11-25 | Shared `route()` wrapper replaces per-handler try/catch boilerplate. |
 | 2026-11-25 | `/connectivity` health check pings the DB (`SELECT 1`); `data.status: "ok"` is kept because `deploy.sh` greps it. |
 | 2026-11-25 | `XyzDto` / `XyzBody` types are co-located per module in `<Module>.types.ts` (replaces central `models/dtos`, `models/requests`). |

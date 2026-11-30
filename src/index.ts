@@ -3,6 +3,7 @@ import { ENV_FILE } from "./config/loadEnv.js";
 import { APP_ENV } from "./config/env.js";
 import { requireAllowedOrigins } from "./config/cors.js";
 import { installCrashGuard } from "./config/crashGuard.js";
+import { setupCrashAlerts } from "./config/crashAlert.js";
 import { initializeDatabase } from "./config/db/mysql.js";
 import { createApp } from "./app.js";
 import { LoggingUtilities } from "./utils/logging/LoggingUtilities.js";
@@ -40,6 +41,8 @@ async function startServer() {
     LoggingUtilities.service.info(LOG_TAG, `Environment: ${APP_ENV} (env file: ${ENV_FILE})`);
     // The Telegram error-log sender doesn't need the bot, so it starts on its own.
     setupTelegramLogSender();
+    // From here on the crash guard also alerts the subscribed chats (prd + bot token only, deduplicated).
+    setupCrashAlerts(db);
     // TgImage bot polling is the only place a new admin's chat_id is captured (/start, for
     // tb_tg_stats_whitelist). The CDN upload/serve path doesn't need it. polling_error is caught and
     // logged in TgImage.bot.ts, and a failed start is logged here, so neither can crash the server.

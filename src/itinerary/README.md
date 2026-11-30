@@ -34,7 +34,7 @@ Text is trimmed and must fit its column (oversized → 400). Unknown fields are 
 - Agenda fields with two spellings (`startTime`/`start_time`, `endTime`/`end_time`, `cityRaw`/`city_raw`, `listType`/`list_type`, `durationInHours`/`duration_in_hours`, `unknownTime`/`unknown_time`): the camelCase one wins whenever it was sent, even blank (a cleared time picker sends `startTime: null` next to the GET's old `start_time`).
 - `date` sent blank with no `day` in the body also clears `day`: that is how fndom moves an item back to "unscheduled" (`date: ""`, `day` undefined), and `day` wins over `date` in fndom's grouping. A `day` that was sent is kept (undated trips send `day: 3, date: ""`).
 - `coordinates: null` clears both coordinate columns.
-- `0` still means "not set" for agenda `budget` / `durationInHours` / `day` and the trip's `startDate` / `endDate` (stored as NULL). Booking `nights` / `price` keep a real 0.
+- `0` is a real amount: agenda `budget` / `durationInHours` and booking `nights` / `price` store and return 0 (user decision I5, 2026-11-27; agenda budget/duration used to turn 0 into NULL). `0` still means "not set" for agenda `day` and the trip's `startDate` / `endDate` (stored as NULL), since day 0 / epoch 0 aren't meaningful.
 - Columns that can't be NULL: a blank `title` / `item` / `label` is stored as `""`, a blank `numberOfPax` / `durationInDays` as 1, a blank packing `category` as `misc`, a blank booking `sortOrder` as 0, a `null` flag as false.
 - Create: absent fields get the column default (`numberOfPax` / `durationInDays` 1, flags 0, packing category `misc`, booking `sortOrder` 0), blank ones NULL.
 - A child sent with only its `id` changes nothing.
