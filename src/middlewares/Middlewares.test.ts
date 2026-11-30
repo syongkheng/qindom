@@ -956,6 +956,12 @@ describe("Rate limiters", () => {
       windowSec: 10 * MIN,
       message: "Too many messages. Please try again in 10 minutes, or WhatsApp us.",
     },
+    {
+      name: "contactLimiter",
+      limit: 3,
+      windowSec: 15 * MIN,
+      message: "Too many messages. Please try again in 15 minutes.",
+    },
   ];
 
   before(async () => {
@@ -1144,5 +1150,6 @@ describe("presets", () => {
     assert.equal(mw.ssKey[1], RequestHeaderFilter);
     assert.equal(mw.housePublic[1], Limiters.houseViewLimiter);
     assert.equal(mw.pdcaPublic[2], RequestHeaderFilter);
+    assert.deepEqual(mw.contactPublic, mw.pdcaPublic);
   });
 });

@@ -18,4 +18,6 @@ export const mw = {
   housePublic: [RestRequestLogger, houseViewLimiter],
   // PDCA contact form: the logged body is reduced to field lengths before anything else runs.
   pdcaPublic: [RestRequestLogger, stripPersonalDataFromLog, RequestHeaderFilter],
+  // fndom contact form: same as pdcaPublic, the logged body is reduced to field lengths first.
+  contactPublic: [RestRequestLogger, stripPersonalDataFromLog, RequestHeaderFilter],
 } satisfies Record<string, RequestHandler[]>;

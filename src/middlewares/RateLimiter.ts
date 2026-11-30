@@ -185,6 +185,13 @@ export const pdcaEnquiryLimiter = limiter({
   message: "Too many messages. Please try again in 10 minutes, or WhatsApp us.",
 });
 
+/** POST /contact/message: fndom privacy-page contact form, relayed to Telegram. */
+export const contactLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 3,
+  message: "Too many messages. Please try again in 15 minutes.",
+});
+
 // ── Raw WebSocket upgrades ───────────────────────────────────────────────────
 
 /**

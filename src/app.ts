@@ -33,6 +33,7 @@ import createWeddingController from "./wedding/Wedding.controller.js";
 import createSuggestionController from "./suggestion/Suggestion.controller.js";
 import createCameraController from "./camera/Camera.controller.js";
 import createPdcaEnquiryController from "./pdca/PdcaEnquiry.controller.js";
+import createContactController from "./contact/Contact.controller.js";
 import createDebugController from "./debug/Debug.controller.js";
 
 const BODY_LIMIT = "5mb";
@@ -81,6 +82,8 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/camera", mw.std, createCameraController(cameraService)], // auth per route
     // Public contact form; body logged as field lengths only (personal data)
     ["/pdca", mw.pdcaPublic, createPdcaEnquiryController(db)],
+    // fndom contact form (relayed to Telegram); body logged as field lengths only
+    ["/contact", mw.contactPublic, createContactController(db)],
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)
     ["/debug", isPrd ? mw.auth : mw.std, createDebugController()],
   ];

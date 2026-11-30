@@ -38,6 +38,7 @@ export const TELEGRAM_LOG_MODULES: TelegramLogModule[] = [
   { key: "suggestion", label: "Trip Suggestions", prefix: "/suggestion" },
   { key: "camera", label: "Camera Relay", prefix: "/camera" },
   { key: "pdca", label: "PDCA Enquiry", prefix: "/pdca" },
+  { key: "contact", label: "Contact Form", prefix: "/contact" },
   { key: "debug", label: "Debug (status-code test)", prefix: "/debug" },
 ];
 
