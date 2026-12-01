@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextFunction, Request, Response } from "express";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
+import { trace } from "../utils/logging/Trace.js";
+import { logger } from "../utils/logging/Logger.js";
 import db from "../config/db/mysql.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { resolveModuleKey } from "../utils/logging/TelegramLogModules.js";
@@ -11,15 +12,16 @@ const LOG_TAG = "RestRequestLogger";
 const REQUEST_ID_PREFIX = "req_";
 /** 12 hex chars (48 bits): the old 5-char ids collided within days of traffic. */
 const REQUEST_ID_BYTES = 6;
+/** Sent on every traced response, so a user can quote it and the Log Searcher can open it. */
+export const REQUEST_ID_HEADER = "X-Request-Id";
 /** 4xx and 5xx always alert every subscribed chat; muting only ever hides successes. */
 const MIN_ERROR_STATUS = 400;
 
 const telegramLogSubscriptionService = new TelegramLogSubscriptionService(db);
 
-// Routes that fire frequently and add noise to Telegram: still logged to console/file,
+// Routes that fire frequently and add noise to Telegram: still logged to the request-log file,
 // just not pushed to the Telegram log chat. Errors from these routes still alert.
 const TELEGRAM_SILENT_ROUTES: { method: string; path: string }[] = [
-  { method: "POST", path: "/analytics/heartbeat" },
   { method: "POST", path: "/analytics/collect" }, // every page view on every tracked site
   { method: "POST", path: "/camera/device/register" }, // every phone app launch
 ];
@@ -58,37 +60,40 @@ async function resolveTelegramTargets(req: Request, statusCode: number): Promise
   }
 }
 
-/** Writes the request tree (console + request-log file) and fans out the Telegram alerts. */
+/** Writes the request tree (file + console) and fans out the Telegram alerts. */
 async function flushRequestLog(req: Request, res: Response): Promise<void> {
-  req.logContext.statusCode = res.statusCode;
+  req.trace.statusCode = res.statusCode;
   const telegramChatIds = await resolveTelegramTargets(req, res.statusCode);
-  LoggingUtilities.request.flush(req.logContext, { telegramChatIds });
+  trace.flush(req.trace, { telegramChatIds });
 }
 
-/** First middleware of every route preset: opens the request tree (`req.logContext`), flushed when the response finishes. */
+/**
+ * First middleware of every route preset: opens the request's trace and makes it the active one
+ * (AsyncLocalStorage) for everything downstream. The path and payload are sanitised right here,
+ * so no raw request value is ever stored. Flushed when the response finishes.
+ */
 export const RestRequestLogger = function (req: Request, res: Response, next: NextFunction) {
-  // `?? {}`: bodyless requests (no parser ran) have no req.body, which must not crash the logger.
-  const payload = LoggingUtilities.redact(req.method === "GET" ? req.query : (req.body ?? {}));
-
-  req.logContext = {
+  req.trace = trace.create({
     requestId: REQUEST_ID_PREFIX + crypto.randomBytes(REQUEST_ID_BYTES).toString("hex"),
-    startTime: Date.now(),
-    currentStage: "middleware",
     method: req.method,
     httpVersion: req.httpVersion,
-    path: LoggingUtilities.redactUrl(req.originalUrl),
+    url: req.originalUrl,
     ip: clientIp(req),
-    payload,
-    events: [],
-  };
+    // `?? {}`: bodyless requests (no parser ran) have no req.body, which must not crash the logger.
+    payload: req.method === "GET" ? req.query : (req.body ?? {}),
+  });
+  res.setHeader(REQUEST_ID_HEADER, req.trace.requestId);
 
   // Runs after the response is sent and nobody awaits it: a failure here must be logged, never
   // become an unhandled rejection (which would take the whole API down).
-  res.on("finish", () => {
-    flushRequestLog(req, res).catch((err) =>
-      LoggingUtilities.service.error(LOG_TAG, `Failed to flush ${req.logContext.requestId}: ${toMessage(err)}`),
-    );
-  });
+  // Outside the trace: the flush's own lookups (Telegram targets) must not land in the tree being written.
+  res.on("finish", () =>
+    trace.outside(() => {
+      flushRequestLog(req, res).catch((err) =>
+        logger.error(LOG_TAG, `Failed to flush ${req.trace.requestId}: ${toMessage(err)}`),
+      );
+    }),
+  );
 
-  next();
+  trace.run(req.trace, next);
 };

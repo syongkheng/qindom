@@ -3,7 +3,8 @@ import { Request, RequestHandler, Response } from "express";
 import { BaseException, Exceptions } from "../exceptions/AppExceptions.js";
 import { IDecodedTokenUser } from "../token/Token.types.js";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
-import { LoggingUtilities } from "./logging/LoggingUtilities.js";
+import { trace } from "./logging/Trace.js";
+import { logger } from "./logging/Logger.js";
 import { toMessage } from "./ErrorUtilities.js";
 
 /** Shown when neither X-Real-IP nor the socket address is known. */
@@ -26,10 +27,10 @@ export function getUser(req: Request): IDecodedTokenUser {
 
 /**
  * The user resolved by `RequestApiKeyFilter` (x-api-key routes). It stores the id in
- * `logContext.metadata.userId`, not `req.user`; throws 401 if it's missing.
+ * `req.apiKeyUserId`, not `req.user`; throws 401 if it's missing.
  */
 export function getApiKeyUserId(req: Request): number {
-  const userId = req.logContext?.metadata?.userId;
+  const userId = req.apiKeyUserId;
   if (typeof userId !== "number") throw new Exceptions.UnauthorizedAccess();
   return userId;
 }
@@ -45,10 +46,12 @@ export function requireRole(req: Request, ...roles: string[]): void {
 
 export function handleException(err: unknown, cr: ControllerResponse, logLabel: string, fallback: string): Response {
   if (err instanceof BaseException) {
+    // Where the typed exception was thrown, so a 4xx is traceable too
+    trace.rejected(err, logLabel);
     return cr.result(err.httpStatus, err.name, err.toResponseMessage());
   }
   // One-liner for PM2's error log, tagged so it can be matched to the request tree
-  LoggingUtilities.service.error(logLabel, `${cr.requestId ?? "no-request-id"} ${toMessage(err)}`);
+  logger.error(logLabel, `${cr.requestId ?? "no-request-id"} ${toMessage(err)}`);
   return cr.ko(fallback, { source: logLabel, error: err });
 }
 
@@ -71,12 +74,14 @@ export function route<R extends Request = Request>(
   fallback: string,
   handler: RouteHandler<R>,
 ): RequestHandler {
-  return async (req, res) => {
-    const cr = new ControllerResponse(req, res);
-    try {
-      await handler(req as R, cr, res);
-    } catch (err) {
-      handleException(err, cr, label, fallback);
-    }
-  };
+  // `trace.within`: re-enter the request's trace in case a stream callback (multer) lost it.
+  return (req, res) =>
+    trace.within(req.trace, async () => {
+      const cr = new ControllerResponse(req, res);
+      try {
+        await handler(req as R, cr, res);
+      } catch (err) {
+        handleException(err, cr, label, fallback);
+      }
+    });
 }

@@ -9,13 +9,15 @@ import express, { Router } from "express";
 import { ControllerResponse, ResponseStatus } from "./responses/ControllerResponse.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { getUser, requireRole, route } from "../utils/RequestUtilities.js";
-import type { IRequestLogContext } from "./IRequestLogContext.js";
+import type { RequestTrace } from "../utils/logging/Trace.types.js";
+import { trace } from "../utils/logging/Trace.js";
 import * as publicUuidMigration from "../migrations/20261126000400_make_public_uuids_not_null.js";
 import * as dropMcpMigration from "../migrations/20261126000000_drop_mcp_api_key.js";
 import * as dropHdbMigration from "../migrations/20261126000100_drop_hdb_pphs_tables.js";
 import * as tgImageOwnerMigration from "../migrations/20261126000200_add_created_by_id_to_tg_image.js";
 import * as stripPphsMigration from "../migrations/20261126000300_strip_pphs_roles.js";
 import * as analyticsReadKeyMigration from "../migrations/20261125000000_add_analytics_read_key.js";
+import * as dropUserActivityMigration from "../migrations/20261202000000_drop_analytic_user_activity.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DATABASES_DIR = join(HERE, "databases");
@@ -274,14 +276,10 @@ describe("migration 20261125000000_add_analytics_read_key", () => {
 
 // ── ControllerResponse + route() over HTTP (in-process, no DB) ───────────────
 
-function logContext(path: string): IRequestLogContext {
-  return { requestId: "req_test", startTime: 0, method: "GET", path, ip: "127.0.0.1", events: [] };
-}
-
 describe("ControllerResponse via route()", () => {
   let server: Server;
   let baseUrl: string;
-  const contexts: IRequestLogContext[] = [];
+  const contexts: RequestTrace[] = [];
 
   before(async () => {
     const router = Router();
@@ -318,13 +316,13 @@ describe("ControllerResponse via route()", () => {
 
     const app = express();
     app.use((req, _res, next) => {
-      req.logContext = logContext(req.path);
-      contexts.push(req.logContext);
+      req.trace = trace.create({ requestId: "req_test", method: "GET", url: req.path, ip: "127.0.0.1" });
+      contexts.push(req.trace);
       const roles = req.headers["x-test-roles"];
       if (typeof roles === "string") {
         req.user = { id: 7, username: "u", system: "s", roles: roles.split(","), lastLoggedInDt: null };
       }
-      next();
+      trace.run(req.trace, next);
     });
     app.use(router);
     await new Promise<void>((resolve) => {
@@ -379,5 +377,41 @@ describe("ControllerResponse via route()", () => {
     const unauthorized = await get("/api-key");
     assert.equal(unauthorized.status, 401);
     assert.equal(unauthorized.json.data, "Invalid API key");
+  });
+});
+
+describe("migration 20261202000000_drop_analytic_user_activity", () => {
+  /** Column definitions of tb_analytic_user_activity's CREATE TABLE in `source`, whitespace-normalised. */
+  const createOf = (source: string) => {
+    const match = source.match(/CREATE TABLE (?:IF NOT EXISTS )?tb_analytic_user_activity \(([\s\S]*?)\) ENGINE/);
+    assert.ok(match, "no CREATE TABLE tb_analytic_user_activity");
+    return match[1].replace(/\s+/g, " ").trim();
+  };
+
+  test("up drops only tb_analytic_user_activity (idempotent)", async () => {
+    const rec = recordingKnex();
+    await dropUserActivityMigration.up(rec.knex);
+    assert.deepEqual(rec.sql(), ["DROP TABLE IF EXISTS tb_analytic_user_activity"]);
+    assert.deepEqual(rec.dropped, []);
+  });
+
+  test("down recreates the empty table with exactly the last schema (20260626000000)", async () => {
+    const rec = recordingKnex();
+    await dropUserActivityMigration.down(rec.knex);
+    assert.equal(rec.raw.length, 1);
+    assert.match(rec.sql()[0], /^CREATE TABLE IF NOT EXISTS tb_analytic_user_activity \(/);
+    assert.match(rec.sql()[0], /ENGINE=InnoDB DEFAULT CHARSET=utf8mb4$/);
+    const original = readFileSync(join(MIGRATIONS_DIR, "20260626000000_analytics_system_and_event_table.ts"), "utf8");
+    // The source escapes the backticks around `system` inside its template literal.
+    assert.equal(createOf(rec.raw[0].sql), createOf(original.replace(/\\`/g, "`")));
+  });
+
+  test("no migration in between touches the table, and its row type is gone", () => {
+    assert.ok(!liveTablesFromMigrations().has("tb_analytic_user_activity"));
+    const later = readdirSync(MIGRATIONS_DIR)
+      .filter((f) => f.endsWith(".ts") && f.slice(0, 14) > "20260626000000" && f.slice(0, 14) < "20261202000000")
+      .filter((f) => readFileSync(join(MIGRATIONS_DIR, f), "utf8").includes("tb_analytic_user_activity"));
+    assert.deepEqual(later, []);
+    assert.ok(!rowTypeFiles.includes("tb_analytic_user_activity.ts"));
   });
 });

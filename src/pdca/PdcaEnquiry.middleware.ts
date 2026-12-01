@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from "express";
+import { trace } from "../utils/logging/Trace.js";
 
 /** Field lengths only (booleans kept): what the request log may hold for this form. */
 export function loggablePayload(body: unknown): Record<string, unknown> {
@@ -17,6 +18,6 @@ export function loggablePayload(body: unknown): Record<string, unknown> {
  * RestRequestLogger for `/pdca` in app.ts.
  */
 export function stripPersonalDataFromLog(req: Request, _res: Response, next: NextFunction): void {
-  req.logContext.payload = loggablePayload(req.body);
+  trace.within(req.trace, () => trace.replacePayload(loggablePayload(req.body)));
   next();
 }

@@ -1,4 +1,3 @@
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { DEFAULT_CURRENCY } from "../constants/Locale.js";
@@ -19,26 +18,23 @@ const CARD_LAST4_REGEX = /^\d{3,4}$/;
 
 const isBlank = (value: unknown) => value === undefined || value === null || value === "";
 
-export function validateManualTransactionBody(
-  body: Record<string, unknown>,
-  event?: IRequestLogEvent,
-): ApplePayManualTransactionBody {
+export function validateManualTransactionBody(body: Record<string, unknown>): ApplePayManualTransactionBody {
   const { amount, currency, merchant, occurredDt, category } = body;
 
-  V.requiredNumber(amount, "amount", event);
+  V.requiredNumber(amount, "amount");
   const amountValue = amount as number;
   if (amountValue <= 0 || amountValue > MAX_AMOUNT) throw new Exceptions.InvalidRequest("amount", "format");
 
   let normalizedCurrency: string = DEFAULT_CURRENCY;
   if (!isBlank(currency)) {
-    V.string(currency, "currency", event, "(O)");
+    V.string(currency, "currency", "(O)");
     normalizedCurrency = (currency as string).trim().toUpperCase();
     if (!CURRENCY_REGEX.test(normalizedCurrency)) throw new Exceptions.InvalidRequest("currency", "format");
   }
 
-  const trimmedMerchant = V.requiredText(merchant, "merchant", MERCHANT_MAX_LENGTH, event);
+  const trimmedMerchant = V.requiredText(merchant, "merchant", MERCHANT_MAX_LENGTH);
 
-  V.requiredNumber(occurredDt, "occurredDt", event);
+  V.requiredNumber(occurredDt, "occurredDt");
   const occurred = occurredDt as number;
   if (!Number.isInteger(occurred) || occurred <= 0 || occurred > Date.now() + FUTURE_SKEW_MS) {
     throw new Exceptions.InvalidRequest("occurredDt", "format");
@@ -49,19 +45,15 @@ export function validateManualTransactionBody(
     currency: normalizedCurrency,
     merchant: trimmedMerchant,
     occurredDt: occurred,
-    category: V.optionalText(category, "category", CATEGORY_MAX_LENGTH, event),
+    category: V.optionalText(category, "category", CATEGORY_MAX_LENGTH),
   };
 }
 
-export function validateCategoryBody(body: Record<string, unknown>, event?: IRequestLogEvent): ApplePayCategoryBody {
-  return { category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH, event) };
+export function validateCategoryBody(body: Record<string, unknown>): ApplePayCategoryBody {
+  return { category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH) };
 }
 
-export function validateCardLabelBody(
-  cardLast4Param: string,
-  body: Record<string, unknown>,
-  event?: IRequestLogEvent,
-): ApplePayCardLabelBody {
-  V.regex(cardLast4Param, CARD_LAST4_REGEX, "cardLast4", event);
-  return { cardLast4: cardLast4Param, label: V.optionalText(body.label, "label", CARD_LABEL_MAX_LENGTH, event) };
+export function validateCardLabelBody(cardLast4Param: string, body: Record<string, unknown>): ApplePayCardLabelBody {
+  V.regex(cardLast4Param, CARD_LAST4_REGEX, "cardLast4");
+  return { cardLast4: cardLast4Param, label: V.optionalText(body.label, "label", CARD_LABEL_MAX_LENGTH) };
 }

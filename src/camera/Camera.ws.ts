@@ -1,7 +1,6 @@
 import type { IncomingMessage, Server } from "http";
 import type { Duplex } from "stream";
 import { WebSocketServer, WebSocket, RawData } from "ws";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { clientIp } from "../utils/RequestUtilities.js";
 import { JWT_COOKIE } from "../utils/AuthCookieUtilities.js";
@@ -23,6 +22,7 @@ import {
   CAMERA_WS_PHONE_PATH,
   WS_CLOSE_INTERNAL_ERROR,
 } from "./Camera.protocol.js";
+import { logger } from "../utils/logging/Logger.js";
 
 const LOG_TAG = "camera";
 /** Ping interval; under nginx's default 60 s proxy_read_timeout (and Cloudflare's 100 s idle limit). */
@@ -61,8 +61,7 @@ export interface CameraWebSockets {
   close(): void;
 }
 
-const logError = (what: string, err: unknown) =>
-  LoggingUtilities.service.error(LOG_TAG, `${what} failed: ${toMessage(err)}`);
+const logError = (what: string, err: unknown) => logger.error(LOG_TAG, `${what} failed: ${toMessage(err)}`);
 
 /**
  * Runs an event callback that nobody awaits (socket events, timers). A throw here would be
@@ -168,7 +167,7 @@ export function attachCameraWebSockets(server: Server, deps: CameraWebSocketDeps
     // Protocol errors (oversize payload, bad framing) end up here; ws closes the socket itself.
     ws.on("error", (err) =>
       guard(`${label} socket error`, () => {
-        LoggingUtilities.service.warn(LOG_TAG, `${label} socket error: ${toMessage(err)}`);
+        logger.warn(LOG_TAG, `${label} socket error: ${toMessage(err)}`);
         ws.terminate();
       }),
     );
@@ -195,7 +194,7 @@ export function attachCameraWebSockets(server: Server, deps: CameraWebSocketDeps
 
   function onPhoneSocket(ws: WebSocket, device: CameraDeviceIdentity, req: IncomingMessage): void {
     const conn = relay.addPhone(ws, device);
-    LoggingUtilities.service.info(LOG_TAG, `phone ${device.deviceId} connected from ${clientIp(req)}`);
+    logger.info(LOG_TAG, `phone ${device.deviceId} connected from ${clientIp(req)}`);
     touch(device.deviceId);
 
     ws.on("message", (data, isBinary) =>
@@ -211,7 +210,7 @@ export function attachCameraWebSockets(server: Server, deps: CameraWebSocketDeps
     ws.on("close", () =>
       guard("phone close", () => {
         relay.removePhone(conn);
-        LoggingUtilities.service.info(LOG_TAG, `phone ${device.deviceId} disconnected`);
+        logger.info(LOG_TAG, `phone ${device.deviceId} disconnected`);
         touch(device.deviceId);
       }),
     );

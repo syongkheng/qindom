@@ -5,14 +5,14 @@ No routes. Shared, cross-module types and the response envelope. Module-specific
 | Path                              | Contents                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `databases/tb_<table>.ts`         | One DB row type per live table, `ITB_<TABLE>` (see rules below). Shared by services, tests and several modules, so they stay central.                                                                                                                                                                                               |
-| `IRequestLogContext.ts`           | `IRequestLogContext` / `IRequestLogEvent` / `LogStage` / `LogEventType`: the per-request log tree. Written by `utils/logging`, carried on `req.logContext` and passed to every service, so it is shared infrastructure rather than a logging-internal type.                                                                         |
 | `responses/ControllerResponse.ts` | Builds and sends the `{ code, status, data }` envelope and records it in the request tree. Created by `route()` (`utils/RequestUtilities.ts`); `ok<T>()` 200, `ko()` 500 (generic message in prd, cause logged), `result()` any status, `badAuthorization()` plain-string 401 (x-api-key contract). `ResponseStatus` = `Ok` / `Ko`. |
 | `Models.test.ts`                  | Row-type naming/liveness/`RecordStatus` checks against the migrations, and the envelope over HTTP (in-process).                                                                                                                                                                                                                     |
 
 Related types that live elsewhere:
 
 - Session payload `IDecodedTokenUser` → `src/token/Token.types.ts`.
-- `req.user` / `req.logContext` → global Express augmentation in `src/types/express/index.d.ts`. Handlers and middlewares take a plain express `Request`; there are no `RequestWithXyz` interfaces.
+- Request trace types (`RequestTrace`, `TraceEvent`) → `src/utils/logging/Trace.types.ts` (moved here from `models/IRequestLogContext.ts`, Dec 2026: services no longer take a log context).
+- `req.user` / `req.trace` / `req.apiKeyUserId` → global Express augmentation in `src/types/express/index.d.ts`. Handlers and middlewares take a plain express `Request`; there are no `RequestWithXyz` interfaces.
 - Request-log reader DTOs (`RequestLogEntryDto`, `RequestLogMatchDto`, …) → `src/utils/logging/RequestLog.types.ts`.
 
 ### Row type rules (enforced by `Models.test.ts`)

@@ -1,6 +1,9 @@
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { LoggingUtilities, TelegramLogMessage } from "./LoggingUtilities.js";
+import { setImmediate as tick } from "node:timers/promises";
+import { trace } from "./Trace.js";
+import { renderCompact, renderTrace, TelegramLogMessage } from "./TraceRender.js";
+import { RequestTrace } from "./Trace.types.js";
 import { parseRequestLogEntry } from "./RequestLogParser.js";
 import { TELEGRAM_LOG_MODULES, TELEGRAM_LOG_MODULE_KEYS, resolveModuleKey } from "./TelegramLogModules.js";
 import {
@@ -9,40 +12,93 @@ import {
 } from "./TelegramLogSubscriptionService.js";
 import { buildLogAlertHtml, setupTelegramLogSender } from "./TelegramLogSender.js";
 import { TELEGRAM_BOT_TOKEN_ENV } from "../TelegramUtilities.js";
-import { IRequestLogContext } from "../../models/IRequestLogContext.js";
 import { createRoutes } from "../../app.js";
 import type KnexSqlUtilities from "../KnexSqlUtilities.js";
 import type { CameraService } from "../../camera/Camera.service.js";
 
-function context(extra: Partial<IRequestLogContext> = {}): IRequestLogContext {
-  return {
+/** 2026-12-01 13:45:07.042 in Singapore. */
+const START = Date.UTC(2026, 11, 1, 5, 45, 7, 42);
+
+function newTrace(extra: Partial<RequestTrace> = {}): RequestTrace {
+  const t = trace.create({
     requestId: "req_0123456789ab",
-    currentStage: "middleware",
-    startTime: Date.now(),
     method: "POST",
-    path: "/todo/abc/update?x=1",
+    url: "/todo/abc/update?x=1",
     ip: "203.0.113.9",
-    events: [],
-    ...extra,
-  };
+  });
+  return Object.assign(t, { startTime: START }, extra);
 }
 
-// ── render() → RequestLogParser round trip (the Log Searcher reads what render() writes) ──
+// ── Output format (a contract: RequestLogParser and fndom's Log Searcher read it) ──
 
-describe("RequestLogParser matches LoggingUtilities.render()", () => {
+describe("request tree format", () => {
+  test("golden: the rendered tree is byte-for-byte the format the Log Searcher has always read", () => {
+    const t = newTrace({ payload: { title: "Milk" } });
+    trace.run(t, () => {
+      trace.step("VALIDATION", "General headers", (step) => step.line("(M) 'user-agent' ✅"));
+      trace.enterController();
+      trace.step("SERVICE", "Update task", (step) => {
+        trace.sql("tb_todo_task.update()", 3);
+        step.done("updated");
+      });
+      trace.response(200, { code: 200, status: "Ok", data: { id: "abc" } });
+    });
+    // Durations are measured: pin them for the comparison
+    for (const event of t.events) event.durationMs = 1;
+
+    assert.equal(
+      renderTrace(t, 42).join("\n"),
+      [
+        "",
+        "[2026-12-01 13:45:07.042] HTTP POST /todo/abc/update?x=1",
+        "│ RequestId : req_0123456789ab",
+        "│ IP        : 203.0.113.9",
+        '│ Payload   : {"title":"Milk"}',
+        "",
+        "│ ── middleware",
+        "├─ VALIDATION General headers",
+        "│  ├─ (M) 'user-agent' ✅",
+        "│  └─ 1ms",
+        "",
+        "│ ── service",
+        "├─ SERVICE    Update task",
+        "│  ├─ tb_todo_task.update() - 3ms",
+        "│  ├─ updated",
+        "│  └─ 1ms",
+        "",
+        "└─ RESPONSE 200 ✅",
+        "   └─ {",
+        '     "code": 200,',
+        '     "status": "Ok",',
+        '     "data": {',
+        '       "id": "abc"',
+        "     }",
+        "   }",
+        "",
+        "Duration: 42ms",
+        "",
+      ].join("\n"),
+    );
+  });
+
   test("header, fields, stages, children, detail, durations, stack and response survive a round trip", () => {
-    const ctx = context({ payload: { title: "Milk", done: true } });
-    const header = LoggingUtilities.request.branch(ctx, "VALIDATION", "General headers");
-    header.children.push("(M) 'user-agent' ok");
-    ctx.currentStage = "controller";
-    const validation = LoggingUtilities.request.branch(ctx, "VALIDATION", "Request body", "1 field");
-    validation.children.push("(O) 'title' string ok");
-    const sql = LoggingUtilities.request.branch(ctx, "SQL", "Update task", "updated", 7);
-    sql.children.push("tb_todo_task.update() - 3ms");
-    LoggingUtilities.request.exception(ctx, "TodoController.POST /:id/update", new Error("db exploded"));
-    LoggingUtilities.request.response(ctx, 500, { code: 500, status: "Ko", data: "Failed" });
+    const t = newTrace({ payload: { title: "Milk", done: true } });
+    trace.run(t, () => {
+      trace.step("VALIDATION", "General headers", (step) => step.line("(M) 'user-agent' ok"));
+      trace.enterController();
+      trace.step("VALIDATION", "Request body", (step) => {
+        step.line("(O) 'title' string ok");
+        step.done("1 field");
+      });
+      trace.step("SQL", "Update task", (step) => {
+        trace.sql("tb_todo_task.update()", 3);
+        step.done("updated");
+      });
+      trace.error("TodoController.POST /:id/update", new Error("db exploded"));
+      trace.response(500, { code: 500, status: "Ko", data: "Failed" });
+    });
 
-    const entry = parseRequestLogEntry(LoggingUtilities.request.render(ctx, 42).join("\n"));
+    const entry = parseRequestLogEntry(renderTrace(t, 42).join("\n"));
     assert.ok(entry);
     assert.equal(entry.requestId, "req_0123456789ab");
     assert.equal(entry.method, "POST");
@@ -66,39 +122,226 @@ describe("RequestLogParser matches LoggingUtilities.render()", () => {
     assert.deepEqual(entry.events[0].lines, ["(M) 'user-agent' ok"]);
     assert.deepEqual(entry.events[1].lines, ["(O) 'title' string ok", "1 field"]);
     assert.deepEqual(entry.events[2].lines, ["tb_todo_task.update() - 3ms", "updated"]);
-    assert.equal(entry.events[2].durationMs, 7);
+    assert.equal(typeof entry.events[2].durationMs, "number");
     const error = entry.events[3];
     assert.equal(error.isError, true);
     assert.deepEqual(error.lines, ["Error: db exploded"]);
     assert.ok(error.stack.length > 0);
     assert.ok(error.stack.every((frame) => frame.startsWith("at ")));
+    assert.ok(
+      error.stack.some((frame) => frame.includes("src/utils/logging/Logging.test.ts")),
+      "project frame kept",
+    );
   });
 
   test("a success body over the line cap is truncated in the log but still parses", () => {
-    const ctx = context({ method: "GET", path: "/todo" });
-    LoggingUtilities.request.response(ctx, 200, {
-      data: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, i])),
-    });
-    const entry = parseRequestLogEntry(LoggingUtilities.request.render(ctx, 1).join("\n"));
+    const t = newTrace({ method: "GET", path: "/todo" });
+    trace.run(t, () =>
+      trace.response(200, { data: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, i])) }),
+    );
+    const entry = parseRequestLogEntry(renderTrace(t, 1).join("\n"));
     assert.equal(entry?.statusCode, 200);
     assert.match(entry!.response!, /… \(\d+ more lines\)$/);
     assert.deepEqual(entry!.events, []);
   });
+
+  test("Telegram line: access-log shape in Singapore time, path only, link to the Log Searcher", () => {
+    const t = newTrace({ statusCode: 201 });
+    const { html, logSearcherUrl } = renderCompact(t);
+    assert.equal(html, '<code>203.0.113.9 - - [01/Dec/2026 13:45:07] "POST /todo/abc/update HTTP/1.1" 201 -</code>');
+    assert.match(logSearcherUrl!, /\/admin\/log-searcher\?requestId=req_0123456789ab$/);
+  });
 });
 
-describe("LoggingUtilities.request.exception", () => {
-  test("shows the wrapped driver error's name/code as the cause", () => {
-    const ctx = context();
-    const driver = Object.assign(new Error("Duplicate entry"), { code: "ER_DUP_ENTRY" });
-    const wrapped = Object.assign(new Error("Insert failed: Duplicate entry"), { cause: driver });
-    LoggingUtilities.request.exception(ctx, "X", wrapped);
-    assert.equal(ctx.events[0].detail, "Error: Insert failed: Duplicate entry (cause: Error ER_DUP_ENTRY)");
+// ── The trace API ──
+
+describe("trace", () => {
+  test("outside a request every call is a no-op and step callbacks still run", async () => {
+    assert.equal(trace.current(), undefined);
+    assert.equal(
+      trace.step("SERVICE", "x", (step) => {
+        step.line("ignored");
+        step.done("ignored");
+        return 7;
+      }),
+      7,
+    );
+    assert.equal(await trace.step("SERVICE", "y", async () => 8), 8);
+    trace.note("WARN", "nothing");
+    trace.sql("tb.find()", 1);
+    trace.line("nothing");
+    trace.error("X", new Error("nothing"));
+    trace.response(200, {});
   });
 
-  test("no cause → detail unchanged; error text is sanitised", () => {
-    const ctx = context();
-    LoggingUtilities.request.exception(ctx, "X", new Error('bad {"password":"hunter2"}'));
-    assert.equal(ctx.events[0].detail, 'Error: bad {"password":"[REDACTED]"}');
+  test("a throwing step is marked failed, timed, and the error is rethrown unchanged", async () => {
+    const t = newTrace();
+    const boom = new TypeError("boom");
+    await trace.run(t, async () => {
+      await assert.rejects(
+        trace.step("SERVICE", "Async fail", async () => {
+          throw boom;
+        }),
+        (err) => err === boom,
+      );
+      assert.throws(
+        () =>
+          trace.step("SERVICE", "Sync fail", () => {
+            throw boom;
+          }),
+        (err) => err === boom,
+      );
+    });
+    for (const event of t.events) {
+      assert.equal(event.success, false);
+      assert.equal(event.detail, "threw TypeError");
+      assert.equal(typeof event.durationMs, "number");
+    }
+  });
+
+  test("stages: middleware until enterController, then by type; a forced stage wins", () => {
+    const t = newTrace();
+    trace.run(t, () => {
+      trace.note("VALIDATION", "a");
+      trace.enterController();
+      trace.note("VALIDATION", "b");
+      trace.note("SERVICE", "c");
+      trace.step("VALIDATION", "d", () => undefined, { stage: "middleware" });
+    });
+    assert.deepEqual(
+      t.events.map((e) => e.stage),
+      ["middleware", "controller", "service", "middleware"],
+    );
+  });
+
+  test("concurrent requests and parallel steps keep their own SQL lines (AsyncLocalStorage)", async () => {
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const fakeQuery = async (label: string, ms: number) => {
+      await delay(ms);
+      trace.sql(label, ms);
+    };
+    const a = newTrace({ requestId: "req_aaaaaaaaaaaa" });
+    const b = newTrace({ requestId: "req_bbbbbbbbbbbb" });
+    await Promise.all([
+      trace.run(a, () =>
+        Promise.all([
+          trace.step("SERVICE", "A1", () => fakeQuery("tb_a1.find()", 5)),
+          trace.step("SERVICE", "A2", async () => {
+            await fakeQuery("tb_a2.find()", 1);
+            await fakeQuery("tb_a2.update()", 3);
+          }),
+        ]),
+      ),
+      trace.run(b, () => trace.step("SERVICE", "B1", () => fakeQuery("tb_b1.find()", 2))),
+    ]);
+    const lines = (t: RequestTrace) =>
+      Object.fromEntries(t.events.map((e) => [e.message, e.children.map((c) => c.replace(/ - \d+ms$/, ""))]));
+    assert.deepEqual(lines(a), { A1: ["tb_a1.find()"], A2: ["tb_a2.find()", "tb_a2.update()"] });
+    assert.deepEqual(lines(b), { B1: ["tb_b1.find()"] });
+  });
+
+  test("within() re-enters a trace lost across a callback (multer-style); outside() leaves it", async () => {
+    const t = newTrace();
+    await trace.run(t, async () => {
+      await trace.outside(async () => {
+        await tick();
+        assert.equal(trace.current(), undefined);
+        trace.within(t, () => trace.note("SERVICE", "after the stream"));
+      });
+    });
+    assert.deepEqual(
+      t.events.map((e) => e.message),
+      ["after the stream"],
+    );
+  });
+
+  test("every recorded string is sanitised on entry", () => {
+    const t = trace.create({
+      requestId: "req_0123456789ab",
+      method: "POST",
+      url: "/house/view/3f1c2a9e-1111-2222-3333-444455556666?email=alice@example.com",
+      ip: "203.0.113.9",
+      payload: { name: "Jessica Tan", contactNumber: "+6591234567", nric: "S1234567A", pin: "1234" },
+    });
+    trace.run(t, () => {
+      trace.step("SERVICE", "Send mail to bob@example.com", (step) => {
+        step.line("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl");
+        step.done("phone 91234567");
+      });
+      trace.error("X", new Error('insert failed {"password":"hunter2"} for S7654321Z'));
+      trace.response(200, { username: "yongkheng", email: "carol@example.com" });
+    });
+    const text = renderTrace(t, 1).join("\n");
+    for (const raw of [
+      "3f1c2a9e-1111",
+      "alice@example.com",
+      "Jessica",
+      "91234567",
+      "S1234567A",
+      '1234"',
+      "bob@example.com",
+      "eyJhbGciOiJIUzI1NiJ9",
+      "hunter2",
+      "S7654321Z",
+      "yongkheng",
+      "carol@example.com",
+    ]) {
+      assert.ok(!text.includes(raw), `${raw} leaked:\n${text}`);
+    }
+    assert.match(text, /\/house\/view\/\[Redacted\]/);
+    assert.match(text, /J\*{6} T\*{2}/);
+    assert.match(text, /b\*{2}@example\.com/);
+    assert.match(text, /\*{5}321Z/);
+    assert.match(text, /"pin":"\[Redacted\]"/);
+    assert.equal(t.ip, "203.0.113.9", "IPs are kept");
+  });
+
+  test("error bodies keep their server-authored data.message; a user's message field is reduced to a length", () => {
+    const t = newTrace();
+    trace.run(t, () =>
+      trace.response(400, {
+        code: 400,
+        status: "X",
+        data: { code: "invalid_request_email", message: "Missing field - email" },
+      }),
+    );
+    assert.equal((t.response as { data: { message: string } }).data.message, "Missing field - email");
+    const u = newTrace();
+    trace.run(u, () => trace.response(200, { message: "Hi it's Jessica, call me" }));
+    assert.deepEqual(u.response, { message: "[Redacted 24 chars]" });
+  });
+
+  test("error(): the wrapped driver error's code and sanitised message are the cause", () => {
+    const t = newTrace();
+    const driver = Object.assign(new Error("insert into `tb_aa_user` …"), {
+      code: "ER_DUP_ENTRY",
+      sqlMessage: "Duplicate entry 'alice@example.com-fnd' for key 'username_system_active'",
+    });
+    const wrapped = Object.assign(new Error("Insert failed: ER_DUP_ENTRY"), { cause: driver });
+    trace.run(t, () => trace.error("X", wrapped));
+    assert.equal(
+      t.events[0].detail,
+      "Error: Insert failed: ER_DUP_ENTRY (cause: Error ER_DUP_ENTRY: Duplicate entry '[Redacted]' for key 'username_system_active')",
+    );
+  });
+
+  test("rejected(): a typed exception records its name, code and the line that threw it", () => {
+    const t = newTrace();
+    const err = Object.assign(new Error("Nope"), { name: "EntityNotFoundException", code: "entity_not_found" });
+    trace.run(t, () => trace.rejected(err, "TodoController.GET /"));
+    assert.equal(t.events[0].type, "WARN");
+    assert.equal(t.events[0].message, "EntityNotFoundException in TodoController.GET /");
+    assert.equal(t.events[0].detail, "entity_not_found");
+    assert.match(t.events[0].children[0], /src\/utils\/logging\/Logging\.test\.ts:\d+/);
+  });
+
+  test("omitResponseBody: log routes don't re-log log data", () => {
+    const t = newTrace();
+    trace.run(t, () => {
+      trace.omitResponseBody();
+      trace.response(200, [{ raw: "a whole log entry" }]);
+    });
+    assert.equal(t.response, "[omitted: log data]");
   });
 });
 
@@ -223,12 +466,12 @@ describe("TelegramLogSubscriptionService", () => {
     assert.deepEqual(lookups[1].args[1], ["id"]);
   });
 
-  test("records its SQL in the request tree when given a log context", async () => {
+  test("records one service step in the active request trace", async () => {
     const { db } = fakeDb(chats);
-    const ctx = context({ currentStage: "controller" });
-    await new TelegramLogSubscriptionService(db).listMatrix(ctx);
+    const t = newTrace({ stage: "controller" });
+    await trace.run(t, () => new TelegramLogSubscriptionService(db).listMatrix());
     assert.deepEqual(
-      ctx.events.map((e) => [e.type, e.stage]),
+      t.events.map((e) => [e.type, e.stage]),
       [["SERVICE", "service"]],
     );
   });
@@ -264,8 +507,8 @@ describe("TelegramLogSender", () => {
     }) as typeof fetch;
     process.env[TELEGRAM_BOT_TOKEN_ENV] = "tok";
     let registered: ((m: TelegramLogMessage, chatId: number) => void) | null = null;
-    const realSet = LoggingUtilities.setLogSender;
-    LoggingUtilities.setLogSender = (fn) => {
+    const realSet = trace.setLogSender;
+    trace.setLogSender = (fn) => {
       registered = fn;
     };
     try {
@@ -282,7 +525,7 @@ describe("TelegramLogSender", () => {
       );
       assert.equal(sent[0].url, "https://api.telegram.org/bottok/sendMessage");
     } finally {
-      LoggingUtilities.setLogSender = realSet;
+      trace.setLogSender = realSet;
       globalThis.fetch = realFetch;
       if (previousToken === undefined) delete process.env[TELEGRAM_BOT_TOKEN_ENV];
       else process.env[TELEGRAM_BOT_TOKEN_ENV] = previousToken;
@@ -293,15 +536,15 @@ describe("TelegramLogSender", () => {
     const previousToken = process.env[TELEGRAM_BOT_TOKEN_ENV];
     process.env[TELEGRAM_BOT_TOKEN_ENV] = "";
     let registered = false;
-    const realSet = LoggingUtilities.setLogSender;
-    LoggingUtilities.setLogSender = () => {
+    const realSet = trace.setLogSender;
+    trace.setLogSender = () => {
       registered = true;
     };
     try {
       setupTelegramLogSender();
       assert.equal(registered, false);
     } finally {
-      LoggingUtilities.setLogSender = realSet;
+      trace.setLogSender = realSet;
       if (previousToken === undefined) delete process.env[TELEGRAM_BOT_TOKEN_ENV];
       else process.env[TELEGRAM_BOT_TOKEN_ENV] = previousToken;
     }

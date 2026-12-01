@@ -9,6 +9,7 @@ import { mw } from "./middlewares/presets.js";
 import { ErrorHandler } from "./middlewares/ErrorHandler.js";
 import { Exceptions } from "./exceptions/AppExceptions.js";
 import { ControllerResponse } from "./models/responses/ControllerResponse.js";
+import { trace } from "./utils/logging/Trace.js";
 import { CameraService } from "./camera/Camera.service.js";
 
 // Controllers
@@ -59,7 +60,7 @@ export interface AppOptions {
 export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService, isPrd = IS_PRD): RouteEntry[] {
   return [
     ["/connectivity", mw.std, createConnectivityController(db)],
-    ["/analytics", mw.std, createAnalyticsController(db)], // /heartbeat, /collect, /report, /systems, /admin/*
+    ["/analytics", mw.std, createAnalyticsController(db)], // /collect, /report, /systems, /admin/*
     ["/lta", mw.std, createLtaController(db)],
     ["/auth", mw.std, createAuthController(db)],
     ["/pfp", mw.auth, createProfileController(db)],
@@ -102,8 +103,10 @@ function securityHeaders(isPrd: boolean): RequestHandler {
 // Marks the request log's pipeline stage: events after the route's middlewares belong to the
 // controller (or the service layer, by event type). Every preset starts with RestRequestLogger.
 const enterController: RequestHandler = (req, _res, next) => {
-  req.logContext.currentStage = "controller";
-  next();
+  trace.within(req.trace, () => {
+    trace.enterController();
+    next();
+  });
 };
 
 /**
@@ -114,8 +117,10 @@ const enterController: RequestHandler = (req, _res, next) => {
  */
 const notFound: RequestHandler = (req, res) => {
   const err = new Exceptions.NotFound(ROUTE_NOT_FOUND_MESSAGE);
-  if (req.logContext) {
-    return new ControllerResponse(req, res).result(err.httpStatus, err.name, err.toResponseMessage());
+  if (req.trace) {
+    return trace.within(req.trace, () =>
+      new ControllerResponse(req, res).result(err.httpStatus, err.name, err.toResponseMessage()),
+    );
   }
   res.status(err.httpStatus).json({ code: err.httpStatus, status: err.name, data: err.toResponseMessage() });
 };
@@ -127,6 +132,8 @@ const notFound: RequestHandler = (req, res) => {
 export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions = {}): Application {
   const app = express();
   app.disable("x-powered-by");
+  // Express's weak ETag format (W/"len-hash") fingerprints the framework; responses are uncached JSON anyway.
+  app.set("etag", false);
 
   // CORS first, so preflight OPTIONS requests are answered (204) before the rate limiter.
   app.use(cors(createCorsOptions(deps.allowedOrigins)));

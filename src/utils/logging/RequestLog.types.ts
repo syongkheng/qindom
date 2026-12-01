@@ -1,5 +1,5 @@
-// Structured view of one rendered request-log entry (see LoggingUtilities
-// render() for the text format and RequestLogParser.ts for the parsing).
+// Structured view of one rendered request-log entry (see TraceRender.ts
+// renderTrace() for the text format and RequestLogParser.ts for the parsing).
 
 export interface RequestLogEventDto {
   /** Pipeline stage — from the log's stage markers, or inferred for older entries */
@@ -49,4 +49,32 @@ export interface RecentRequestLogDto {
   method: string;
   path: string;
   statusCode: number | null;
+}
+
+export type RequestLogStatusFilter = "all" | "4xx" | "5xx" | "errors";
+
+export interface RequestLogListQuery {
+  status?: RequestLogStatusFilter;
+  /** One retained day, "YYYY-MM-DD" (APP_TIMEZONE) */
+  date?: string;
+  method?: string;
+  pathContains?: string;
+  limit?: number;
+  /** `nextCursor` from the previous page */
+  before?: string;
+}
+
+export interface RequestLogListDto {
+  items: RecentRequestLogDto[];
+  /** null on the last page */
+  nextCursor: string | null;
+  /** How many days logs are kept (older ones are deleted) */
+  retentionDays: number;
+}
+
+export interface RequestLogDaySummaryDto {
+  date: string;
+  total: number;
+  clientErrors: number;
+  serverErrors: number;
 }

@@ -12,6 +12,7 @@ import {
   validateTableBody,
   validateUserIdParam,
 } from "./Budget.validator.js";
+import { trace } from "../utils/logging/Trace.js";
 
 type Row = Record<string, any>;
 
@@ -590,20 +591,11 @@ describe("HTTP /budget", () => {
     const app = express();
     app.use(express.json());
     app.use((req: any, _res, next) => {
-      req.logContext = {
-        requestId: "test",
-        currentStage: "controller",
-        startTime: 0,
-        method: req.method,
-        path: req.path,
-        ip: "127.0.0.1",
-        events: [],
-        metadata: {},
-      };
+      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
       // Stand-in for mw.auth: the test picks the user with a header.
       const uid = req.header("x-test-user");
       if (uid) req.user = { id: Number(uid), username: `user${uid}`, system: "test", roles: [] };
-      next();
+      trace.run(req.trace, next);
     });
     app.use("/budget", createBudgetController(fake.db));
     await new Promise<void>((resolve) => {
@@ -782,9 +774,9 @@ test("unexpected DB failure → 500 with the fallback message", async () => {
   const app = express();
   app.use(express.json());
   app.use((req: any, _res, next) => {
-    req.logContext = { requestId: "t", events: [], metadata: {} };
+    req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
     req.user = { id: OWNER, username: "u", system: "s", roles: [] };
-    next();
+    trace.run(req.trace, next);
   });
   const brokenDb = {
     find: async () => {

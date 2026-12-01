@@ -18,9 +18,10 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 ### RestRequestLogger
 
-- Opens `req.logContext` (request tree): `requestId` `req_<12 hex>`, method, redacted path and payload (GET → query, else body; a missing body logs `{}`), `ip` = `clientIp(req)` (X-Real-IP → socket address → `"Unknown"`, always a string).
-- On `finish` it flushes the tree (console + request-log file) and fans out the Telegram alert. The callback catches and logs every failure, so a broken flush can never become an unhandled rejection.
-- Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/heartbeat`, `/analytics/collect`, `/camera/device/register`) → none. A subscription lookup failure sends nothing.
+- Opens the request's trace (`req.trace`, and the active trace in AsyncLocalStorage for everything downstream): `requestId` `req_<12 hex>` (also sent as the `X-Request-Id` header), method, sanitised path and payload (GET → query, else body; a missing body logs `{}`), `ip` = `clientIp(req)` (X-Real-IP → socket address → `"Unknown"`, always a string; IPs are not masked).
+- On `finish` it flushes the trace outside the trace context (request-log daily files, console, Telegram alert). The callback catches and logs every failure, so a broken flush can never become an unhandled rejection.
+- The filters below record one middleware step each and respond / call `next()` after it closes; they re-enter the trace with `trace.within(req.trace, …)` in case a stream callback lost it.
+- Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/collect`, `/camera/device/register`) → none. A subscription lookup failure sends nothing.
 
 ### RequestHeaderFilter
 
@@ -48,14 +49,14 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 ### RequestApiKeyFilter (`ApiKeyFilter.ts`)
 
-- `x-api-key: <prefix>_<value>`, exactly one `_` (keys are hex; `ss_<key>_anything` is an invalid key, user decision M4); each mount names its accepted prefixes (only `ss` today). Looks up `sha256Hex(value)` in the prefix's table (`tb_ss_api_key`, active keys) and checks the owner has an active user row (`record_status = 'A'`; a soft-deleted owner counts as gone). The owner's id goes to `logContext.metadata.userId` → read it with `getApiKeyUserId(req)`.
+- `x-api-key: <prefix>_<value>`, exactly one `_` (keys are hex; `ss_<key>_anything` is an invalid key, user decision M4); each mount names its accepted prefixes (only `ss` today). Looks up `sha256Hex(value)` in the prefix's table (`tb_ss_api_key`, active keys) and checks the owner has an active user row (`record_status = 'A'`; a soft-deleted owner counts as gone). The owner's id goes to `req.apiKeyUserId` → read it with `getApiKeyUserId(req)`.
 - Any key failure (missing/empty header, malformed, wrong prefix, unknown or revoked key, owner row missing or soft-deleted) → **401** `{ code: 401, status: "Ko", data: "Unauthorized. Missing or invalid API key." }` (Shortcuts contract, kept as a plain string).
 - A DB failure → **500** `{ code: 500, status: "Ko", data: "Failed to check the API key. Please try again later." }` (generic text in prd; user decision M2), logged to PM2 and the request tree with its cause.
 - The raw key is never stored on the log context.
 
 ### Rate limiters (`RateLimiter.ts`)
 
-Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the header is missing), draft-7 `RateLimit` / `RateLimit-Policy` headers, 429 body `{ success: false, message }`. "Failures only" limiters count responses with status ≥ 400, plus 200s a handler flags with `countAsFailedAttempt(res)` (a wrong password on `/auth/password/validate`).
+Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the header is missing), no `RateLimit-*` headers (they reveal the library and the quotas); a 429 is the standard envelope `{ code: 429, status: "TooManyRequestsException", data: { code: "too_many_requests", message } }` plus `Retry-After` (seconds). "Failures only" limiters count responses with status ≥ 400, plus 200s a handler flags with `countAsFailedAttempt(res)` (a wrong password on `/auth/password/validate`).
 
 | Limiter                     | Limit / window | Notes                                                                                 |
 | --------------------------- | -------------- | ------------------------------------------------------------------------------------- |

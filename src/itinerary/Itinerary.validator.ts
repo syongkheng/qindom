@@ -1,4 +1,3 @@
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
 import {
@@ -14,6 +13,7 @@ import {
   NoteItemBody,
   PackingItemBody,
 } from "./Itinerary.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 type Body = Record<string, unknown>;
 
@@ -67,8 +67,8 @@ const INTEGER_STRING_PATTERN = /^\d+$/;
 const DECIMAL_STRING_PATTERN = /^-?\d+(\.\d+)?$/;
 const AGENDA_LIST_TYPES = Object.values(AgendaListType);
 
-const invalid = (field: string, event?: IRequestLogEvent): never => {
-  event?.children.push(`'${field}' invalid`);
+const invalid = (field: string): never => {
+  trace.line(`'${field}' invalid`);
   throw new Exceptions.InvalidRequest(field, "format");
 };
 
@@ -90,29 +90,29 @@ const either = (body: Body, camel: string, snake: string): unknown =>
   body[camel] !== undefined ? body[camel] : body[snake];
 
 /** undefined/null → []; anything but an array → 400. */
-function list(value: unknown, field: string, event?: IRequestLogEvent): unknown[] {
+function list(value: unknown, field: string): unknown[] {
   if (value === undefined || value === null) return [];
-  return Array.isArray(value) ? value : invalid(field, event);
+  return Array.isArray(value) ? value : invalid(field);
 }
 
-function record(value: unknown, field: string, event?: IRequestLogEvent): Body {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Body) : invalid(field, event);
+function record(value: unknown, field: string): Body {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Body) : invalid(field);
 }
 
 /** undefined/null → null; otherwise an array of strings. */
-function stringList(value: unknown, field: string, event?: IRequestLogEvent): string[] | null {
+function stringList(value: unknown, field: string): string[] | null {
   if (value === undefined || value === null) return null;
-  const items = list(value, field, event);
-  return items.every((v) => typeof v === "string") ? (items as string[]) : invalid(field, event);
+  const items = list(value, field);
+  return items.every((v) => typeof v === "string") ? (items as string[]) : invalid(field);
 }
 
 /** Text for a NOT NULL column: may be blank (stored as ""), must fit the column; absent → undefined. */
-const text = (value: unknown, field: string, max: number, event?: IRequestLogEvent): string | undefined =>
-  ifPresent(value, (v) => V.optionalText(v, field, max, event) ?? "");
+const text = (value: unknown, field: string, max: number): string | undefined =>
+  ifPresent(value, (v) => V.optionalText(v, field, max) ?? "");
 
 /** Nullable text column: absent → undefined, blank → null. */
-const optionalText = (value: unknown, field: string, max: number, event?: IRequestLogEvent) =>
-  ifPresent(value, (v) => V.optionalText(v, field, max, event));
+const optionalText = (value: unknown, field: string, max: number) =>
+  ifPresent(value, (v) => V.optionalText(v, field, max));
 
 /**
  * A number (or a numeric string: DECIMAL columns come back from the GET as strings and fndom
@@ -122,49 +122,48 @@ function optionalNumber(
   value: unknown,
   field: string,
   { min, max, integer }: { min: number; max: number; integer?: boolean },
-  event?: IRequestLogEvent,
 ): number | null {
   if (isBlank(value)) return null;
   const pattern = integer ? INTEGER_STRING_PATTERN : DECIMAL_STRING_PATTERN;
   const n = typeof value === "number" ? value : typeof value === "string" && pattern.test(value) ? Number(value) : NaN;
-  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) return invalid(field, event);
+  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) return invalid(field);
   return n;
 }
 
 /** Row id from the client (number, or a digit string after fndom's `String(agendaId)`). Blank/0 → null (new row). */
-function optionalId(value: unknown, field: string, event?: IRequestLogEvent): number | null {
-  return optionalNumber(value, field, { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }, event) || null;
+function optionalId(value: unknown, field: string): number | null {
+  return optionalNumber(value, field, { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }) || null;
 }
 
-function idList(value: unknown, field: string, event?: IRequestLogEvent): number[] {
-  return list(value, field, event).map((v) => optionalId(v, field, event) ?? invalid(field, event));
+function idList(value: unknown, field: string): number[] {
+  return list(value, field).map((v) => optionalId(v, field) ?? invalid(field));
 }
 
 /**
  * Booleans; also 0/1 because the GET returns TINYINT columns (`unknown_time`) and fndom echoes them.
  * Absent → undefined (unchanged / column default), null → false.
  */
-function flag(value: unknown, field: string, event?: IRequestLogEvent): boolean | undefined {
+function flag(value: unknown, field: string): boolean | undefined {
   if (value === undefined) return undefined;
   if (value === null) return false;
   if (typeof value === "boolean") return value;
   if (value === 0 || value === 1) return value === 1;
-  return invalid(field, event);
+  return invalid(field);
 }
 
-function optionalTime(value: unknown, field: string, event?: IRequestLogEvent): string | null {
+function optionalTime(value: unknown, field: string): string | null {
   if (isBlank(value)) return null;
-  return typeof value === "string" && TIME_PATTERN.test(value) ? value : invalid(field, event);
+  return typeof value === "string" && TIME_PATTERN.test(value) ? value : invalid(field);
 }
 
 /** Absent → undefined; null → null (clears both columns). */
-function coordinates(value: unknown, event?: IRequestLogEvent): CoordinatesDto | null | undefined {
+function coordinates(value: unknown): CoordinatesDto | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
-  const c = record(value, "coordinates", event);
-  const lat = optionalNumber(c.lat, "coordinates", { min: -LATITUDE_MAX, max: LATITUDE_MAX }, event);
-  const lng = optionalNumber(c.lng, "coordinates", { min: -LONGITUDE_MAX, max: LONGITUDE_MAX }, event);
-  return lat === null || lng === null ? invalid("coordinates", event) : { lat, lng };
+  const c = record(value, "coordinates");
+  const lat = optionalNumber(c.lat, "coordinates", { min: -LATITUDE_MAX, max: LATITUDE_MAX });
+  const lng = optionalNumber(c.lng, "coordinates", { min: -LONGITUDE_MAX, max: LONGITUDE_MAX });
+  return lat === null || lng === null ? invalid("coordinates") : { lat, lng };
 }
 
 /**
@@ -184,155 +183,153 @@ export function normaliseCityRaw(value: unknown): string[] | null {
 }
 
 /** The access code is compared exactly, so it is not trimmed. */
-function challengeCode(value: unknown, event?: IRequestLogEvent): string | null {
+function challengeCode(value: unknown): string | null {
   if (isBlank(value)) return null;
-  return typeof value === "string" && charLength(value) <= CHALLENGE_MAX_LENGTH ? value : invalid("challenge", event);
+  return typeof value === "string" && charLength(value) <= CHALLENGE_MAX_LENGTH ? value : invalid("challenge");
 }
 
-export function validateAgendaFileBody(value: unknown, event?: IRequestLogEvent): AgendaFileBody {
-  const f = record(value, "_filesToInsert", event);
-  const mimeType = V.requiredText(f.mimeType, "mimeType", FILE_MIME_TYPE_MAX_LENGTH, event);
-  if (!mimeType.toLowerCase().startsWith(IMAGE_MIME_PREFIX)) invalid("mimeType", event);
+export function validateAgendaFileBody(value: unknown): AgendaFileBody {
+  const f = record(value, "_filesToInsert");
+  const mimeType = V.requiredText(f.mimeType, "mimeType", FILE_MIME_TYPE_MAX_LENGTH);
+  if (!mimeType.toLowerCase().startsWith(IMAGE_MIME_PREFIX)) invalid("mimeType");
   return {
-    uuid: V.requiredText(f.uuid, "uuid", FILE_UUID_MAX_LENGTH, event),
-    tgShortCode: V.requiredText(f.tgShortCode, "tgShortCode", FILE_TG_SHORT_CODE_MAX_LENGTH, event),
+    uuid: V.requiredText(f.uuid, "uuid", FILE_UUID_MAX_LENGTH),
+    tgShortCode: V.requiredText(f.tgShortCode, "tgShortCode", FILE_TG_SHORT_CODE_MAX_LENGTH),
     mimeType,
-    name: V.optionalText(f.name, "name", FILE_NAME_MAX_LENGTH, event),
-    sizeInBytes: optionalNumber(f.sizeInBytes, "sizeInBytes", { min: 0, max: INT_MAX, integer: true }, event),
+    name: V.optionalText(f.name, "name", FILE_NAME_MAX_LENGTH),
+    sizeInBytes: optionalNumber(f.sizeInBytes, "sizeInBytes", { min: 0, max: INT_MAX, integer: true }),
   };
 }
 
 /** Accepts both the camelCase fields fndom edits and the snake_case ones the GET returns. */
-export function validateAgendaItemBody(value: unknown, event?: IRequestLogEvent): AgendaItemBody {
-  const a = record(value, "agendaItems", event);
+export function validateAgendaItemBody(value: unknown): AgendaItemBody {
+  const a = record(value, "agendaItems");
   const listType = either(a, "listType", "list_type");
-  if (!isBlank(listType)) V.oneOf(listType, AGENDA_LIST_TYPES, "listType", event, "(O)");
+  if (!isBlank(listType)) V.oneOf(listType, AGENDA_LIST_TYPES, "listType", "(O)");
   const number = (v: unknown, field: string, range: { min: number; max: number; integer?: boolean }) =>
-    ifPresent(v, (x) => optionalNumber(x, field, range, event));
+    ifPresent(v, (x) => optionalNumber(x, field, range));
   return {
-    id: optionalId(a.id, "agendaItems.id", event),
-    category: optionalText(a.category, "category", AGENDA_CATEGORY_MAX_LENGTH, event),
+    id: optionalId(a.id, "agendaItems.id"),
+    category: optionalText(a.category, "category", AGENDA_CATEGORY_MAX_LENGTH),
     listType: ifPresent(listType, (v) => (isBlank(v) ? null : (v as AgendaListType))),
-    title: text(a.title, "title", AGENDA_TITLE_MAX_LENGTH, event),
-    desc: ifPresent(a.desc, (v) => (isBlank(v) ? null : typeof v === "string" ? v : invalid("desc", event))),
-    city: optionalText(a.city, "city", AGENDA_CITY_MAX_LENGTH, event),
+    title: text(a.title, "title", AGENDA_TITLE_MAX_LENGTH),
+    desc: ifPresent(a.desc, (v) => (isBlank(v) ? null : typeof v === "string" ? v : invalid("desc"))),
+    city: optionalText(a.city, "city", AGENDA_CITY_MAX_LENGTH),
     cityRaw: ifPresent(either(a, "cityRaw", "city_raw"), normaliseCityRaw),
-    coordinates: coordinates(a.coordinates, event),
-    startTime: ifPresent(either(a, "startTime", "start_time"), (v) => optionalTime(v, "startTime", event)),
-    endTime: ifPresent(either(a, "endTime", "end_time"), (v) => optionalTime(v, "endTime", event)),
+    coordinates: coordinates(a.coordinates),
+    startTime: ifPresent(either(a, "startTime", "start_time"), (v) => optionalTime(v, "startTime")),
+    endTime: ifPresent(either(a, "endTime", "end_time"), (v) => optionalTime(v, "endTime")),
     durationInHours: number(either(a, "durationInHours", "duration_in_hours"), "durationInHours", {
       min: 0,
       max: DURATION_HOURS_MAX,
     }),
-    unknownTime: flag(either(a, "unknownTime", "unknown_time"), "unknownTime", event),
+    unknownTime: flag(either(a, "unknownTime", "unknown_time"), "unknownTime"),
     budget: number(a.budget, "budget", { min: -MONEY_MAX_ABS, max: MONEY_MAX_ABS }),
     day: number(a.day, "day", { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }),
-    date: optionalText(a.date, "date", AGENDA_DATE_MAX_LENGTH, event),
-    filesToInsert: list(a._filesToInsert, "_filesToInsert", event).map((f) => validateAgendaFileBody(f, event)),
+    date: optionalText(a.date, "date", AGENDA_DATE_MAX_LENGTH),
+    filesToInsert: list(a._filesToInsert, "_filesToInsert").map((f) => validateAgendaFileBody(f)),
   };
 }
 
-export function validateBookingBody(value: unknown, event?: IRequestLogEvent): BookingBody {
-  const b = record(value, "bookings", event);
+export function validateBookingBody(value: unknown): BookingBody {
+  const b = record(value, "bookings");
   const number = (v: unknown, field: string, range: { min: number; max: number; integer?: boolean }) =>
-    ifPresent(v, (x) => optionalNumber(x, field, range, event));
+    ifPresent(v, (x) => optionalNumber(x, field, range));
   return {
-    id: optionalId(b.id, "bookings.id", event),
-    category: optionalText(b.category, "category", BOOKING_CATEGORY_MAX_LENGTH, event),
-    item: text(b.item, "item", BOOKING_ITEM_MAX_LENGTH, event),
-    remarks: optionalText(b.remarks, "remarks", BOOKING_REMARKS_MAX_LENGTH, event),
-    link: optionalText(b.link, "link", BOOKING_LINK_MAX_LENGTH, event),
-    payment: optionalText(b.payment, "payment", BOOKING_PAYMENT_MAX_LENGTH, event),
-    startDate: optionalText(b.startDate, "startDate", BOOKING_DATE_MAX_LENGTH, event),
-    endDate: optionalText(b.endDate, "endDate", BOOKING_DATE_MAX_LENGTH, event),
+    id: optionalId(b.id, "bookings.id"),
+    category: optionalText(b.category, "category", BOOKING_CATEGORY_MAX_LENGTH),
+    item: text(b.item, "item", BOOKING_ITEM_MAX_LENGTH),
+    remarks: optionalText(b.remarks, "remarks", BOOKING_REMARKS_MAX_LENGTH),
+    link: optionalText(b.link, "link", BOOKING_LINK_MAX_LENGTH),
+    payment: optionalText(b.payment, "payment", BOOKING_PAYMENT_MAX_LENGTH),
+    startDate: optionalText(b.startDate, "startDate", BOOKING_DATE_MAX_LENGTH),
+    endDate: optionalText(b.endDate, "endDate", BOOKING_DATE_MAX_LENGTH),
     nights: number(b.nights, "nights", { min: 0, max: INT_MAX, integer: true }),
     price: number(b.price, "price", { min: -MONEY_MAX_ABS, max: MONEY_MAX_ABS }),
-    booked: flag(b.booked, "booked", event),
-    freeCancellation: optionalText(b.freeCancellation, "freeCancellation", BOOKING_FREE_CANCELLATION_MAX_LENGTH, event),
-    breakfast: flag(b.breakfast, "breakfast", event),
-    deposit: optionalText(b.deposit, "deposit", BOOKING_DEPOSIT_MAX_LENGTH, event),
-    paxBreakdown: ifPresent(b.paxBreakdown, (v) => (isBlank(v) ? null : record(v, "paxBreakdown", event))),
+    booked: flag(b.booked, "booked"),
+    freeCancellation: optionalText(b.freeCancellation, "freeCancellation", BOOKING_FREE_CANCELLATION_MAX_LENGTH),
+    breakfast: flag(b.breakfast, "breakfast"),
+    deposit: optionalText(b.deposit, "deposit", BOOKING_DEPOSIT_MAX_LENGTH),
+    paxBreakdown: ifPresent(b.paxBreakdown, (v) => (isBlank(v) ? null : record(v, "paxBreakdown"))),
     sortOrder: number(b.sortOrder, "sortOrder", { min: -INT_MAX, max: INT_MAX, integer: true }),
   };
 }
 
-export function validatePackingItemBody(value: unknown, event?: IRequestLogEvent): PackingItemBody {
-  const p = record(value, "packingItems", event);
+export function validatePackingItemBody(value: unknown): PackingItemBody {
+  const p = record(value, "packingItems");
   return {
-    id: optionalId(p.id, "packingItems.id", event),
-    label: text(p.label, "label", PACKING_LABEL_MAX_LENGTH, event),
-    category: optionalText(p.category, "category", PACKING_CATEGORY_MAX_LENGTH, event),
-    packed: flag(p.packed, "packed", event),
-    quantity: ifPresent(p.quantity, (v) =>
-      optionalNumber(v, "quantity", { min: 0, max: INT_MAX, integer: true }, event),
-    ),
+    id: optionalId(p.id, "packingItems.id"),
+    label: text(p.label, "label", PACKING_LABEL_MAX_LENGTH),
+    category: optionalText(p.category, "category", PACKING_CATEGORY_MAX_LENGTH),
+    packed: flag(p.packed, "packed"),
+    quantity: ifPresent(p.quantity, (v) => optionalNumber(v, "quantity", { min: 0, max: INT_MAX, integer: true })),
   };
 }
 
-export function validateNoteItemBody(value: unknown, event?: IRequestLogEvent): NoteItemBody {
-  const n = record(value, "noteItems", event);
+export function validateNoteItemBody(value: unknown): NoteItemBody {
+  const n = record(value, "noteItems");
   return {
-    id: optionalId(n.id, "noteItems.id", event),
-    label: text(n.label, "label", NOTE_LABEL_MAX_LENGTH, event),
-    category: optionalText(n.category, "category", NOTE_CATEGORY_MAX_LENGTH, event),
-    url: optionalText(n.url, "url", NOTE_URL_MAX_LENGTH, event),
-    done: flag(n.done, "done", event),
+    id: optionalId(n.id, "noteItems.id"),
+    label: text(n.label, "label", NOTE_LABEL_MAX_LENGTH),
+    category: optionalText(n.category, "category", NOTE_CATEGORY_MAX_LENGTH),
+    url: optionalText(n.url, "url", NOTE_URL_MAX_LENGTH),
+    done: flag(n.done, "done"),
   };
 }
 
 /** Trip fields + child lists shared by create and update. Unknown fields (fndom sends its whole store) are ignored. */
-function validateFields(body: Body, event?: IRequestLogEvent): ItineraryFieldsBody {
+function validateFields(body: Body): ItineraryFieldsBody {
   const count = (v: unknown, field: string) =>
-    ifPresent(v, (x) => optionalNumber(x, field, { min: 0, max: INT_MAX, integer: true }, event));
+    ifPresent(v, (x) => optionalNumber(x, field, { min: 0, max: INT_MAX, integer: true }));
   const timestamp = (v: unknown, field: string) =>
-    ifPresent(v, (x) => optionalNumber(x, field, { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }, event));
+    ifPresent(v, (x) => optionalNumber(x, field, { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }));
   return {
-    destination: optionalText(body.destination, "destination", DESTINATION_MAX_LENGTH, event),
-    destinationRaw: ifPresent(body.destinationRaw, (v) => stringList(v, "destinationRaw", event)),
-    country: optionalText(body.country, "country", COUNTRY_MAX_LENGTH, event),
+    destination: optionalText(body.destination, "destination", DESTINATION_MAX_LENGTH),
+    destinationRaw: ifPresent(body.destinationRaw, (v) => stringList(v, "destinationRaw")),
+    country: optionalText(body.country, "country", COUNTRY_MAX_LENGTH),
     numberOfPax: count(body.numberOfPax, "numberOfPax"),
-    itineraryDateRaw: ifPresent(body.itineraryDateRaw, (v) => stringList(v, "itineraryDateRaw", event)),
+    itineraryDateRaw: ifPresent(body.itineraryDateRaw, (v) => stringList(v, "itineraryDateRaw")),
     startDate: timestamp(body.startDate, "startDate"),
     endDate: timestamp(body.endDate, "endDate"),
-    unknownDate: flag(body.unknownDate, "unknownDate", event),
+    unknownDate: flag(body.unknownDate, "unknownDate"),
     durationInDays: count(body.durationInDays, "durationInDays"),
-    agendaItems: list(body.agendaItems, "agendaItems", event).map((a) => validateAgendaItemBody(a, event)),
-    bookings: list(body.bookings, "bookings", event).map((b) => validateBookingBody(b, event)),
-    packingItems: list(body.packingItems, "packingItems", event).map((p) => validatePackingItemBody(p, event)),
-    noteItems: list(body.noteItems, "noteItems", event).map((n) => validateNoteItemBody(n, event)),
+    agendaItems: list(body.agendaItems, "agendaItems").map((a) => validateAgendaItemBody(a)),
+    bookings: list(body.bookings, "bookings").map((b) => validateBookingBody(b)),
+    packingItems: list(body.packingItems, "packingItems").map((p) => validatePackingItemBody(p)),
+    noteItems: list(body.noteItems, "noteItems").map((n) => validateNoteItemBody(n)),
   };
 }
 
 /** `POST /itinerary` */
-export function validateCreateBody(body: Body, event?: IRequestLogEvent): ItineraryCreateBody {
+export function validateCreateBody(body: Body): ItineraryCreateBody {
   return {
-    ...validateFields(body, event),
-    idempotencyKey: V.optionalText(body.idempotencyKey, "idempotencyKey", IDEMPOTENCY_KEY_MAX_LENGTH, event),
-    sessionTitle: V.requiredText(body.sessionTitle, "sessionTitle", SESSION_TITLE_MAX_LENGTH, event),
-    challenge: challengeCode(body.challenge, event),
-    paxNames: stringList(body.paxNames, "paxNames", event),
+    ...validateFields(body),
+    idempotencyKey: V.optionalText(body.idempotencyKey, "idempotencyKey", IDEMPOTENCY_KEY_MAX_LENGTH),
+    sessionTitle: V.requiredText(body.sessionTitle, "sessionTitle", SESSION_TITLE_MAX_LENGTH),
+    challenge: challengeCode(body.challenge),
+    paxNames: stringList(body.paxNames, "paxNames"),
   };
 }
 
 /** `POST /itinerary/:sessionId/update`. `_agendaIdsToUpdate` is ignored: every agenda item with an id is updated. */
-export function validateUpdateBody(body: Body, event?: IRequestLogEvent): ItineraryUpdateBody {
+export function validateUpdateBody(body: Body): ItineraryUpdateBody {
   return {
-    ...validateFields(body, event),
-    sessionTitle: V.optionalText(body.sessionTitle, "sessionTitle", SESSION_TITLE_MAX_LENGTH, event),
-    challenge: body.challenge === undefined ? undefined : challengeCode(body.challenge, event),
-    paxNames: body.paxNames === undefined ? undefined : (stringList(body.paxNames, "paxNames", event) ?? []),
-    agendaIdsToDelete: idList(body._agendaIdsToDelete, "_agendaIdsToDelete", event),
-    bookingIdsToDelete: idList(body._bookingIdsToDelete, "_bookingIdsToDelete", event),
-    packingIdsToDelete: idList(body._packingIdsToDelete, "_packingIdsToDelete", event),
-    noteIdsToDelete: idList(body._noteIdsToDelete, "_noteIdsToDelete", event),
+    ...validateFields(body),
+    sessionTitle: V.optionalText(body.sessionTitle, "sessionTitle", SESSION_TITLE_MAX_LENGTH),
+    challenge: body.challenge === undefined ? undefined : challengeCode(body.challenge),
+    paxNames: body.paxNames === undefined ? undefined : (stringList(body.paxNames, "paxNames") ?? []),
+    agendaIdsToDelete: idList(body._agendaIdsToDelete, "_agendaIdsToDelete"),
+    bookingIdsToDelete: idList(body._bookingIdsToDelete, "_bookingIdsToDelete"),
+    packingIdsToDelete: idList(body._packingIdsToDelete, "_packingIdsToDelete"),
+    noteIdsToDelete: idList(body._noteIdsToDelete, "_noteIdsToDelete"),
   };
 }
 
 /** `POST /itinerary/challenge` */
-export function validateChallengeBody(body: Body, event?: IRequestLogEvent): ItineraryChallengeBody {
-  const shortCode = V.requiredText(body.shortCode, "shortCode", SHORT_CODE_MAX_LENGTH, event);
-  V.requiredString(body.challenge, "challenge", event);
+export function validateChallengeBody(body: Body): ItineraryChallengeBody {
+  const shortCode = V.requiredText(body.shortCode, "shortCode", SHORT_CODE_MAX_LENGTH);
+  V.requiredString(body.challenge, "challenge");
   const challenge = body.challenge as string;
-  if (!challenge || charLength(challenge) > CHALLENGE_MAX_LENGTH) invalid("challenge", event);
+  if (!challenge || charLength(challenge) > CHALLENGE_MAX_LENGTH) invalid("challenge");
   return { shortCode, challenge };
 }

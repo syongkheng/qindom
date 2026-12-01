@@ -12,7 +12,6 @@ import {
 } from "../middlewares/RateLimiter.js";
 import { getUser, route } from "../utils/RequestUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { setAuthCookies, clearAuthCookies, JWT_COOKIE } from "../utils/AuthCookieUtilities.js";
 import { AuthRegistrationService } from "./AuthRegistration.service.js";
 import { AuthSessionService } from "./AuthSession.service.js";
@@ -35,6 +34,7 @@ import {
   AuthVerificationDto,
   AuthVerifyCodeSentDto,
 } from "./Auth.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 /**
  * `/auth` (mounted with `mw.std`): registration, login, session and password routes; the
@@ -53,9 +53,8 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/preflight",
     preflightLimiter,
     route("AuthController.POST /preflight", "Failed to check email", async (req, cr) => {
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const body = validateEmailBody(req.body, event);
-      return cr.ok<AuthPreflightDto>(await registration.preflight(body, req.logContext));
+      const body = trace.step("VALIDATION", "Request body", () => validateEmailBody(req.body));
+      return cr.ok<AuthPreflightDto>(await registration.preflight(body));
     }),
   );
 
@@ -63,8 +62,8 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/login",
     loginLimiter,
     route("AuthController.POST /login", "Failed to login", async (req, cr, res) => {
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const { token, session } = await sessions.login(validateLoginBody(req.body, event), req.logContext);
+      const body = trace.step("VALIDATION", "Request body", () => validateLoginBody(req.body));
+      const { token, session } = await sessions.login(body);
       setAuthCookies(res, token);
       return cr.ok<AuthSessionDto>(session);
     }),
@@ -75,9 +74,8 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/register",
     registerLimiter,
     route("AuthController.POST /register", "Failed to register", async (req, cr) => {
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const body = validateRegisterBody(req.body, event);
-      return cr.ok<AuthRegisteredDto>(await registration.register(body, req.logContext));
+      const body = trace.step("VALIDATION", "Request body", () => validateRegisterBody(req.body));
+      return cr.ok<AuthRegisteredDto>(await registration.register(body));
     }),
   );
 
@@ -86,9 +84,8 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/verify-email",
     verifyEmailLimiter,
     route("AuthController.POST /verify-email", "Failed to verify email", async (req, cr, res) => {
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const body = validateVerifyEmailBody(req.body, event);
-      const { token, session } = await registration.verifyEmail(body, req.logContext);
+      const body = trace.step("VALIDATION", "Request body", () => validateVerifyEmailBody(req.body));
+      const { token, session } = await registration.verifyEmail(body);
       setAuthCookies(res, token);
       return cr.ok<AuthSessionDto>(session);
     }),
@@ -101,15 +98,10 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     resendVerifyLimiter,
     route("AuthController.POST /resend-verify", "Failed to resend code", async (req, cr) => {
       try {
-        const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-        await registration.resendVerifyCode(validateEmailBody(req.body, event), req.logContext);
+        const body = trace.step("VALIDATION", "Request body", () => validateEmailBody(req.body));
+        await registration.resendVerifyCode(body);
       } catch (err) {
-        LoggingUtilities.request.branch(
-          req.logContext,
-          "WARN",
-          "Resend failed (hidden from the client)",
-          LoggingUtilities.sanitise(toMessage(err)),
-        );
+        trace.note("WARN", "Resend failed (hidden from the client)", toMessage(err));
       }
       return cr.ok<AuthVerifyCodeSentDto>({ sent: true });
     }),
@@ -133,7 +125,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/logout",
     route("AuthController.POST /logout", "Failed to log out", async (req, cr, res) => {
       const token = req.cookies?.[JWT_COOKIE];
-      if (token) await sessions.invalidateSession(token, req.logContext);
+      if (token) await sessions.invalidateSession(token);
       clearAuthCookies(res);
       return cr.ok<AuthLoggedOutDto>({ loggedOut: true });
     }),
@@ -146,9 +138,8 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     MandatoryTokenFilter,
     passwordCheckLimiter,
     route("AuthController.POST /password/validate", "Failed to validate password", async (req, cr, res) => {
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const { password } = validatePasswordValidateBody(req.body, event);
-      const validity = await sessions.validatePassword(getUser(req).id, password, req.logContext);
+      const { password } = trace.step("VALIDATION", "Request body", () => validatePasswordValidateBody(req.body));
+      const validity = await sessions.validatePassword(getUser(req).id, password);
       if (!validity.isValid) countAsFailedAttempt(res);
       return cr.ok<AuthPasswordValidityDto>(validity);
     }),
@@ -160,9 +151,8 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     MandatoryTokenFilter,
     passwordCheckLimiter,
     route("AuthController.POST /password/update", "Failed to update password", async (req, cr, res) => {
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const body = validatePasswordUpdateBody(req.body, event);
-      const { token } = await sessions.updatePassword(getUser(req).id, body, req.logContext);
+      const body = trace.step("VALIDATION", "Request body", () => validatePasswordUpdateBody(req.body));
+      const { token } = await sessions.updatePassword(getUser(req).id, body);
       // The change rotated the token: refresh this session's cookie so the user who just changed
       // it stays logged in while every other session drops.
       setAuthCookies(res, token);

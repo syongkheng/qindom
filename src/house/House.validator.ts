@@ -1,8 +1,8 @@
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { LogEmoji } from "../constants/LogEmoji.js";
 import { HouseLayoutBody, HouseLayoutData, HouseLayoutUpdateBody } from "./House.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 // tb_house_layout.name / tb_house_share.name are VARCHAR(100).
 const NAME_MAX_LENGTH = 100;
@@ -18,7 +18,7 @@ const DATA_FORMAT_VERSION = 1;
 const isArrayOfAtMost = (value: unknown, max: number) => Array.isArray(value) && value.length <= max;
 
 /** Checks the envelope only and returns the JSON string to store. The client re-sanitises every item and wall on load. */
-function serialiseData(data: unknown, event?: IRequestLogEvent): { dataJson: string; itemCount: number } {
+function serialiseData(data: unknown): { dataJson: string; itemCount: number } {
   const d = (data ?? {}) as Record<string, unknown>;
   const isValid =
     typeof data === "object" &&
@@ -26,7 +26,7 @@ function serialiseData(data: unknown, event?: IRequestLogEvent): { dataJson: str
     isArrayOfAtMost(d.items, MAX_ITEMS) &&
     (d.custom === undefined || isArrayOfAtMost(d.custom, MAX_CUSTOM)) &&
     (d.walls === undefined || isArrayOfAtMost(d.walls, MAX_WALLS));
-  event?.children?.push(`'data' envelope ${isValid ? LogEmoji.success : LogEmoji.error} `);
+  trace.line(`'data' envelope ${isValid ? LogEmoji.success : LogEmoji.error} `);
   if (!isValid) throw new Exceptions.InvalidRequest("data", "format");
 
   const items = d.items as unknown[];
@@ -43,18 +43,15 @@ function serialiseData(data: unknown, event?: IRequestLogEvent): { dataJson: str
 }
 
 /** `{ name, data }` for a new layout or a new share link. */
-export function validateLayoutBody(body: Record<string, unknown>, event?: IRequestLogEvent): HouseLayoutBody {
-  const name = V.requiredText(body.name, "name", NAME_MAX_LENGTH, event);
-  return { name, ...serialiseData(body.data, event) };
+export function validateLayoutBody(body: Record<string, unknown>): HouseLayoutBody {
+  const name = V.requiredText(body.name, "name", NAME_MAX_LENGTH);
+  return { name, ...serialiseData(body.data) };
 }
 
-export function validateLayoutUpdateBody(
-  body: Record<string, unknown>,
-  event?: IRequestLogEvent,
-): HouseLayoutUpdateBody {
+export function validateLayoutUpdateBody(body: Record<string, unknown>): HouseLayoutUpdateBody {
   const update: HouseLayoutUpdateBody = {};
-  if (body.name !== undefined) update.name = V.requiredText(body.name, "name", NAME_MAX_LENGTH, event);
-  if (body.data !== undefined) Object.assign(update, serialiseData(body.data, event));
+  if (body.name !== undefined) update.name = V.requiredText(body.name, "name", NAME_MAX_LENGTH);
+  if (body.data !== undefined) Object.assign(update, serialiseData(body.data));
   if (Object.keys(update).length === 0) throw new Exceptions.InvalidRequest("body", "mandatory");
   return update;
 }

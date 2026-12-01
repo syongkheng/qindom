@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from "express";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
+import { trace } from "../utils/logging/Trace.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { LogEmoji } from "../constants/LogEmoji.js";
 
@@ -14,18 +14,18 @@ const BODY_METHODS = new Set(["POST"]);
  * answered by `ErrorHandler`. The tree only gets an event when a check fails (passing checks were noise).
  */
 export const RequestHeaderFilter = function (req: Request, _res: Response, next: NextFunction) {
-  const failureEvent = () => LoggingUtilities.request.middleware(req.logContext, "VALIDATION", "General headers");
+  const failed = (line: string) =>
+    trace.step("VALIDATION", "General headers", (step) => step.line(line), { stage: "middleware" });
 
   if (!req.headers[USER_AGENT_HEADER]) {
-    failureEvent().children.push(`(M) '${USER_AGENT_HEADER}' ${LogEmoji.error} `);
+    failed(`(M) '${USER_AGENT_HEADER}' ${LogEmoji.error} `);
     throw new Exceptions.InvalidRequest(USER_AGENT_HEADER, "mandatory");
   }
 
   const contentType = req.headers["content-type"];
   if (BODY_METHODS.has(req.method) && !contentType?.includes(JSON_CONTENT_TYPE)) {
-    failureEvent().children.push(
-      `(M) 'content-type' must be ${JSON_CONTENT_TYPE}, got '${contentType ?? "none"}' ${LogEmoji.error}`,
-    );
+    // The received value is not echoed (client-controlled text)
+    failed(`(M) 'content-type' must be ${JSON_CONTENT_TYPE} ${LogEmoji.error}`);
     throw new Exceptions.UnsupportedMediaType();
   }
 

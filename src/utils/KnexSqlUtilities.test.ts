@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Knex } from "knex";
 import KnexSqlUtilities from "./KnexSqlUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
+import { trace } from "./logging/Trace.js";
 
 type Call = { conn: string; table?: string; op: string; args: unknown[] };
 
@@ -55,7 +55,12 @@ function fakeKnex(conn: string, calls: Call[], opts: { failRaw?: Error; rows?: u
   return knex as unknown as Knex;
 }
 
-const event = (): IRequestLogEvent => ({ type: "SERVICE", message: "test", children: [], timestamp: 0 });
+/** Runs `fn` inside a request trace with one open step and returns that step's lines (where SQL timings go). */
+async function stepLines(fn: () => Promise<unknown>): Promise<string[]> {
+  const t = trace.create({ requestId: "t", method: "POST", url: "/", ip: "" });
+  await trace.run(t, () => trace.step("SERVICE", "test", fn)).catch(() => undefined);
+  return t.events[0].children;
+}
 
 describe("KnexSqlUtilities.transaction", () => {
   test("a typed exception thrown inside is rethrown unchanged (keeps its 4xx) and rolls back", async () => {
@@ -90,33 +95,39 @@ describe("KnexSqlUtilities.transaction", () => {
     );
   });
 
-  test("the callback's tx helper runs on the trx and logs each statement to the event", async () => {
+  test("the callback's tx helper runs on the trx and logs each statement to the open step", async () => {
     const calls: Call[] = [];
     const db = new KnexSqlUtilities(fakeKnex("root", calls));
-    const ev = event();
-    const result = await db.transaction(async (_trx, tx) => {
-      assert.ok(tx instanceof KnexSqlUtilities);
-      return tx.updateCount("tb_x", { id: 1 }, { name: "a" }, ev);
-    }, ev);
+    let result: unknown;
+    const lines = await stepLines(async () => {
+      result = await db.transaction(async (_trx, tx) => {
+        assert.ok(tx instanceof KnexSqlUtilities);
+        return tx.updateCount("tb_x", { id: 1 }, { name: "a" });
+      });
+    });
     assert.equal(result, 2);
     assert.deepEqual(
       calls.map((c) => `${c.conn}:${c.op}`),
       ["root:begin", "trx:update", "root:commit"],
     );
-    assert.equal(ev.children.length, 2);
-    assert.match(ev.children[0], /^tb_x\.updateCount\(\) - \d+ms$/);
-    assert.match(ev.children[1], /^transaction\(\) committed - \d+ms$/);
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /^tb_x\.updateCount\(\) - \d+ms$/);
+    assert.match(lines[1], /^transaction\(\) committed - \d+ms$/);
   });
 
-  test("a rollback is recorded on the event", async () => {
+  test("a rollback is recorded on the open step", async () => {
     const db = new KnexSqlUtilities(fakeKnex("root", []));
-    const ev = event();
-    await assert.rejects(
+    const lines = await stepLines(() =>
       db.transaction(async () => {
         throw new Exceptions.NotFound("gone");
-      }, ev),
+      }),
     );
-    assert.match(ev.children[0], /^transaction\(\) rolled back - \d+ms$/);
+    assert.match(lines[0], /^transaction\(\) rolled back - \d+ms$/);
+  });
+
+  test("outside a request nothing is logged and nothing throws", async () => {
+    const db = new KnexSqlUtilities(fakeKnex("root", []));
+    assert.equal(await db.transaction(async (_trx, tx) => tx.updateCount("tb_x", { id: 1 }, { name: "a" })), 2);
   });
 
   test("the raw trx is still handed out first (existing call sites)", async () => {
@@ -143,21 +154,41 @@ describe("KnexSqlUtilities.raw / findOne", () => {
     });
   });
 
-  test("raw passes bindings through, returns the rows and logs to the event", async () => {
+  test("raw passes bindings through, returns the rows and logs to the open step (never the values)", async () => {
     const calls: Call[] = [];
     const db = new KnexSqlUtilities(fakeKnex("root", calls, { rows: [{ n: 1 }] }));
-    const ev = event();
-    const rows = await db.raw<{ n: number }[]>("SELECT ? AS n", [1], ev);
+    let rows: unknown;
+    const lines = await stepLines(async () => {
+      rows = await db.raw<{ n: number }[]>("SELECT ? AS n", ["secret@example.com"]);
+    });
     assert.deepEqual(rows, [{ n: 1 }]);
-    assert.deepEqual(calls[0].args, ["SELECT ? AS n", [1]]);
-    assert.match(ev.children[0], /^raw\(\) - \d+ms$/);
+    assert.deepEqual(calls[0].args, ["SELECT ? AS n", ["secret@example.com"]]);
+    assert.match(lines[0], /^raw\(\) - \d+ms$/);
+    assert.ok(!lines.join().includes("secret"));
   });
 
-  test("findOne logs its timing to the event", async () => {
+  test("findOne logs its timing to the open step", async () => {
     const db = new KnexSqlUtilities(fakeKnex("root", [], { rows: [{ id: 1 }] }));
-    const ev = event();
-    await db.findOne("tb_z", { id: 1 }, ["id"], ev);
-    assert.match(ev.children[0], /^tb_z\.findOne\(\) - \d+ms$/);
+    const lines = await stepLines(() => db.findOne("tb_z", { id: 1 }, ["id"]));
+    assert.match(lines[0], /^tb_z\.findOne\(\) - \d+ms$/);
+  });
+
+  test("a driver error's message keeps the code, never the SQL values", async () => {
+    const driverError = Object.assign(
+      new Error("insert into `tb_aa_user` (`email`) values ('bob@example.com') - Duplicate"),
+      {
+        code: "ER_DUP_ENTRY",
+        sqlMessage: "Duplicate entry 'bob@example.com-fnd' for key 'tb_aa_user.username_system_active'",
+      },
+    );
+    const db = new KnexSqlUtilities(fakeKnex("root", [], { failRaw: driverError }));
+    await assert.rejects(db.raw("SELECT 1", []), (err: Error) => {
+      assert.equal(
+        err.message,
+        "Raw query failed: ER_DUP_ENTRY: Duplicate entry '[Redacted]' for key 'tb_aa_user.username_system_active'",
+      );
+      return true;
+    });
   });
 });
 
@@ -176,7 +207,7 @@ describe("transaction + route()", () => {
         return res;
       },
     };
-    const req = { logContext: { requestId: "t", startTime: 0, method: "POST", path: "/", ip: "", events: [] } };
+    const req = { trace: trace.create({ requestId: "t", method: "POST", url: "/", ip: "" }) };
     await route("Test.POST /", "fallback", async () => {
       await db.transaction(async () => {
         throw new Exceptions.NotFound("Task not found");
@@ -219,35 +250,41 @@ describe("KnexSqlUtilities batch helpers (insertId / insertMany / updateCountIn)
   test("insertId: one INSERT, no re-read, returns the new id as a number and logs it", async () => {
     const statements: string[][] = [];
     const db = new KnexSqlUtilities(chainKnex(statements, [42]));
-    const ev = event();
-    assert.equal(await db.insertId("tb_a", { name: "x" }, ev), 42);
+    let id: unknown;
+    const lines = await stepLines(async () => {
+      id = await db.insertId("tb_a", { name: "x" });
+    });
+    assert.equal(id, 42);
     assert.deepEqual(statements, [["tb_a", 'insert({"name":"x"})']]);
-    assert.match(ev.children[0], /^tb_a\.insertId\(\) - \d+ms$/);
+    assert.match(lines[0], /^tb_a\.insertId\(\) - \d+ms$/);
   });
 
   test("insertMany: one multi-row INSERT with every row; an empty list sends nothing", async () => {
     const statements: string[][] = [];
     const db = new KnexSqlUtilities(chainKnex(statements, [7]));
-    const ev = event();
-    assert.equal(await db.insertMany("tb_b", [{ a: 1 }, { a: 2 }], ev), 2);
+    const lines = await stepLines(async () => {
+      assert.equal(await db.insertMany("tb_b", [{ a: 1 }, { a: 2 }]), 2);
+      assert.equal(await db.insertMany("tb_b", []), 0);
+    });
     assert.deepEqual(statements, [["tb_b", 'insert([{"a":1},{"a":2}])']]);
-    assert.match(ev.children[0], /^tb_b\.insertMany\(2\) - \d+ms$/);
-    assert.equal(await db.insertMany("tb_b", [], ev), 0);
+    assert.match(lines[0], /^tb_b\.insertMany\(2\) - \d+ms$/);
     assert.equal(statements.length, 1);
-    assert.equal(ev.children.length, 1);
+    assert.equal(lines.length, 1);
   });
 
   test("updateCountIn: WHERE scope AND column IN (values) → UPDATE, returns affected; empty list sends nothing", async () => {
     const statements: string[][] = [];
     const db = new KnexSqlUtilities(chainKnex(statements, 3));
-    const ev = event();
-    const affected = await db.updateCountIn("tb_c", { itinerary_id: 10 }, "id", [1, 2], { record_status: "D" }, ev);
+    let affected: unknown;
+    const lines = await stepLines(async () => {
+      affected = await db.updateCountIn("tb_c", { itinerary_id: 10 }, "id", [1, 2], { record_status: "D" });
+    });
     assert.equal(affected, 3);
     assert.deepEqual(statements, [
       ["tb_c", 'where({"itinerary_id":10})', 'whereIn("id",[1,2])', 'update({"record_status":"D"})'],
     ]);
-    assert.match(ev.children[0], /^tb_c\.updateCountIn\(id ×2\) - \d+ms$/);
-    assert.equal(await db.updateCountIn("tb_c", { itinerary_id: 10 }, "id", [], { record_status: "D" }, ev), 0);
+    assert.match(lines[0], /^tb_c\.updateCountIn\(id ×2\) - \d+ms$/);
+    assert.equal(await db.updateCountIn("tb_c", { itinerary_id: 10 }, "id", [], { record_status: "D" }), 0);
     assert.equal(statements.length, 1);
   });
 

@@ -1,10 +1,10 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MailerUtilities } from "../utils/MailerUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import { WeddingVisit } from "./Wedding.types.js";
+import { logger } from "../utils/logging/Logger.js";
 
 const LOG_LABEL = "WeddingVisitNotifier";
 
@@ -84,7 +84,7 @@ export class WeddingVisitNotifier {
       const chatIds = await this.subscriptions.listSubscribedChatIdsCached();
       await Promise.all(chatIds.map((chatId) => sendTelegramHtml(chatId, text)));
     } catch (err) {
-      LoggingUtilities.service.warn(LOG_LABEL, `Visit alert not sent: ${toMessage(err)}`);
+      logger.warn(LOG_LABEL, `Visit alert not sent: ${toMessage(err)}`);
     }
   }
 }

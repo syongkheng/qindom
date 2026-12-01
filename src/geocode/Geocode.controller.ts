@@ -13,7 +13,7 @@ export default function createGeocodeController(db: KnexSqlUtilities): Router {
     "/",
     route("GeocodeController.GET /", "Failed to geocode", async (req, cr) => {
       const q = validateGeocodeQuery(req.query.q);
-      return cr.ok<NominatimPlaceDto[]>(await svc.search(q, req.logContext));
+      return cr.ok<NominatimPlaceDto[]>(await svc.search(q));
     }),
   );
 

@@ -1,4 +1,4 @@
-import { LoggingUtilities } from "./logging/LoggingUtilities.js";
+import { logger } from "./logging/Logger.js";
 
 /** What mysql2 sends for a DECIMAL column: a plain decimal string such as "12.50", "-3.00", "1.30000000". */
 const DECIMAL_STRING_REGEX = /^-?\d+(\.\d+)?$/;
@@ -15,9 +15,6 @@ export function toDecimalNumber(value: number | string | null | undefined, field
   if (value == null) return null;
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && DECIMAL_STRING_REGEX.test(value)) return Number(value);
-  LoggingUtilities.service.warn(
-    SERVICE_NAME,
-    `Unreadable ${field} value ${JSON.stringify(String(value))}, read as null`,
-  );
+  logger.warn(SERVICE_NAME, `Unreadable ${field} value ${JSON.stringify(String(value))}, read as null`);
   return null;
 }

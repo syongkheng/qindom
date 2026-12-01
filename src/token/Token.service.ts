@@ -2,8 +2,8 @@ import jwt from "jsonwebtoken";
 import { Time } from "../constants/Time.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { IDecodedTokenUser } from "./Token.types.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
+import { logger } from "../utils/logging/Logger.js";
 
 /** The only algorithm we sign with and accept (pinned so `alg: none` / RS↔HS confusion can't happen). */
 export const JWT_ALGORITHM = "HS256";
@@ -31,7 +31,7 @@ export function signToken(payload: IDecodedTokenUser): string {
       expiresIn: JWT_TTL_MS / Time.SECOND_MS,
     });
   } catch (error) {
-    LoggingUtilities.service.error("TokenService.signToken", `Failed to sign token: ${toMessage(error)}`);
+    logger.error("TokenService.signToken", `Failed to sign token: ${toMessage(error)}`);
     throw new Exceptions.Unknown();
   }
 }

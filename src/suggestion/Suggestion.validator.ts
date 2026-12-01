@@ -1,4 +1,3 @@
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import { NoteSuggestionBody, PackingSuggestionBody } from "./Suggestion.types.js";
@@ -16,42 +15,42 @@ const NOTES_MAX_LENGTH = 5000;
 const HTTP_URL_REGEX = /^https?:\/\/\S+$/i;
 
 /** Optional non-negative whole number (days / hours). */
-function optionalCount(value: unknown, field: string, event?: IRequestLogEvent): number | null {
+function optionalCount(value: unknown, field: string): number | null {
   if (value === undefined || value === null) return null;
-  V.number(value, field, event, "(O)");
+  V.number(value, field, "(O)");
   if (!Number.isInteger(value) || (value as number) < 0) throw new Exceptions.InvalidRequest(field, "format");
   return value as number;
 }
 
-export function validatePackingBody(body: Record<string, unknown>, event?: IRequestLogEvent): PackingSuggestionBody {
+export function validatePackingBody(body: Record<string, unknown>): PackingSuggestionBody {
   return {
-    tripType: V.requiredText(body.tripType, "tripType", TRIP_TYPE_MAX_LENGTH, event),
-    label: V.requiredText(body.label, "label", LABEL_MAX_LENGTH, event),
-    labelKey: V.optionalText(body.labelKey, "labelKey", LABEL_KEY_MAX_LENGTH, event),
-    category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH, event),
+    tripType: V.requiredText(body.tripType, "tripType", TRIP_TYPE_MAX_LENGTH),
+    label: V.requiredText(body.label, "label", LABEL_MAX_LENGTH),
+    labelKey: V.optionalText(body.labelKey, "labelKey", LABEL_KEY_MAX_LENGTH),
+    category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH),
   };
 }
 
-export function validateNoteBody(body: Record<string, unknown>, event?: IRequestLogEvent): NoteSuggestionBody {
-  const url = V.requiredText(body.url, "url", URL_MAX_LENGTH, event);
+export function validateNoteBody(body: Record<string, unknown>): NoteSuggestionBody {
+  const url = V.requiredText(body.url, "url", URL_MAX_LENGTH);
   if (!HTTP_URL_REGEX.test(url)) throw new Exceptions.InvalidRequest("url", "format");
 
-  if (body.mandatory !== undefined && body.mandatory !== null) V.boolean(body.mandatory, "mandatory", event, "(O)");
+  if (body.mandatory !== undefined && body.mandatory !== null) V.boolean(body.mandatory, "mandatory", "(O)");
 
   return {
-    country: V.requiredText(body.country, "country", COUNTRY_MAX_LENGTH, event),
-    title: V.requiredText(body.title, "title", TITLE_MAX_LENGTH, event),
+    country: V.requiredText(body.country, "country", COUNTRY_MAX_LENGTH),
+    title: V.requiredText(body.title, "title", TITLE_MAX_LENGTH),
     url,
-    category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH, event),
+    category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH),
     mandatory: body.mandatory === true,
-    minDaysBeforeArrival: optionalCount(body.minDaysBeforeArrival, "minDaysBeforeArrival", event),
-    maxAdvanceHours: optionalCount(body.maxAdvanceHours, "maxAdvanceHours", event),
-    notes: V.optionalText(body.notes, "notes", NOTES_MAX_LENGTH, event),
+    minDaysBeforeArrival: optionalCount(body.minDaysBeforeArrival, "minDaysBeforeArrival"),
+    maxAdvanceHours: optionalCount(body.maxAdvanceHours, "maxAdvanceHours"),
+    notes: V.optionalText(body.notes, "notes", NOTES_MAX_LENGTH),
   };
 }
 
-export function validateCountryQuery(query: Record<string, unknown>, event?: IRequestLogEvent): { country: string } {
-  return { country: V.requiredText(query.country, "country", COUNTRY_MAX_LENGTH, event) };
+export function validateCountryQuery(query: Record<string, unknown>): { country: string } {
+  return { country: V.requiredText(query.country, "country", COUNTRY_MAX_LENGTH) };
 }
 
 export function validateIdParam(params: Record<string, string>): { id: number } {

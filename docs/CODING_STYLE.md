@@ -33,7 +33,7 @@ Each feature folder `src/<module>/` holds:
 - Factory: `export default function createXyzController(db: KnexSqlUtilities): Router`. Take **only what the controller uses**: no unused `db` / `_db` (e.g. `createDebugController()`).
 - Every handler is wrapped in `route(label, fallback, handler)` from `utils/RequestUtilities.ts`. Never write `new ControllerResponse` + try/catch + `handleException` by hand.
   ```ts
-  router.get("/", route("XyzController.GET /", "Failed to load xyz", async (req, cr) => cr.ok<XyzDto[]>(await svc.list(req.logContext))));
+  router.get("/", route("XyzController.GET /", "Failed to load xyz", async (req, cr) => cr.ok<XyzDto[]>(await svc.list())));
   ```
 - `label` = `"<Module>Controller.<METHOD> <path>"`. `fallback` = the short client-facing 500 message.
 - Success is always `cr.ok<XyzDto>(data)`: **always pass the type argument** so the route shows what it returns (the compiler checks the value against it). Use `cr.ok<void>` / a small inline DTO such as `{ deleted: true }` → `DeletedDto` for acknowledgements.
@@ -42,10 +42,10 @@ Each feature folder `src/<module>/` holds:
 - Every error body has the same shape: `data = { code, message, fieldName, typeOfError, timestamp }`. When converting an inline error, check fndom for readers of `data` as a string and switch them to `data.message`.
 - Middlewares signal request errors by throwing `Exceptions.X` (answered by `ErrorHandler`), not inline `cr.result`, except client-contract bodies (TokenFilter `token_invalid`/`csrf_invalid`, the API-key 401), which carry a comment.
 - Client IPs for display/storage always come from `clientIp(req)` (`utils/requestUtils`); limiter keys use their own IPv6-collapsed key.
-- `logContext.metadata` holds only what code reads (e.g. `userId`); never secrets.
+- The x-api-key owner is `req.apiKeyUserId` (set by `RequestApiKeyFilter`); never put secrets on `req`.
 - A limiter that should count a 200 as a failure uses `countAsFailedAttempt(res)`; never change a status code just to feed a limiter.
 - Passwords are capped at 72 UTF-8 bytes (`Buffer.byteLength`); a too-long new password → `weak_password`, an existing one → `invalid_request_<field>`.
-- PM2 lines (`LoggingUtilities.service.*`) are email-masked centrally; still never log raw personal data on purpose.
+- PM2 lines (`logger.*`) are sanitised centrally (see §4b); still never interpolate personal data or secrets on purpose (an address search, a share code, a third-party response body).
 - Data migrations that rewrite JSON columns use a pure exported (unit-tested) function + read-modify-write in JS.
 - Auth middlewares tell "credentials invalid" (401/403, frozen bodies) apart from "check failed" (DB/infra → `handleException` → 500); never answer an infrastructure failure as an auth failure.
 - Byte-sensitive compares (`timingSafeEqual`) compare `Buffer.byteLength`, never `string.length`.
@@ -69,19 +69,26 @@ Each feature folder `src/<module>/` holds:
 ## 4. Services
 - Class `XyzService` built with `db: KnexSqlUtilities` (plus any other collaborators).
 - Public methods return named `XyzDto` types from `<Module>.types.ts`, never anonymous inline object types. For third-party payloads we pass through (e.g. Nominatim), type the fields we or fndom read and add `[field: string]: unknown`.
-- `logContext?: IRequestLogContext` is the **last** parameter; pass it to `KnexSqlUtilities` calls.
 
 ## 4b. Logging
-- `req.logContext` is always set (every route preset starts with `RestRequestLogger`). Don't guard it: write `LoggingUtilities.request.branch(req.logContext, ...)`, not `if (req.logContext)` or `logContext ? ... : undefined`.
-- Services: public methods take `logContext?: IRequestLogContext` as the last parameter (optional, because some run outside a request). Open one event per method and pass it to every `KnexSqlUtilities` call so SQL timings land in the request tree:
+- One request = one **trace** (`utils/logging/Trace.ts`), opened by `RestRequestLogger` and held in AsyncLocalStorage. Nothing takes a `logContext` parameter: services, validators and `KnexSqlUtilities` record into the active trace, and outside a request (boot, bot, WebSockets) every call is a no-op.
+- Services: wrap each public method's body in one step. SQL timings attach to it automatically; set the outcome with `step.done()`:
   ```ts
-  const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Geocode search"); // undefined when no context
-  await this.db.find(TABLE, where, options, event);
-  if (event) event.detail = "cache hit";
+  list(userId: number): Promise<TodoListDto> {
+    return trace.step("SERVICE", "List todos", async (step) => {
+      const rows = await this.db.find(TABLE, where, options);
+      step.done(`${rows.length} task(s)`);
+      return { tasks: rows.map(toTodoDto) };
+    });
+  }
   ```
-  `branch()` accepts an undefined context and returns undefined, so no guard is needed to create it. Private helpers take `event?: IRequestLogEvent`.
-- Request-scoped outcomes (cache hit/miss, counts) go in the event's `detail`, not in extra `LoggingUtilities.service.info` lines. Keep `service.*` for things worth seeing in PM2 logs (external calls, failures).
-- Don't mark a method `async` unless it awaits something.
+  A throw marks the step failed and is rethrown unchanged. Private helpers just call the DB (their SQL lands in the caller's step); a helper that sets the outcome uses `trace.done("cache hit")`.
+- Controllers: request-body checks run in a VALIDATION step, `const body = trace.step("VALIDATION", "Request body", () => validateXyzBody(req.body));`. Validators record their checks with `trace.line(...)` (ignored when no step is open).
+- Middlewares decide inside a step and respond / call `next()` **after** it closes (otherwise everything downstream would land inside the step); router-level ones pass `{ stage: "middleware" }`.
+- Request-scoped outcomes (cache hit/miss, counts) go in the step's outcome, not in extra `logger.info` lines. Keep `logger.*` (PM2) for things worth seeing outside one request (external calls, failures).
+- **Log redaction** (`LogSanitizer.ts`) happens as values enter the trace, never later: personal data is masked (identifiers: last `min(5, len-1)` chars; emails: that rule on the local part; NRIC/FIN: first 5, PDPC style; names/usernames: first letter of each word; free text: length only), secrets become `[Redacted]` (JWTs, cookies, keys, OTPs, PINs, access/pairing codes, passwords, hashes, tokens, blobs/base64/data URLs). IP addresses are kept. Add a new sensitive field name to `LogSanitizer.ts`' `FIELDS`, not a one-off scrub at the call site.
+- SQL log lines are `table.operation()` + timing only, never values; driver errors keep code + sanitised message, never the SQL (`compileSqlOnError: false`).
+- Don't mark a method `async` unless it awaits something. (Exception: a method that only does `return trace.step(..., async …)` keeps `async` when TypeScript needs it to keep a literal DTO type such as `{ deleted: true }`.)
 - No `any` in service signatures (`Promise<any>`, `any[]`). Map DB rows to DTOs with a `toXyzDto(row)` function.
 - Sort in SQL (`orderBy`) rather than in JS unless the sort key needs a fallback the query options can't express.
 - `SELECT` only the columns a method needs (`["id"]` for existence checks, a `SUMMARY_COLUMNS` list for summaries).
@@ -91,7 +98,7 @@ Each feature folder `src/<module>/` holds:
 - Throw typed exceptions; never return error strings or `""` as failure.
 - Don't wrap a method body in `try { ... } catch { throw new Exceptions.Unknown() }`: it hides the real cause from the request tree. Let errors propagate; `route()` turns them into a 500 and logs them.
 - Never return DB rows to the client (not even "redacted"). Return a DTO with just the fields the client needs; for writes, the new value or `{ updated: true }`.
-- Look up the current user by `getUser(req).id` (JWT routes) or `getApiKeyUserId(req)` (x-api-key routes), never `logContext.metadata.userId as number` or rebuilt `username_system` strings.
+- Look up the current user by `getUser(req).id` (JWT routes) or `getApiKeyUserId(req)` (x-api-key routes), never rebuilt `username_system` strings.
 - More than ~3 positional parameters of the same kind → pass an input object (`recordSmsTransaction(userId, { amount, currency, merchant, cardLast4 })`).
 - Numeric path params go through a `validateXyzParam` function; never pass `Number(req.params.x)` straight to SQL.
 - Numeric columns are range-checked against their DECIMAL width, like text against VARCHAR.
@@ -187,6 +194,8 @@ Each feature folder `src/<module>/` holds:
 ## Decisions log
 | Date | Decision |
 |---|---|
+| 2026-12-02 | User: fndom session heartbeat removed (`POST /analytics/heartbeat`, `tb_analytic_user_activity` dropped by migration; nothing read it). |
+| 2026-12-01 | Logging redesign (user): one trace per request in AsyncLocalStorage (`trace.step/note/line/error`), no `logContext` parameters; personal data masked and secrets `[Redacted]` at entry (rule table in §4b; IPs kept; NRIC PDPC style); SQL lines never carry values; request logs are daily files kept 7 days then deleted; tree text format unchanged; client errors never carry library/framework text (429 = standard envelope, no `RateLimit-*` headers, no ETag). |
 | 2026-11-27 | I5: an agenda budget / duration of 0 is stored and returned as 0 (amounts of 0 are real values). |
 | 2026-11-27 | X1: process crashes also send a deduplicated Telegram alert to the subscribed chats (prd + bot token only). |
 | 2026-11-27 | X2: `qindom/docs/camera-protocol.md` is the only protocol copy; fndom and fndom-react-native point to it. |
@@ -199,7 +208,7 @@ Each feature folder `src/<module>/` holds:
 | 2026-11-25 | MCP feature to be removed (not needed), which lets zod go. |
 | 2026-11-25 | Controllers show their response type with `cr.ok<XyzDto>(...)` (explicit type argument, every route). |
 | 2026-11-25 | Shared env flags in `src/config/env.ts` (`APP_ENV`, `IS_PRD`, `IS_DEV`). |
-| 2026-11-25 | No defensive `req.logContext` guards. |
+| 2026-11-25 | No defensive `req.logContext` guards (superseded 2026-12-01: no `req.logContext` at all). |
 | 2026-11-25 | Controller factories take only the dependencies they use. |
 | 2026-11-25 | `requireRole(req, ...roles)` guard added to `requestUtils`. |
 | 2026-11-25 | Stateless services are exported functions; shared settings have one owning module. |
@@ -209,7 +218,7 @@ Each feature folder `src/<module>/` holds:
 | 2026-11-25 | Exceptions consolidated into `AppExceptions.ts`, used only via `Exceptions.X`; 4 unused deleted; `BaseExceptions` → `BaseException`. |
 | 2026-11-25 | Status fixes: ExternalRequest 502, EntityCreation/Update 500, MaxVerifyAttempts 429, VerifyCodeExpired 400. |
 | 2026-11-25 | All exceptions must be registered in `Exceptions`; no exception classes outside `AppExceptions.ts` (enforced by test). |
-| 2026-11-25 | Service log pattern: `logContext?` last → one `branch()` event per method → passed to DB calls; `branch()` accepts undefined context. |
+| 2026-11-25 | Service log pattern: `logContext?` last → one `branch()` event per method → passed to DB calls (superseded 2026-12-01 by `trace.step`). |
 | 2026-11-25 | Pass-through external payloads get a DTO typing only the fields we/fndom read, plus an index signature. |
 | 2026-11-25 | Validators are exported functions (`validateXyzBody`), not static classes. |
 | 2026-11-25 | Mutations are always POST; `DELETE /ss-key/api-key` → `POST /ss-key/api-key/delete` (fndom updated). |

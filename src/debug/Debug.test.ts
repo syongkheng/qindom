@@ -4,7 +4,8 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import express, { RequestHandler } from "express";
 import createDebugController from "./Debug.controller.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
+import { trace } from "../utils/logging/Trace.js";
+import { logger } from "../utils/logging/Logger.js";
 
 // The controller on a throwaway server (non-prd: IS_PRD is false under `npm test`), so the OWNER
 // check is skipped here; the prd lock is covered in app.test.ts.
@@ -14,18 +15,11 @@ describe("HTTP /debug/status/:code", () => {
   let base: string;
 
   before(async () => {
-    mock.method(LoggingUtilities.service, "error", () => {});
+    mock.method(logger, "error", () => {});
     const app = express();
     const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.logContext = {
-        requestId: "test",
-        startTime: 0,
-        method: req.method,
-        path: req.path,
-        ip: "",
-        events: [],
-      } as never;
-      next();
+      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+      trace.run(req.trace, next);
     };
     app.use(fakeLogContext);
     app.use("/debug", createDebugController());
@@ -73,7 +67,7 @@ describe("HTTP /debug/status/:code", () => {
   });
 
   test("500 → a real thrown error routed to the 500 fallback, logged to the service error log", async () => {
-    const errorLog = LoggingUtilities.service.error as unknown as { mock: { callCount(): number } };
+    const errorLog = logger.error as unknown as { mock: { callCount(): number } };
     const before = errorLog.mock.callCount();
     const { status, json } = await get("500");
     assert.equal(status, 500);

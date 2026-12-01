@@ -2,11 +2,11 @@ import type KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { APP_ENV, IS_PRD } from "./env.js";
 import { Time } from "../constants/Time.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
-import { maskEmailsInText, redactTextForLog } from "../utils/logging/LogRedaction.js";
+import { sanitizeText } from "../utils/logging/LogSanitizer.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { escapeTelegramHtml, getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import type { CrashEventType } from "./crashGuard.js";
+import { logger } from "../utils/logging/Logger.js";
 
 const LOG_LABEL = "crashAlert";
 
@@ -38,8 +38,8 @@ export function truncateText(text: string, max: number): string {
   return chars.length <= max ? text : chars.slice(0, max).join("") + TRUNCATION_MARK;
 }
 
-/** Same best-effort scrubbing as the PM2 lines (secrets by field name, emails masked), then truncated. */
-const scrub = (text: string, max: number) => truncateText(maskEmailsInText(redactTextForLog(text)), max);
+/** Same sanitising as every log line (personal data masked, secrets redacted), then truncated. */
+const scrub = (text: string, max: number) => truncateText(sanitizeText(text), max);
 
 /** Telegram HTML: event type, environment, message and a truncated stack. Every value is escaped here. */
 export function buildCrashAlertHtml(type: CrashEventType, error: unknown, env: string = APP_ENV): string {
@@ -73,7 +73,7 @@ const safely =
 export function createCrashAlerter({
   send,
   isEnabled,
-  warn = LoggingUtilities.service.warn,
+  warn = logger.warn,
   now = Date.now,
 }: CrashAlerterOptions): CrashAlert {
   const log = safely(warn);

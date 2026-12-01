@@ -7,7 +7,7 @@ import { parseAmount, parseCardLast4, parseMerchant } from "./ApplePaySms.parser
 import { validateSmsBody } from "./SiriShortcut.validator.js";
 import createSsTodoControllerV1 from "./Todo.v1.controller.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
-import { IRequestLogContext } from "../models/IRequestLogContext.js";
+import { trace } from "../utils/logging/Trace.js";
 
 // Real alert texts (card digits anonymised), one per bank format.
 const CITI_TIKTOK =
@@ -167,18 +167,9 @@ describe("HTTP /v1/ss", () => {
     app.use(express.json());
     app.use((req: Request, _res: Response, next: NextFunction) => {
       // Mimic RequestApiKeyFilter resolving the key's owner (except under /no-user).
-      const logContext: IRequestLogContext = {
-        requestId: "test",
-        currentStage: "controller",
-        startTime: 0,
-        method: req.method,
-        path: req.path,
-        ip: "127.0.0.1",
-        events: [],
-        metadata: req.path.startsWith("/no-user") ? {} : { userId: 42 },
-      };
-      req.logContext = logContext;
-      next();
+      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+      if (!req.path.startsWith("/no-user")) req.apiKeyUserId = 42;
+      trace.run(req.trace, next);
     });
     for (const prefix of ["/v1/ss", "/no-user"]) {
       app.use(prefix, createSsTodoControllerV1(fakeDb as never));

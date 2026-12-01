@@ -5,8 +5,9 @@ import type { Server } from "node:http";
 import { createApp } from "./app.js";
 import type KnexSqlUtilities from "./utils/KnexSqlUtilities.js";
 import type { CameraService } from "./camera/Camera.service.js";
-import { LoggingUtilities } from "./utils/logging/LoggingUtilities.js";
 import { TelegramLogSubscriptionService } from "./utils/logging/TelegramLogSubscriptionService.js";
+import { logger } from "./utils/logging/Logger.js";
+import { trace } from "./utils/logging/Trace.js";
 
 // The real app (route table, CORS, headers, 404, ErrorHandler) over a fake DB. Nothing leaves the
 // machine: request-log flushes and Telegram target lookups are stubbed, the DB only answers SELECT 1.
@@ -34,9 +35,9 @@ let dev: { server: Server; base: string };
 let prd: { server: Server; base: string };
 
 before(async () => {
-  mock.method(LoggingUtilities.request, "flush", () => {});
+  mock.method(trace, "flush", () => {});
   mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => []);
-  mock.method(LoggingUtilities.service, "error", () => {});
+  mock.method(logger, "error", () => {});
   dev = await listen(false);
   prd = await listen(true);
 });
@@ -74,7 +75,7 @@ describe("route table + 404", () => {
     assert.deepEqual([json.data.code, json.data.message], ["entity_not_found", "Route not found"]);
   });
 
-  test("legacy POST /analytics is gone (Y2) → 404; POST /analytics/heartbeat still routed", async () => {
+  test("legacy POST /analytics (Y2) and POST /analytics/heartbeat (removed 2026-12-02) → 404", async () => {
     const legacy = await fetch(`${dev.base}/analytics`, {
       method: "POST",
       headers: { ...UA, "Content-Type": "application/json" },
@@ -87,7 +88,7 @@ describe("route table + 404", () => {
       headers: { ...UA, "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
-    assert.equal(heartbeat.status, 400); // validation ran: the route exists
+    assert.equal(heartbeat.status, 404);
   });
 
   test("/debug is open in dev and needs a login in prd", async () => {
@@ -126,6 +127,11 @@ describe("security headers", () => {
     assert.equal(res.headers.get("x-powered-by"), null);
   });
 
+  test("no framework fingerprint: no Express weak ETag on JSON responses", async () => {
+    const res = await fetch(`${dev.base}/connectivity`);
+    assert.equal(res.headers.get("etag"), null);
+  });
+
   test("prd: HSTS added", async () => {
     const res = await fetch(`${prd.base}/nope`);
     assert.equal(res.headers.get("strict-transport-security"), "max-age=31536000; includeSubDomains");
@@ -141,7 +147,8 @@ describe("CORS", () => {
     assert.equal(json.code, 403);
     assert.equal(json.status, "Forbidden");
     assert.equal(json.data.code, "forbidden_access");
-    assert.equal(json.data.message, `CORS: origin '${FOREIGN}' not allowed`);
+    // The rejected origin is not echoed back
+    assert.equal(json.data.message, "Origin not allowed");
     assert.equal(typeof json.data.timestamp, "number");
   });
 

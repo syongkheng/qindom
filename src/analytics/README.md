@@ -4,8 +4,7 @@ Page-view analytics for every frontend (fndom, jessikheng, the PDCA website), a 
 
 | File | Role |
 |---|---|
-| `Analytics.controller.ts` | every route: `/heartbeat`, `/collect`, `/report`, `/systems*`, `/admin/*` |
-| `AnalyticsHeartbeat.service.ts` | `POST /heartbeat` upsert (`tb_analytic_user_activity`) |
+| `Analytics.controller.ts` | every route: `/collect`, `/report`, `/systems*`, `/admin/*` |
 | `AnalyticsSystem.service.ts` | registry (`tb_analytic_system`), 60 s in-memory cache, `toRegisteredSystem` |
 | `AnalyticsDashboard.service.ts` | `/collect` ingest + hourly summary (`tb_analytic_event`) |
 | `AnalyticsReport.ts` / `AnalyticsReport.service.ts` | report contract: pure validation/periods/aggregation + queries, viewer-key check |
@@ -81,12 +80,7 @@ Response: `{ contract, source: "qindom", generatedAt, period, comparePeriod, tot
 
 An OWNER rotates the key with `POST /analytics/admin/systems/:key/read-key` and shares `https://<pdca-site>/insights?key=<key>`.
 
-### `POST /analytics/heartbeat` — session last-seen (fndom, frozen)
-
-Public, `OptionalTokenFilter`, no route limiter (global only). Only presence is checked.
-
-- `{ sessionId, system }` → `{ "message": "Heartbeat recorded successfully." }`; upserts `tb_analytic_user_activity` by `session_id` (user = username or `Anonymous`). fndom sends it every 30 s. Not sent to Telegram.
-- Missing field → 400 `invalid_request_sessionId|system` (in that order). A DB failure is 500 `entity_creation_failed`.
+The fndom session heartbeat `POST /analytics/heartbeat` was removed (user decision, 2026-12-02; nothing read its data): it now answers the app's 404, and migration `20261202000000_drop_analytic_user_activity` dropped `tb_analytic_user_activity`.
 
 The old loose ingest `POST /analytics` (no caller, no length caps) was removed (user decision Y2, 2026-11-26): it now answers the app's 404.
 
