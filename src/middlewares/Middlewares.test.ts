@@ -9,9 +9,7 @@ import mysqlDb from "../config/db/mysql.js";
 import { signToken } from "../token/Token.service.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { clientIp, getApiKeyUserId } from "../utils/RequestUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
-import { IRequestLogContext } from "../models/IRequestLogContext.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { mw } from "./presets.js";
 import { RestRequestLogger } from "./RestRequestLogger.js";
@@ -19,6 +17,8 @@ import { RequestHeaderFilter } from "./RequestHeaderFilter.js";
 import { MandatoryTokenFilter, OptionalTokenFilter, resolveSessionUser } from "./TokenFilter.js";
 import { ErrorHandler } from "./ErrorHandler.js";
 import * as Limiters from "./RateLimiter.js";
+import { trace } from "../utils/logging/Trace.js";
+import { logger } from "../utils/logging/Logger.js";
 
 // Pins the request pipeline's behaviour (who gets through, CSRF, limiter windows/limits/keys,
 // Telegram alert targets, error shapes). Everything runs in-process: the shared MySQL handle's
@@ -50,7 +50,7 @@ function fakeFindOne(table: string, where: Row = {}, columns: readonly string[] 
 // ── Captured request-tree flushes / Telegram targets ─────────────────────────
 
 interface Flushed {
-  context: IRequestLogContext;
+  context: RequestTrace;
   telegramChatIds?: number[];
 }
 let flushed: Flushed[] = [];
@@ -162,13 +162,13 @@ function buildApp() {
   });
   app.use("/sskey", json, mw.ssKey, ssRouter);
   app.use("/json", json, RestRequestLogger, (req, res) => {
-    res.status(200).json({ payload: req.logContext.payload });
+    res.status(200).json({ payload: req.trace.payload });
   });
 
   // Everything else: RestRequestLogger alone, no body parser (req.body stays undefined).
   app.all("/{*path}", RestRequestLogger, (req, res) => {
     const status = Number(req.query.status ?? 200);
-    res.status(status).json({ ip: req.logContext.ip, payload: req.logContext.payload });
+    res.status(status).json({ ip: req.trace.ip, payload: req.trace.payload });
   });
 
   app.use(ErrorHandler);
@@ -184,15 +184,11 @@ before(async () => {
   process.env.JWT_SECRET = SECRET;
   process.on("unhandledRejection", onUnhandled);
   mock.method(mysqlDb, "findOne", fakeFindOne);
-  mock.method(
-    LoggingUtilities.request,
-    "flush",
-    (context: IRequestLogContext, options?: { telegramChatIds?: number[] }) => {
-      if (failFlush) throw new Error("flush failed");
-      flushed.push({ context, telegramChatIds: options?.telegramChatIds });
-      flushWaiters.splice(0).forEach((resolve) => resolve());
-    },
-  );
+  mock.method(trace, "flush", (context: RequestTrace, options: { telegramChatIds?: number[] } = {}) => {
+    if (failFlush) throw new Error("flush failed");
+    flushed.push({ context, telegramChatIds: options?.telegramChatIds });
+    flushWaiters.splice(0).forEach((resolve) => resolve());
+  });
   mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => {
     if (failSubscriptions) throw new Error("whitelist down");
     return subscribedChats;
@@ -200,8 +196,8 @@ before(async () => {
   mock.method(TelegramLogSubscriptionService.prototype, "isEnabled", async (chatId: number, moduleKey: string) => {
     return !disabled.has(`${chatId}:${moduleKey}`);
   });
-  mock.method(LoggingUtilities.service, "warn", () => {});
-  mock.method(LoggingUtilities.service, "error", () => {});
+  mock.method(logger, "warn", () => {});
+  mock.method(logger, "error", () => {});
 
   server = buildApp().listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -645,11 +641,11 @@ describe("RestRequestLogger", () => {
 
   test("GET logs the redacted query; POST the redacted body", async () => {
     const get = await withFlush(() => request("GET", "/raw/x?password=hunter2&page=2"));
-    assert.deepEqual(get.res.json.payload, { password: "[REDACTED]", page: "2" });
-    assert.equal(get.flush.context.path, "/raw/x?password=%5BREDACTED%5D&page=2");
+    assert.deepEqual(get.res.json.payload, { password: "[Redacted]", page: "2" });
+    assert.equal(get.flush.context.path, "/raw/x?password=%5BRedacted%5D&page=2");
 
-    const post = await withFlush(() => postJson("/json", { apiKey: "ss_secret", name: "x" }));
-    assert.deepEqual(post.res.json.payload, { apiKey: "[REDACTED]", name: "x" });
+    const post = await withFlush(() => postJson("/json", { apiKey: "ss_secret", label: "x" }));
+    assert.deepEqual(post.res.json.payload, { apiKey: "[Redacted]", label: "x" });
   });
 
   test("request id, method, status and IP (X-Real-IP, else socket address)", async () => {
@@ -661,7 +657,8 @@ describe("RestRequestLogger", () => {
     assert.match(flush.context.requestId, /^req_[0-9a-f]{12}$/);
     assert.equal(flush.context.method, "GET");
     assert.equal(flush.context.statusCode, 418);
-    assert.equal(flush.context.currentStage, "middleware");
+    assert.equal(flush.context.stage, "middleware");
+    assert.equal(res.headers["x-request-id"], flush.context.requestId);
 
     const noHeader = await request("GET", "/raw/x");
     assert.equal(typeof noHeader.json.ip, "string");
@@ -682,7 +679,7 @@ describe("RestRequestLogger", () => {
 
     test("silent routes: successes go nowhere, errors still alert everyone; query string ignored", async () => {
       subscribedChats = [1, 2];
-      for (const path of ["/analytics/heartbeat", "/analytics/collect?x=1", "/camera/device/register"]) {
+      for (const path of ["/analytics/collect?x=1", "/camera/device/register"]) {
         const ok = await withFlush(() => request("POST", path));
         assert.deepEqual(ok.flush.telegramChatIds, [], path);
         const failed = await withFlush(() => request("POST", `${path}${path.includes("?") ? "&" : "?"}status=400`));
@@ -743,8 +740,8 @@ describe("ErrorHandler", () => {
   const GENERIC_500 = "An internal error occurred. Please try again later.";
 
   const fakeLogContext: RequestHandler = (req, _res, next) => {
-    req.logContext = { requestId: "test", startTime: 0, method: req.method, path: req.path, ip: "", events: [] };
-    next();
+    req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+    trace.run(req.trace, next);
   };
   const throwing =
     (err: unknown): RequestHandler =>
@@ -808,22 +805,18 @@ describe("ErrorHandler", () => {
       assert.equal(res.json.data.message, "Nope");
     });
 
-    test(`${prefix}: Multer errors → 413 (file size) / 400`, async () => {
+    test(`${prefix}: Multer errors → 413 (file size) / 400, in our own words`, async () => {
       const size = await get(`/${prefix}/multerSize`);
-      assert.deepEqual([size.status, size.json.data], [413, "File too large"]);
+      assert.deepEqual([size.status, size.json.data], [413, "The uploaded file is too large."]);
       const other = await get(`/${prefix}/multerOther`);
-      assert.deepEqual([other.status, other.json.data], [400, "Unexpected field"]);
+      assert.deepEqual([other.status, other.json.data], [400, "Invalid file upload."]);
     });
 
-    test(`${prefix}: http-errors 4xx → message only when exposed`, async () => {
+    test(`${prefix}: http-errors 4xx → our fixed message per status, never the library's text`, async () => {
       const exposed = await get(`/${prefix}/exposed`);
-      assert.deepEqual(exposed.json, {
-        code: 403,
-        status: "Forbidden",
-        data: "Client-safe detail",
-      });
+      assert.deepEqual(exposed.json, { code: 403, status: "Forbidden", data: "Invalid request." });
       const hidden = await get(`/${prefix}/hidden`);
-      assert.deepEqual(hidden.json, { code: 413, status: "Payload Too Large", data: "Payload Too Large" });
+      assert.deepEqual(hidden.json, { code: 413, status: "Payload Too Large", data: "Request body is too large." });
     });
 
     test(`${prefix}: anything else (incl. 5xx http-errors) → generic 500, no internals`, async () => {
@@ -836,14 +829,43 @@ describe("ErrorHandler", () => {
       }
     });
 
-    test(`${prefix}: malformed JSON → 400 'Malformed JSON body'`, async () => {
+    test(`${prefix}: malformed JSON → 400 'Invalid request body.'`, async () => {
       const r = await fetch(`${errBase}/${prefix}/json`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{bad",
       });
       assert.equal(r.status, 400);
-      assert.deepEqual(await r.json(), { code: 400, status: "Bad Request", data: "Malformed JSON body" });
+      assert.deepEqual(await r.json(), { code: 400, status: "Bad Request", data: "Invalid request body." });
+    });
+  }
+
+  for (const prefix of ["ctx", "bare"]) {
+    test(`${prefix}: unsupported charset / encoding → 415 in our words, never echoing the client's value`, async () => {
+      for (const headers of [
+        { "Content-Type": "application/json; charset=x-evil-charset" },
+        { "Content-Type": "application/json", "Content-Encoding": "x-evil-encoding" },
+      ]) {
+        const r = await fetch(`${errBase}/${prefix}/json`, { method: "POST", headers, body: "{}" });
+        const text = await r.text();
+        assert.equal(r.status, 415, JSON.stringify(headers));
+        assert.deepEqual(JSON.parse(text), {
+          code: 415,
+          status: "Unsupported Media Type",
+          data: "Unsupported request encoding.",
+        });
+        assert.doesNotMatch(text, /x-evil/);
+      }
+    });
+
+    test(`${prefix}: body over express.json's limit → 413 'Request body is too large.'`, async () => {
+      const r = await fetch(`${errBase}/${prefix}/json`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x: "a".repeat(200 * 1024) }),
+      });
+      assert.equal(r.status, 413);
+      assert.deepEqual(await r.json(), { code: 413, status: "Payload Too Large", data: "Request body is too large." });
     });
   }
 
@@ -1013,12 +1035,14 @@ describe("Rate limiters", () => {
     USER_KEYED.includes(name) ? { "x-test-user": String(++limiterUser) } : { "X-Real-IP": ip() };
 
   for (const expected of EXPECTED) {
-    test(`${expected.name}: ${expected.limit} per ${expected.windowSec}s, draft-7 headers, 429 body`, async () => {
+    test(`${expected.name}: ${expected.limit} per ${expected.windowSec}s, no RateLimit headers, 429 envelope`, async () => {
       const who = subject(expected.name);
       const first = await hit(expected.name, who);
       assert.equal(first.status, 200);
-      assert.equal(first.headers.get("ratelimit-policy"), `${expected.limit};w=${expected.windowSec}`);
-      assert.equal(first.headers.get("x-ratelimit-limit"), null); // legacy headers off
+      // No quota / library fingerprint on the wire
+      assert.equal(first.headers.get("ratelimit-policy"), null);
+      assert.equal(first.headers.get("ratelimit"), null);
+      assert.equal(first.headers.get("x-ratelimit-limit"), null);
 
       // Fill the bucket with counted requests (failures always count).
       for (let i = 1; i < expected.limit; i++) {
@@ -1032,7 +1056,13 @@ describe("Rate limiters", () => {
       }
       const limited = expected.skipSuccessful ? await hit(expected.name, who) : blocked;
       assert.equal(limited.status, 429);
-      assert.deepEqual(limited.json, { success: false, message: expected.message });
+      assert.deepEqual(limited.json, {
+        code: 429,
+        status: "TooManyRequestsException",
+        data: { code: "too_many_requests", message: expected.message },
+      });
+      const retryAfter = Number(limited.headers.get("retry-after"));
+      assert.ok(retryAfter > 0 && retryAfter <= expected.windowSec, `Retry-After ${retryAfter}`);
     });
   }
 

@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { StructuralValidationUtilities as V, charLength } from "./StructuralValidationUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
+import { trace } from "./logging/Trace.js";
 
 const code = (fn: () => unknown) => {
   try {
@@ -54,10 +54,10 @@ describe("V.requiredText", () => {
     assert.equal(V.requiredText("  abcde  ", "title", 5), "abcde");
   });
 
-  test("records the failed check on the event", () => {
-    const event: IRequestLogEvent = { type: "VALIDATION", message: "body", children: [], timestamp: 0 };
-    code(() => V.requiredText("abcdef", "title", 5, event));
-    assert.ok(event.children.some((c) => c.includes("'title' 1–5 chars")));
+  test("records the failed check on the open validation step", () => {
+    const t = trace.create({ requestId: "t", method: "POST", url: "/", ip: "" });
+    trace.run(t, () => code(() => trace.step("VALIDATION", "body", () => V.requiredText("abcdef", "title", 5))));
+    assert.ok(t.events[0].children.some((c) => c.includes("'title' 1–5 chars")));
   });
 });
 

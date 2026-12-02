@@ -1,4 +1,6 @@
-import { LoggingUtilities, TelegramLogMessage } from "./LoggingUtilities.js";
+import { trace } from "./Trace.js";
+import { TelegramLogMessage } from "./TraceRender.js";
+import { logger } from "./Logger.js";
 import { escapeTelegramHtmlAttribute, getTelegramBotToken, sendTelegramHtml } from "../TelegramUtilities.js";
 import { toMessage } from "../ErrorUtilities.js";
 
@@ -21,17 +23,17 @@ export function buildLogAlertHtml({ html, logSearcherUrl }: TelegramLogMessage):
 }
 
 /**
- * Registers LoggingUtilities' Telegram transport (called once at boot, after dotenv). The target
- * chat is passed per call (see `LoggingUtilities.request.flush`'s `telegramChatIds`, resolved by
+ * Registers the trace's Telegram transport (called once at boot, after dotenv). The target
+ * chat is passed per call (see `trace.flush`'s `telegramChatIds`, resolved by
  * RestRequestLogger against every subscribed chat in `tb_tg_stats_whitelist`). No token → no alerts.
  * Fire-and-forget: a failed send only writes a console warning (never the request log, never a throw).
  */
 export function setupTelegramLogSender(): void {
   if (!getTelegramBotToken()) return;
 
-  LoggingUtilities.setLogSender((message: TelegramLogMessage, chatId: number) => {
+  trace.setLogSender((message: TelegramLogMessage, chatId: number) => {
     sendTelegramHtml(chatId, buildLogAlertHtml(message)).catch((err) =>
-      LoggingUtilities.service.warn(LOG_LABEL, `Log alert not sent: ${toMessage(err)}`),
+      logger.warn(LOG_LABEL, `Log alert not sent: ${toMessage(err)}`),
     );
   });
 }

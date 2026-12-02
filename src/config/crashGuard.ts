@@ -1,6 +1,6 @@
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { alertCrash, type CrashAlert } from "./crashAlert.js";
+import { logger } from "../utils/logging/Logger.js";
 
 export const CRASH_GUARD_TAG = "crashGuard";
 export const UNCAUGHT_EXCEPTION = "uncaughtException";
@@ -35,7 +35,7 @@ export function describeCrash(error: unknown): string {
  */
 export function installCrashGuard(
   target: CrashGuardTarget = process,
-  log: ErrorLogger = LoggingUtilities.service.error,
+  log: ErrorLogger = logger.error,
   alert: CrashAlert = alertCrash,
 ) {
   const handle = (type: CrashEventType, error: unknown) => {

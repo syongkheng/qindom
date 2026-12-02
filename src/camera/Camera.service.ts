@@ -4,8 +4,6 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { Time } from "../constants/Time.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
-import { IRequestLogContext, IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { ITB_CAMERA_DEVICE } from "../models/databases/tb_camera_device.js";
 import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
 import { CameraRelay } from "./Camera.relay.js";
@@ -19,6 +17,7 @@ import {
   CameraRegisterBody,
   CameraRegisterDto,
 } from "./Camera.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 const CAMERA_DEVICE_TABLE = "tb_camera_device";
 const USER_TABLE = "tb_aa_user";
@@ -66,138 +65,131 @@ export class CameraService {
    * gone (CODING_STYLE §7), so the token is treated exactly like an unknown one. Unclaimed devices
    * (`user_id` NULL) have no owner to check and stay valid so they can pair.
    */
-  async authenticateDevice(token: string, logContext?: IRequestLogContext): Promise<CameraDeviceIdentity | null> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Authenticate camera device");
-    if (!isWellFormedDeviceToken(token)) return null;
-    const row = await this.db.findOne<ITB_CAMERA_DEVICE>(
-      CAMERA_DEVICE_TABLE,
-      { token_hash: sha256Hex(token), record_status: RecordStatus.ACTIVE },
-      IDENTITY_COLUMNS,
-      event,
-    );
-    if (!row) return null;
-    if (row.user_id != null) {
-      const owner = await this.db.findOne<ITB_AA_USER>(
-        USER_TABLE,
-        { id: row.user_id, record_status: RecordStatus.ACTIVE },
-        ["id"],
-        event,
+  authenticateDevice(token: string): Promise<CameraDeviceIdentity | null> {
+    return trace.step("SERVICE", "Authenticate camera device", async (step) => {
+      if (!isWellFormedDeviceToken(token)) return null;
+      const row = await this.db.findOne<ITB_CAMERA_DEVICE>(
+        CAMERA_DEVICE_TABLE,
+        { token_hash: sha256Hex(token), record_status: RecordStatus.ACTIVE },
+        IDENTITY_COLUMNS,
       );
-      if (!owner) {
-        if (event) event.detail = "owner not active";
-        return null;
+      if (!row) return null;
+      if (row.user_id != null) {
+        const owner = await this.db.findOne<ITB_AA_USER>(
+          USER_TABLE,
+          { id: row.user_id, record_status: RecordStatus.ACTIVE },
+          ["id"],
+        );
+        if (!owner) {
+          step.done("owner not active");
+          return null;
+        }
       }
-    }
-    return toIdentity(row);
+      return toIdentity(row);
+    });
   }
 
   /** Stamps `last_seen_dt` (phone socket connect / disconnect). */
-  async touch(deviceId: string, logContext?: IRequestLogContext): Promise<void> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Touch camera device");
-    await this.db.update<ITB_CAMERA_DEVICE>(
-      CAMERA_DEVICE_TABLE,
-      { uuid: deviceId, record_status: RecordStatus.ACTIVE },
-      { last_seen_dt: Date.now() },
-      event,
-    );
+  touch(deviceId: string): Promise<void> {
+    return trace.step("SERVICE", "Touch camera device", async () => {
+      await this.db.update<ITB_CAMERA_DEVICE>(
+        CAMERA_DEVICE_TABLE,
+        { uuid: deviceId, record_status: RecordStatus.ACTIVE },
+        { last_seen_dt: Date.now() },
+      );
+    });
   }
 
-  async register(body: CameraRegisterBody, logContext?: IRequestLogContext): Promise<CameraRegisterDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Register camera device");
-    let device: CameraDeviceIdentity | null = null;
-    if (body.token && body.deviceId) {
-      const existing = await this.authenticateDevice(body.token, logContext);
-      if (existing && existing.deviceId === body.deviceId) device = existing;
-    }
+  register(body: CameraRegisterBody): Promise<CameraRegisterDto> {
+    return trace.step("SERVICE", "Register camera device", async (step) => {
+      let device: CameraDeviceIdentity | null = null;
+      if (body.token && body.deviceId) {
+        const existing = await this.authenticateDevice(body.token);
+        if (existing && existing.deviceId === body.deviceId) device = existing;
+      }
 
-    let token: string | null = null;
-    if (!device) {
-      await this.retireStaleUnclaimed(event);
-      token = this.newDeviceToken();
-      const row = await this.db.insert<ITB_CAMERA_DEVICE>(
-        CAMERA_DEVICE_TABLE,
-        {
+      let token: string | null = null;
+      if (!device) {
+        await this.retireStaleUnclaimed();
+        token = this.newDeviceToken();
+        const row = await this.db.insert<ITB_CAMERA_DEVICE>(CAMERA_DEVICE_TABLE, {
           uuid: crypto.randomUUID(),
           token_hash: sha256Hex(token),
           user_id: null,
           name: body.name,
           record_status: RecordStatus.ACTIVE,
           created_dt: Date.now(),
-        },
-        event,
+        });
+        device = toIdentity(row);
+      }
+      step.done(token ? "new device" : "known device");
+
+      if (device.userId != null) {
+        return { deviceId: device.deviceId, token, paired: true, pairingCode: null, pairingExpiresAt: null };
+      }
+      const { code, expiresAt } = this.pairing.issue(device.deviceId);
+      return { deviceId: device.deviceId, token, paired: false, pairingCode: code, pairingExpiresAt: expiresAt };
+    });
+  }
+
+  claim(userId: number, body: CameraClaimBody): Promise<CameraDeviceDto> {
+    return trace.step("SERVICE", "Claim camera device", async () => {
+      // Consumed even if the checks below fail: a code is good for one attempt.
+      const deviceId = this.pairing.claim(body.code);
+      if (!deviceId) throw new Exceptions.InvalidRequest("code");
+
+      const row = await this.db.findOne<ITB_CAMERA_DEVICE>(
+        CAMERA_DEVICE_TABLE,
+        { uuid: deviceId, record_status: RecordStatus.ACTIVE },
+        ["name", "user_id"],
       );
-      device = toIdentity(row);
-    }
-    if (event) event.detail = token ? "new device" : "known device";
+      if (!row || row.user_id != null) throw new Exceptions.InvalidRequest("code");
 
-    if (device.userId != null) {
-      return { deviceId: device.deviceId, token, paired: true, pairingCode: null, pairingExpiresAt: null };
-    }
-    const { code, expiresAt } = this.pairing.issue(device.deviceId);
-    return { deviceId: device.deviceId, token, paired: false, pairingCode: code, pairingExpiresAt: expiresAt };
+      const now = Date.now();
+      const name = body.name ?? row.name;
+      const [updated] = await this.db.update<ITB_CAMERA_DEVICE>(
+        CAMERA_DEVICE_TABLE,
+        { uuid: deviceId, record_status: RecordStatus.ACTIVE },
+        { user_id: userId, name, paired_dt: now, updated_dt: now },
+      );
+      this.relay.bindDevice(deviceId, userId, name);
+      return toCameraDeviceDto(updated, this.relay.isOnline(deviceId));
+    });
   }
 
-  async claim(userId: number, body: CameraClaimBody, logContext?: IRequestLogContext): Promise<CameraDeviceDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Claim camera device");
-    // Consumed even if the checks below fail: a code is good for one attempt.
-    const deviceId = this.pairing.claim(body.code);
-    if (!deviceId) throw new Exceptions.InvalidRequest("code");
-
-    const row = await this.db.findOne<ITB_CAMERA_DEVICE>(
-      CAMERA_DEVICE_TABLE,
-      { uuid: deviceId, record_status: RecordStatus.ACTIVE },
-      ["name", "user_id"],
-      event,
-    );
-    if (!row || row.user_id != null) throw new Exceptions.InvalidRequest("code");
-
-    const now = Date.now();
-    const name = body.name ?? row.name;
-    const [updated] = await this.db.update<ITB_CAMERA_DEVICE>(
-      CAMERA_DEVICE_TABLE,
-      { uuid: deviceId, record_status: RecordStatus.ACTIVE },
-      { user_id: userId, name, paired_dt: now, updated_dt: now },
-      event,
-    );
-    this.relay.bindDevice(deviceId, userId, name);
-    return toCameraDeviceDto(updated, this.relay.isOnline(deviceId));
+  list(userId: number): Promise<CameraDeviceDto[]> {
+    return trace.step("SERVICE", "List camera devices", async (step) => {
+      const rows = await this.db.find<ITB_CAMERA_DEVICE>(
+        CAMERA_DEVICE_TABLE,
+        { user_id: userId, record_status: RecordStatus.ACTIVE },
+        { orderBy: "paired_dt", orderDirection: "asc", columns: DTO_COLUMNS },
+      );
+      step.done(`${rows.length} devices`);
+      return rows.map((row) => toCameraDeviceDto(row, this.relay.isOnline(row.uuid)));
+    });
   }
 
-  async list(userId: number, logContext?: IRequestLogContext): Promise<CameraDeviceDto[]> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "List camera devices");
-    const rows = await this.db.find<ITB_CAMERA_DEVICE>(
-      CAMERA_DEVICE_TABLE,
-      { user_id: userId, record_status: RecordStatus.ACTIVE },
-      { orderBy: "paired_dt", orderDirection: "asc", columns: DTO_COLUMNS },
-      event,
-    );
-    if (event) event.detail = `${rows.length} devices`;
-    return rows.map((row) => toCameraDeviceDto(row, this.relay.isOnline(row.uuid)));
+  remove(userId: number, deviceId: string): Promise<CameraDeviceRemovedDto> {
+    return trace.step("SERVICE", "Remove camera device", async () => {
+      const owned = { uuid: deviceId, user_id: userId, record_status: RecordStatus.ACTIVE };
+      const row = await this.db.findOne<ITB_CAMERA_DEVICE>(CAMERA_DEVICE_TABLE, owned, ["id"]);
+      if (!row) throw new Exceptions.NotFound();
+      await this.db.update<ITB_CAMERA_DEVICE>(CAMERA_DEVICE_TABLE, owned, {
+        record_status: RecordStatus.DELETED,
+        updated_dt: Date.now(),
+      });
+      this.pairing.revokeDevice(deviceId);
+      this.relay.disconnectDevice(deviceId, userId);
+      return { deviceId };
+    });
   }
 
-  async remove(userId: number, deviceId: string, logContext?: IRequestLogContext): Promise<CameraDeviceRemovedDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Remove camera device");
-    const owned = { uuid: deviceId, user_id: userId, record_status: RecordStatus.ACTIVE };
-    const row = await this.db.findOne<ITB_CAMERA_DEVICE>(CAMERA_DEVICE_TABLE, owned, ["id"], event);
-    if (!row) throw new Exceptions.NotFound();
-    await this.db.update<ITB_CAMERA_DEVICE>(
-      CAMERA_DEVICE_TABLE,
-      owned,
-      { record_status: RecordStatus.DELETED, updated_dt: Date.now() },
-      event,
-    );
-    this.pairing.revokeDevice(deviceId);
-    this.relay.disconnectDevice(deviceId, userId);
-    return { deviceId };
-  }
-
-  private async retireStaleUnclaimed(event?: IRequestLogEvent): Promise<void> {
+  private async retireStaleUnclaimed(): Promise<void> {
     const now = Date.now();
     await this.db.raw(
       `UPDATE ${CAMERA_DEVICE_TABLE} SET record_status = ?, updated_dt = ?
        WHERE user_id IS NULL AND record_status = ? AND created_dt < ?`,
       [RecordStatus.DELETED, now, RecordStatus.ACTIVE, now - UNCLAIMED_RETENTION_MS],
-      event,
     );
   }
 }

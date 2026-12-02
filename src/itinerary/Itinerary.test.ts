@@ -33,6 +33,8 @@ import {
   validatePackingItemBody,
   validateUpdateBody,
 } from "./Itinerary.validator.js";
+import { trace } from "../utils/logging/Trace.js";
+import type { RequestTrace } from "../utils/logging/Trace.types.js";
 
 type Row = Record<string, any>;
 
@@ -46,13 +48,15 @@ const defined = (data: Row) => Object.fromEntries(Object.entries(data).filter(([
 /**
  * In-memory stand-in for KnexSqlUtilities. `transaction` hands the callback a raw trx that throws if
  * touched (the save service must use the logged `tx`) and `tx`, which runs on the same tables and
- * records every statement with the log event it received (`txCalls`). It restores a snapshot on error
+ * records every statement (`txCalls`) and reports it to the active trace step, like the real one. It restores a snapshot on error
  * and rethrows a plain Error, like the real one.
  */
+let lastTrace: RequestTrace | undefined;
+
 function fakeDb(seed: Record<string, Row[]>) {
   let tables: Record<string, Row[]> = structuredClone(seed);
   let nextId = 1000;
-  const txCalls: { op: string; table: string; event: unknown }[] = [];
+  const txCalls: { op: string; table: string }[] = [];
   const rowsOf = (t: string) => (tables[t] ??= []);
   const insertRows = (t: string, data: Row | Row[]) =>
     (Array.isArray(data) ? data : [data]).map((d) => {
@@ -113,28 +117,32 @@ function fakeDb(seed: Record<string, Row[]>) {
     },
     async transaction<T>(cb: (trx: unknown, tx: unknown) => Promise<T>): Promise<T> {
       const snapshot = structuredClone(tables);
-      const record = (op: string, table: string, event: unknown) => txCalls.push({ op, table, event });
+      // Like KnexSqlUtilities: each statement reports to the active trace step
+      const record = (op: string, table: string) => {
+        txCalls.push({ op, table });
+        trace.sql(`${table}.${op}()`, 0);
+      };
       const tx = {
-        async find(t: string, where: Row, opts: Parameters<typeof db.find>[2], event?: unknown) {
-          record("find", t, event);
+        async find(t: string, where: Row, opts: Parameters<typeof db.find>[2]) {
+          record("find", t);
           return db.find(t, where, opts);
         },
-        async insertId(t: string, data: Row, event?: unknown) {
-          record("insertId", t, event);
+        async insertId(t: string, data: Row) {
+          record("insertId", t);
           return insertRows(t, data)[0];
         },
-        async insertMany(t: string, rows: Row[], event?: unknown) {
+        async insertMany(t: string, rows: Row[]) {
           if (!rows.length) return 0;
-          record("insertMany", t, event);
+          record("insertMany", t);
           return insertRows(t, rows).length;
         },
-        async updateCount(t: string, where: Row, data: Row, event?: unknown) {
-          record("updateCount", t, event);
+        async updateCount(t: string, where: Row, data: Row) {
+          record("updateCount", t);
           return updateRows(t, (r) => matches(r, where), data);
         },
-        async updateCountIn(t: string, where: Row, col: string, values: unknown[], data: Row, event?: unknown) {
+        async updateCountIn(t: string, where: Row, col: string, values: unknown[], data: Row) {
           if (!values.length) return 0;
-          record("updateCountIn", t, event);
+          record("updateCountIn", t);
           return updateRows(t, (r) => matches(r, where) && values.includes(r[col]), data);
         },
       };
@@ -798,15 +806,9 @@ describe("HTTP /itinerary", () => {
     app.use(express.json());
     app.use(cookieParser());
     const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.logContext = {
-        requestId: "t",
-        startTime: 0,
-        method: req.method,
-        path: req.path,
-        ip: "",
-        events: [],
-      } as never;
-      next();
+      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+      lastTrace = req.trace;
+      trace.run(req.trace, next);
     };
     app.use(fakeLogContext);
     // Re-read `fake` per request so tests can reset the data.
@@ -1130,11 +1132,12 @@ describe("HTTP /itinerary", () => {
       },
     });
     assert.equal(created.status, 200, "the raw trx (which throws) was never touched");
-    const createEvent = fake.txCalls[0].event as { message: string; children: string[] };
-    assert.equal(createEvent.message, "Create itinerary");
-    assert.ok(
-      fake.txCalls.every((c) => c.event === createEvent),
-      "every statement got the method's event",
+    const stepLines = (message: string) =>
+      lastTrace!.events.find((e) => e.message === message)?.children.map((line) => line.replace(/ - \d+ms$/, ""));
+    assert.deepEqual(
+      stepLines("Create itinerary"),
+      fake.txCalls.map((c) => `${c.table}.${c.op}()`),
+      "every statement landed in the method's step",
     );
     assert.deepEqual(
       fake.txCalls.map((c) => `${c.op} ${c.table}`),
@@ -1161,9 +1164,10 @@ describe("HTTP /itinerary", () => {
       },
     });
     assert.equal(updated.status, 200);
-    const updateEvent = fake.txCalls[0].event as { message: string };
-    assert.equal(updateEvent.message, "Update itinerary");
-    assert.ok(fake.txCalls.every((c) => c.event === updateEvent));
+    assert.deepEqual(
+      stepLines("Update itinerary")?.filter((line) => fake.txCalls.some((c) => line === `${c.table}.${c.op}()`)),
+      fake.txCalls.map((c) => `${c.table}.${c.op}()`),
+    );
     assert.deepEqual(
       fake.txCalls.map((c) => `${c.op} ${c.table}`),
       [

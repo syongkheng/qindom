@@ -1,4 +1,3 @@
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { PdcaEnquiryBody } from "./PdcaEnquiry.types.js";
@@ -17,12 +16,12 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * Contact form: name + message required, consent must be `true`, and at least one of phone / email.
  * Optional fields come back as "" (not null) so the mail templates can test them directly.
  */
-export function validateEnquiryBody(body: Record<string, unknown>, event?: IRequestLogEvent): PdcaEnquiryBody {
-  const name = V.requiredText(body.name, "name", NAME_MAX_LENGTH, event);
-  const clinic = V.optionalText(body.clinic, "clinic", CLINIC_MAX_LENGTH, event) ?? "";
-  const phone = V.optionalText(body.phone, "phone", PHONE_MAX_LENGTH, event) ?? "";
-  const email = V.optionalText(body.email, "email", EMAIL_MAX_LENGTH, event) ?? "";
-  const message = V.requiredText(body.message, "message", MESSAGE_MAX_LENGTH, event);
+export function validateEnquiryBody(body: Record<string, unknown>): PdcaEnquiryBody {
+  const name = V.requiredText(body.name, "name", NAME_MAX_LENGTH);
+  const clinic = V.optionalText(body.clinic, "clinic", CLINIC_MAX_LENGTH) ?? "";
+  const phone = V.optionalText(body.phone, "phone", PHONE_MAX_LENGTH) ?? "";
+  const email = V.optionalText(body.email, "email", EMAIL_MAX_LENGTH) ?? "";
+  const message = V.requiredText(body.message, "message", MESSAGE_MAX_LENGTH);
 
   if (body.consent !== true) throw new Exceptions.InvalidRequest("consent", "format");
   if (!phone && !email) throw new Exceptions.InvalidRequest("contact", "mandatory");
@@ -32,7 +31,7 @@ export function validateEnquiryBody(body: Record<string, unknown>, event?: IRequ
   // Not trimmed: isSpam() trims when checking.
   let website = "";
   if (body.website !== undefined && body.website !== null) {
-    V.string(body.website, "website", event, "(O)");
+    V.string(body.website, "website", "(O)");
     website = body.website as string;
     if (charLength(website) > HONEYPOT_MAX_LENGTH) throw new Exceptions.InvalidRequest("website", "format");
   }

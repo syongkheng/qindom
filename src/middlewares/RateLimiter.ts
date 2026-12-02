@@ -30,14 +30,22 @@ interface LimiterConfig {
   windowMs: number;
   /** Requests allowed per key per window. */
   limit: number;
-  /** Body of the 429: `{ success: false, message }`. */
+  /** `data.message` of the 429 envelope. */
   message: string;
   /** Count only failed requests (status >= 400, or flagged with `countAsFailedAttempt`). */
   skipSuccessfulRequests?: boolean;
   keyGenerator?: Options["keyGenerator"];
 }
 
-/** Every limiter: draft-7 `RateLimit` / `RateLimit-Policy` headers, no legacy `X-RateLimit-*`, per-IP unless told otherwise. */
+export const TOO_MANY_REQUESTS = 429;
+const TOO_MANY_REQUESTS_STATUS = "TooManyRequestsException";
+const TOO_MANY_REQUESTS_CODE = "too_many_requests";
+
+/**
+ * Every limiter, per-IP unless told otherwise. A 429 is the usual envelope
+ * (`{ code: 429, status: "TooManyRequestsException", data: { code: "too_many_requests", message } }`)
+ * plus `Retry-After`; no `RateLimit-*` headers (they reveal the library and the quotas).
+ */
 const limiter = ({
   windowMs,
   limit,
@@ -51,9 +59,20 @@ const limiter = ({
     skipSuccessfulRequests,
     requestWasSuccessful: isSuccessfulRequest,
     keyGenerator,
-    standardHeaders: "draft-7",
+    standardHeaders: false,
     legacyHeaders: false,
-    message: { success: false, message },
+    handler: (req, res) => {
+      const resetTime = (req as Request & { rateLimit?: { resetTime?: Date } }).rateLimit?.resetTime;
+      const retryAfterS = resetTime
+        ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / Time.SECOND_MS))
+        : undefined;
+      if (retryAfterS) res.setHeader("Retry-After", String(retryAfterS));
+      res.status(TOO_MANY_REQUESTS).json({
+        code: TOO_MANY_REQUESTS,
+        status: TOO_MANY_REQUESTS_STATUS,
+        data: { code: TOO_MANY_REQUESTS_CODE, message },
+      });
+    },
   });
 
 /** Global fallback, all routes. */

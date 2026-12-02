@@ -10,7 +10,6 @@ import { signToken } from "../token/Token.service.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
-import { IRequestLogContext } from "../models/IRequestLogContext.js";
 import createAnalyticsController from "./Analytics.controller.js";
 import { AnalyticsSystemService, toRegisteredSystem } from "./AnalyticsSystem.service.js";
 import { AnalyticsReportService, generateReadKey, readKeyMatches } from "./AnalyticsReport.service.js";
@@ -18,6 +17,7 @@ import { AnalyticsAccessService } from "./AnalyticsAccess.service.js";
 import { AnalyticsDashboardService } from "./AnalyticsDashboard.service.js";
 import { parseSummaryHours, validateUserIdParam } from "./Analytics.validator.js";
 import { REPORT_BREAKDOWNS, REPORT_CONTRACT, REPORT_METRICS } from "./Analytics.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 // AnalyticsSystem/Report/Access/Dashboard service rules on a fake DB, and every /analytics route
 // in-process (real controllers, limiters and MandatoryTokenFilter; fake DB). Nothing leaves the machine.
@@ -27,7 +27,6 @@ type Row = Record<string, any>;
 
 const SYSTEM_TABLE = "tb_analytic_system";
 const EVENT_TABLE = "tb_analytic_event";
-const ACTIVITY_TABLE = "tb_analytic_user_activity";
 const USER_TABLE = "tb_aa_user";
 const GRANT_TABLE = "tb_aa_resource_access";
 const PDCA_ORIGIN = "https://pdcadental.com";
@@ -43,7 +42,6 @@ function fakeDb() {
   const tables: Record<string, Row[]> = {
     [SYSTEM_TABLE]: [],
     [EVENT_TABLE]: [],
-    [ACTIVITY_TABLE]: [],
     [USER_TABLE]: [],
     [GRANT_TABLE]: [],
   };
@@ -166,9 +164,11 @@ describe("AnalyticsSystemService", () => {
     const db = fakeDb();
     seed(db);
     const { systems } = services(db);
-    const ctx = { events: [] } as unknown as IRequestLogContext;
-    assert.equal((await systems.getActive("fndom", ctx))?.key, "fndom");
-    assert.equal((await systems.getActive("fndom", ctx))?.key, "fndom");
+    const ctx = trace.create({ requestId: "test", method: "GET", url: "/", ip: "" });
+    await trace.run(ctx, async () => {
+      assert.equal((await systems.getActive("fndom"))?.key, "fndom");
+      assert.equal((await systems.getActive("fndom"))?.key, "fndom");
+    });
     assert.equal(db.calls.filter((c) => c.op === "find").length, 1);
     assert.deepEqual(
       ctx.events.map((e) => e.detail),
@@ -527,8 +527,8 @@ describe("HTTP /analytics", () => {
     app.use(express.json());
     app.use(cookieParser());
     const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.logContext = { requestId: "test", startTime: 0, method: req.method, path: req.path, ip: "", events: [] };
-      next();
+      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+      trace.run(req.trace, next);
     };
     app.use(fakeLogContext);
     app.use("/analytics", createAnalyticsController(asDb(db)));
@@ -753,18 +753,5 @@ describe("HTTP /analytics", () => {
     assert.deepEqual(Object.keys(rotated.json.data), ["readKey"]);
     assert.equal(db.tables[SYSTEM_TABLE][0].read_key_hash, sha256Hex(rotated.json.data.readKey));
     assert.equal((await call("POST", "/admin/systems/nope/read-key", { session: ownerSession })).status, 404);
-  });
-
-  test("POST /analytics/heartbeat: upserts by session, Anonymous for visitors", async () => {
-    assert.equal(
-      (await call("POST", "/heartbeat", { body: { system: "fndom" } })).json.data.code,
-      "invalid_request_sessionId",
-    );
-    const ok = await call("POST", "/heartbeat", { body: { sessionId: "hb1", system: "fndom" } });
-    assert.deepEqual(ok.json, { code: 200, status: "Ok", data: { message: "Heartbeat recorded successfully." } });
-    await call("POST", "/heartbeat", { body: { sessionId: "hb1", system: "fndom" }, session: viewerSession });
-    const rows = db.tables[ACTIVITY_TABLE].filter((r) => r.session_id === "hb1");
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].user_id, "viewer");
   });
 });

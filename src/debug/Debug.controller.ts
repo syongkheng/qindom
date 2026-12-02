@@ -2,10 +2,10 @@ import { Router } from "express";
 import { ResponseStatus } from "../models/responses/ControllerResponse.js";
 import { requireRole, route } from "../utils/RequestUtilities.js";
 import { Roles } from "../auth/Permission.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { IS_PRD } from "../config/env.js";
 import { DebugStatusDto } from "./Debug.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 const MIN_STATUS = 200;
 const MAX_STATUS = 599;
@@ -38,7 +38,7 @@ export default function createDebugController(): Router {
         throw new Exceptions.InvalidRequest("code", "format");
       }
 
-      LoggingUtilities.request.branch(req.logContext, "SERVICE", `Simulating HTTP ${code}`);
+      trace.note("SERVICE", `Simulating HTTP ${code}`);
 
       if (code === INTERNAL_SERVER_ERROR) simulateUnhandledFailure();
       if (code < FIRST_NON_SUCCESS_STATUS) {

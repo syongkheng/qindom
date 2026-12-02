@@ -2,13 +2,13 @@ import { Router } from "express";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { route } from "../utils/RequestUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { pdcaEnquiryLimiter } from "../middlewares/RateLimiter.js";
 import { AnalyticsSystemService } from "../analytics/AnalyticsSystem.service.js";
 import { isOriginRequiredAndAllowed } from "../analytics/AnalyticsContract.js";
 import { PDCA_ENQUIRY_SYSTEM, PdcaEnquiryService } from "./PdcaEnquiry.service.js";
 import { validateEnquiryBody } from "./PdcaEnquiry.validator.js";
 import { PdcaEnquiryReceivedDto } from "./PdcaEnquiry.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 const RECEIVED: PdcaEnquiryReceivedDto = { message: "Received" };
 
@@ -29,9 +29,8 @@ export default function createPdcaEnquiryController(db: KnexSqlUtilities): Route
       const system = await systems.getActive(PDCA_ENQUIRY_SYSTEM);
       if (!isOriginRequiredAndAllowed(system, req.headers.origin)) throw new Exceptions.ForbiddenAccess();
 
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const enquiry = validateEnquiryBody(req.body, event);
-      await svc.submit(enquiry, req.logContext);
+      const enquiry = trace.step("VALIDATION", "Request body", () => validateEnquiryBody(req.body));
+      await svc.submit(enquiry);
       return cr.ok<PdcaEnquiryReceivedDto>(RECEIVED);
     }),
   );

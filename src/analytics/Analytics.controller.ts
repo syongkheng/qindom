@@ -8,14 +8,12 @@ import { AnalyticsSystemService } from "./AnalyticsSystem.service.js";
 import { AnalyticsDashboardService } from "./AnalyticsDashboard.service.js";
 import { AnalyticsReportService } from "./AnalyticsReport.service.js";
 import { AnalyticsAccessService } from "./AnalyticsAccess.service.js";
-import { AnalyticsHeartbeatService } from "./AnalyticsHeartbeat.service.js";
 import { reportRequestProblems } from "./AnalyticsReport.js";
 import {
   parseSummaryHours,
   readRequestMeta,
   validateCollectBody,
   validateGrantBody,
-  validateHeartbeatBody,
   validateSystemBody,
   validateUserIdParam,
 } from "./Analytics.validator.js";
@@ -32,12 +30,10 @@ import {
 
 const REPORT_KEY_HEADER = "x-analytics-key";
 const BAD_REQUEST = 400;
-const ANONYMOUS_USER = "Anonymous";
 
 /**
  * Analytics, mounted at /analytics (`mw.std`). JWT is per route because the router mixes public and
- * logged-in routes; public routes have their own limiters (except the frozen heartbeat).
- *  POST /heartbeat                                session last-seen upsert (fndom, every 30 s; frozen shape)
+ * logged-in routes; public routes have their own limiters. (`POST /heartbeat` was removed 2026-12-02.)
  *  POST /collect                                  public ingest (fixed contract, see AnalyticsContract.ts)
  *  POST /report                                   pdca.analytics.report/v1 (viewer key in x-analytics-key, see AnalyticsReport.ts)
  *  GET  /systems                                  systems the caller may view
@@ -55,23 +51,6 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
   const dashboard = new AnalyticsDashboardService(db, systems);
   const reports = new AnalyticsReportService(db, systems);
   const access = new AnalyticsAccessService(db, systems);
-  const heartbeats = new AnalyticsHeartbeatService(db);
-
-  router.post(
-    "/heartbeat",
-    OptionalTokenFilter,
-    route("AnalyticsController.POST /heartbeat", "Failed to record heartbeat", async (req, cr) => {
-      const body = validateHeartbeatBody(req.body);
-      const { ipAddress, userAgent } = readRequestMeta(req);
-      await heartbeats.recordHeartbeat(
-        body,
-        req.user?.username ?? ANONYMOUS_USER,
-        { ipAddress, userAgent },
-        req.logContext,
-      );
-      return cr.ok<AnalyticsRecordedDto>({ message: "Heartbeat recorded successfully." });
-    }),
-  );
 
   router.post(
     "/collect",
@@ -79,7 +58,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     OptionalTokenFilter,
     route("AnalyticsController.POST /collect", "Failed to record analytic event", async (req, cr) => {
       const body = validateCollectBody(req.body);
-      await dashboard.collect(body, req.headers.origin, readRequestMeta(req), req.logContext);
+      await dashboard.collect(body, req.headers.origin, readRequestMeta(req));
       return cr.ok<AnalyticsRecordedDto>({ message: "Event recorded successfully." });
     }),
   );
@@ -88,7 +67,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     "/systems",
     MandatoryTokenFilter,
     route("AnalyticsController.GET /systems", "Failed to load analytics systems", async (req, cr) =>
-      cr.ok<AnalyticsSystemDto[]>(await access.visibleSystems(getUser(req), req.logContext)),
+      cr.ok<AnalyticsSystemDto[]>(await access.visibleSystems(getUser(req))),
     ),
   );
 
@@ -96,9 +75,9 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     "/systems/:key/summary",
     MandatoryTokenFilter,
     route("AnalyticsController.GET /systems/:key/summary", "Failed to load analytics", async (req, cr) => {
-      const system = await access.viewableSystem(getUser(req), String(req.params.key), req.logContext);
+      const system = await access.viewableSystem(getUser(req), String(req.params.key));
       const hours = parseSummaryHours(req.query.hours);
-      return cr.ok<AnalyticsSummaryDto>(await dashboard.summary(system, hours, req.logContext));
+      return cr.ok<AnalyticsSummaryDto>(await dashboard.summary(system, hours));
     }),
   );
 
@@ -114,8 +93,8 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
       if (problems.length) return cr.result(BAD_REQUEST, "Bad Request", { message: "Request rejected", problems });
       const body = req.body as AnalyticsReportBody;
       const presentedKey = String(req.headers[REPORT_KEY_HEADER] ?? "");
-      const system = await reports.authorise(body.site, req.headers.origin, presentedKey, req.logContext);
-      return cr.ok<AnalyticsReportDto>(await reports.report(system, body, req.logContext));
+      const system = await reports.authorise(body.site, req.headers.origin, presentedKey);
+      return cr.ok<AnalyticsReportDto>(await reports.report(system, body));
     }),
   );
 
@@ -128,7 +107,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     adminLimiter,
     route("AnalyticsController.POST /admin/systems/:key/read-key", "Failed to rotate read key", async (req, cr) => {
       requireRole(req, Roles.OWNER);
-      return cr.ok<AnalyticsReadKeyDto>(await reports.rotateReadKey(String(req.params.key), req.logContext));
+      return cr.ok<AnalyticsReadKeyDto>(await reports.rotateReadKey(String(req.params.key)));
     }),
   );
 
@@ -138,7 +117,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     adminLimiter,
     route("AnalyticsController.GET /admin/systems", "Failed to load analytics systems", async (req, cr) => {
       requireRole(req, Roles.OWNER);
-      return cr.ok<AnalyticsSystemAdminDto[]>(await systems.listAdmin(req.logContext));
+      return cr.ok<AnalyticsSystemAdminDto[]>(await systems.listAdmin());
     }),
   );
 
@@ -148,8 +127,8 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     adminLimiter,
     route("AnalyticsController.POST /admin/systems", "Failed to save analytics system", async (req, cr) => {
       requireRole(req, Roles.OWNER);
-      await systems.upsert(validateSystemBody(req.body), req.logContext);
-      return cr.ok<AnalyticsSystemAdminDto[]>(await systems.listAdmin(req.logContext));
+      await systems.upsert(validateSystemBody(req.body));
+      return cr.ok<AnalyticsSystemAdminDto[]>(await systems.listAdmin());
     }),
   );
 
@@ -159,7 +138,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     adminLimiter,
     route("AnalyticsController.GET /admin/systems/:key/access", "Failed to load access list", async (req, cr) => {
       requireRole(req, Roles.OWNER);
-      return cr.ok<AnalyticsGrantDto[]>(await access.listGrants(String(req.params.key), req.logContext));
+      return cr.ok<AnalyticsGrantDto[]>(await access.listGrants(String(req.params.key)));
     }),
   );
 
@@ -170,9 +149,9 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     route("AnalyticsController.POST /admin/systems/:key/access", "Failed to grant access", async (req, cr) => {
       requireRole(req, Roles.OWNER);
       const key = String(req.params.key);
-      await access.requireSystem(key, req.logContext); // 404 before the body's 400, as before
+      await access.requireSystem(key); // 404 before the body's 400, as before
       const { username } = validateGrantBody(req.body);
-      return cr.ok<AnalyticsGrantDto[]>(await access.grant(key, username, getUser(req).id, req.logContext));
+      return cr.ok<AnalyticsGrantDto[]>(await access.grant(key, username, getUser(req).id));
     }),
   );
 
@@ -186,7 +165,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
       async (req, cr) => {
         requireRole(req, Roles.OWNER);
         const userId = validateUserIdParam(req.params.userId);
-        return cr.ok<AnalyticsGrantDto[]>(await access.revoke(String(req.params.key), userId, req.logContext));
+        return cr.ok<AnalyticsGrantDto[]>(await access.revoke(String(req.params.key), userId));
       },
     ),
   );

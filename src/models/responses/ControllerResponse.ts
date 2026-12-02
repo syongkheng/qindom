@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { IS_PRD } from "../../config/env.js";
-import { LoggingUtilities } from "../../utils/logging/LoggingUtilities.js";
+import { trace } from "../../utils/logging/Trace.js";
 
 export const ResponseStatus = {
   OK: "Ok",
@@ -20,7 +20,7 @@ export class ControllerResponse {
   ) {}
 
   get requestId(): string | undefined {
-    return this.req.logContext?.requestId;
+    return this.req.trace?.requestId;
   }
 
   /**
@@ -28,7 +28,7 @@ export class ControllerResponse {
    * Always pass the DTO type so the controller shows what it returns: `cr.ok<XyzDto>(...)`.
    */
   ok<T>(data: T): Response {
-    LoggingUtilities.request.response(this.req.logContext, 200, LoggingUtilities.redact(data));
+    trace.response(200, data);
     return this.res.status(200).json({ code: 200, status: ResponseStatus.OK, data });
   }
 
@@ -38,13 +38,13 @@ export class ControllerResponse {
    * In prd the client only ever sees a generic message.
    */
   ko(data: unknown, cause: { source: string; error: unknown }): Response {
-    LoggingUtilities.request.exception(this.req.logContext, cause.source, cause.error);
+    trace.error(cause.source, cause.error);
     return this.send(500, ResponseStatus.KO, IS_PRD ? PRD_INTERNAL_ERROR_MESSAGE : data);
   }
 
   /** 401 Ko (plain-string body; the x-api-key contract in `ApiKeyFilter`). */
   badAuthorization(data: unknown): Response {
-    LoggingUtilities.request.branch(this.req.logContext, "ERROR", "Bad authorization returned");
+    trace.note("ERROR", "Bad authorization returned");
     return this.send(401, ResponseStatus.KO, data);
   }
 
@@ -55,7 +55,7 @@ export class ControllerResponse {
 
   private send(code: number, status: string, data: unknown): Response {
     const responseBody = { code, status, data };
-    LoggingUtilities.request.response(this.req.logContext, code, LoggingUtilities.redact(responseBody));
+    trace.response(code, responseBody);
     return this.res.status(code).json(responseBody);
   }
 }

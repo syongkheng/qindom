@@ -16,6 +16,7 @@ import {
 import { escapeTelegramHtml } from "../utils/TelegramUtilities.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
 import { Roles } from "../auth/Permission.js";
+import { trace } from "../utils/logging/Trace.js";
 
 type Row = Record<string, any>;
 
@@ -286,8 +287,8 @@ async function startApp(roles: string[], rows: Row[] = []) {
   app.use(express.json());
   // What RestRequestLogger (every mount) and MandatoryTokenFilter (JWT mount) would set.
   const fakeLogContext: RequestHandler = (req, _res, next) => {
-    req.logContext = { requestId: "test", startTime: 0, method: req.method, path: req.path, ip: "", events: [] };
-    next();
+    req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+    trace.run(req.trace, next);
   };
   const fakeAuth: RequestHandler = (req, _res, next) => {
     (req as unknown as { user: unknown }).user = { id: 7, username: "u", roles };

@@ -3,7 +3,6 @@ import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MandatoryTokenFilter } from "../middlewares/TokenFilter.js";
 import { itineraryChallengeLimiter } from "../middlewares/RateLimiter.js";
 import { clientIp, getUser, route } from "../utils/RequestUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { ItineraryService } from "./Itinerary.service.js";
 import { ItinerarySaveService } from "./ItinerarySave.service.js";
 import { validateChallengeBody, validateCreateBody, validateUpdateBody } from "./Itinerary.validator.js";
@@ -15,10 +14,10 @@ import {
   ItinerarySavedDto,
   PublicItineraryDto,
 } from "./Itinerary.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 const UNKNOWN = "Unknown";
 
-const validationEvent = (req: Request) => LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
 const userAgent = (req: Request) => req.headers["user-agent"] || UNKNOWN;
 
 /**
@@ -34,7 +33,7 @@ export default function createItineraryController(db: KnexSqlUtilities): Router 
     "/",
     MandatoryTokenFilter,
     route("ItineraryController.GET /", "Failed to load itineraries", async (req, cr) =>
-      cr.ok<ItineraryListDto>(await svc.listTrips(getUser(req).id, req.logContext)),
+      cr.ok<ItineraryListDto>(await svc.listTrips(getUser(req).id)),
     ),
   );
 
@@ -42,8 +41,8 @@ export default function createItineraryController(db: KnexSqlUtilities): Router 
     "/",
     MandatoryTokenFilter,
     route("ItineraryController.POST /", "Failed to create itinerary", async (req, cr) => {
-      const body = validateCreateBody(req.body, validationEvent(req));
-      return cr.ok<ItinerarySavedDto>(await saveSvc.create(getUser(req).id, body, req.logContext));
+      const body = trace.step("VALIDATION", "Request body", () => validateCreateBody(req.body));
+      return cr.ok<ItinerarySavedDto>(await saveSvc.create(getUser(req).id, body));
     }),
   );
 
@@ -52,8 +51,8 @@ export default function createItineraryController(db: KnexSqlUtilities): Router 
     "/challenge",
     itineraryChallengeLimiter,
     route("ItineraryController.POST /challenge", "Failed to verify challenge", async (req, cr) => {
-      const { shortCode, challenge } = validateChallengeBody(req.body, validationEvent(req));
-      const itinerary = await svc.verifyChallenge(shortCode, challenge, req.logContext);
+      const { shortCode, challenge } = trace.step("VALIDATION", "Request body", () => validateChallengeBody(req.body));
+      const itinerary = await svc.verifyChallenge(shortCode, challenge);
       void svc.recordView(shortCode, clientIp(req), userAgent(req));
       return cr.ok<PublicItineraryDto>(itinerary);
     }),
@@ -63,7 +62,7 @@ export default function createItineraryController(db: KnexSqlUtilities): Router 
   router.get(
     "/v/:shortCode",
     route("ItineraryController.GET /v/:shortCode", "Failed to load itinerary", async (req, cr) => {
-      const result = await svc.getByShortCode(req.params.shortCode, req.logContext);
+      const result = await svc.getByShortCode(req.params.shortCode);
       if (!("hasChallenge" in result)) void svc.recordView(req.params.shortCode, clientIp(req), userAgent(req));
       return cr.ok<PublicItineraryDto | ItineraryChallengeRequiredDto>(result);
     }),
@@ -73,7 +72,7 @@ export default function createItineraryController(db: KnexSqlUtilities): Router 
     "/:sessionId",
     MandatoryTokenFilter,
     route("ItineraryController.GET /:sessionId", "Failed to load itinerary", async (req, cr) =>
-      cr.ok<ItineraryDto>(await svc.getBySessionId(getUser(req).id, req.params.sessionId, req.logContext)),
+      cr.ok<ItineraryDto>(await svc.getBySessionId(getUser(req).id, req.params.sessionId)),
     ),
   );
 
@@ -81,10 +80,8 @@ export default function createItineraryController(db: KnexSqlUtilities): Router 
     "/:sessionId/update",
     MandatoryTokenFilter,
     route("ItineraryController.POST /:sessionId/update", "Failed to update itinerary", async (req, cr) => {
-      const body = validateUpdateBody(req.body, validationEvent(req));
-      return cr.ok<ItinerarySavedDto>(
-        await saveSvc.update(getUser(req).id, req.params.sessionId, body, req.logContext),
-      );
+      const body = trace.step("VALIDATION", "Request body", () => validateUpdateBody(req.body));
+      return cr.ok<ItinerarySavedDto>(await saveSvc.update(getUser(req).id, req.params.sessionId, body));
     }),
   );
 
@@ -92,7 +89,7 @@ export default function createItineraryController(db: KnexSqlUtilities): Router 
     "/:sessionId/delete",
     MandatoryTokenFilter,
     route("ItineraryController.POST /:sessionId/delete", "Failed to delete itinerary", async (req, cr) =>
-      cr.ok<ItineraryDeletedDto>(await svc.deleteTrip(getUser(req).id, req.params.sessionId, req.logContext)),
+      cr.ok<ItineraryDeletedDto>(await svc.deleteTrip(getUser(req).id, req.params.sessionId)),
     ),
   );
 

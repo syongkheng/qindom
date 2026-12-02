@@ -1,4 +1,3 @@
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import {
@@ -26,68 +25,65 @@ const BUDGET_TEMPLATES = Object.values(BudgetTemplate);
 const BUDGET_ITEM_STATUSES = Object.values(BudgetItemStatus);
 
 /** A finite number within the DECIMAL(12,2) range (negatives allowed, e.g. refunds). */
-function amount(value: unknown, field: string, event?: IRequestLogEvent): number {
-  V.number(value, field, event, "(O)");
+function amount(value: unknown, field: string): number {
+  V.number(value, field, "(O)");
   if (!Number.isFinite(value) || Math.abs(value as number) > AMOUNT_MAX_ABS) {
     throw new Exceptions.InvalidRequest(field, "format");
   }
   return value as number;
 }
 
-function status(value: unknown, event?: IRequestLogEvent): BudgetItemStatus {
-  V.oneOf(value, BUDGET_ITEM_STATUSES, "status", event, "(O)");
+function status(value: unknown): BudgetItemStatus {
+  V.oneOf(value, BUDGET_ITEM_STATUSES, "status", "(O)");
   return value as BudgetItemStatus;
 }
 
 /** `{ name, template? }`; template defaults to `other`. */
-export function validateTableBody(body: Record<string, unknown>, event?: IRequestLogEvent): BudgetTableBody {
-  const name = V.requiredText(body.name, "name", NAME_MAX_LENGTH, event);
+export function validateTableBody(body: Record<string, unknown>): BudgetTableBody {
+  const name = V.requiredText(body.name, "name", NAME_MAX_LENGTH);
   if (body.template === undefined) return { name, template: BudgetTemplate.OTHER };
-  V.oneOf(body.template, BUDGET_TEMPLATES, "template", event, "(O)");
+  V.oneOf(body.template, BUDGET_TEMPLATES, "template", "(O)");
   return { name, template: body.template as BudgetTemplate };
 }
 
-export function validateRenameBody(body: Record<string, unknown>, event?: IRequestLogEvent): BudgetRenameBody {
-  return { name: V.requiredText(body.name, "name", NAME_MAX_LENGTH, event) };
+export function validateRenameBody(body: Record<string, unknown>): BudgetRenameBody {
+  return { name: V.requiredText(body.name, "name", NAME_MAX_LENGTH) };
 }
 
 /** New item. Amounts are optional; `null` means none (same as on update). */
-export function validateItemBody(body: Record<string, unknown>, event?: IRequestLogEvent): BudgetItemBody {
+export function validateItemBody(body: Record<string, unknown>): BudgetItemBody {
   return {
-    name: V.requiredText(body.name, "name", NAME_MAX_LENGTH, event),
-    category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH, event),
-    status: body.status === undefined ? BudgetItemStatus.TO_BUY : status(body.status, event),
-    budgetAmount: body.budgetAmount == null ? null : amount(body.budgetAmount, "budgetAmount", event),
-    actualAmount: body.actualAmount == null ? null : amount(body.actualAmount, "actualAmount", event),
-    notes: V.optionalText(body.notes, "notes", NOTES_MAX_LENGTH, event),
+    name: V.requiredText(body.name, "name", NAME_MAX_LENGTH),
+    category: V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH),
+    status: body.status === undefined ? BudgetItemStatus.TO_BUY : status(body.status),
+    budgetAmount: body.budgetAmount == null ? null : amount(body.budgetAmount, "budgetAmount"),
+    actualAmount: body.actualAmount == null ? null : amount(body.actualAmount, "actualAmount"),
+    notes: V.optionalText(body.notes, "notes", NOTES_MAX_LENGTH),
   };
 }
 
 /** Partial item update: only the fields present change; `null` clears category, amounts and notes. */
-export function validateItemUpdateBody(body: Record<string, unknown>, event?: IRequestLogEvent): BudgetItemUpdateBody {
+export function validateItemUpdateBody(body: Record<string, unknown>): BudgetItemUpdateBody {
   const update: BudgetItemUpdateBody = {};
-  if (body.name !== undefined) update.name = V.requiredText(body.name, "name", NAME_MAX_LENGTH, event);
+  if (body.name !== undefined) update.name = V.requiredText(body.name, "name", NAME_MAX_LENGTH);
   if (body.category !== undefined) {
-    update.category = V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH, event);
+    update.category = V.optionalText(body.category, "category", CATEGORY_MAX_LENGTH);
   }
-  if (body.status !== undefined) update.status = status(body.status, event);
+  if (body.status !== undefined) update.status = status(body.status);
   if (body.budgetAmount !== undefined) {
-    update.budgetAmount = body.budgetAmount === null ? null : amount(body.budgetAmount, "budgetAmount", event);
+    update.budgetAmount = body.budgetAmount === null ? null : amount(body.budgetAmount, "budgetAmount");
   }
   if (body.actualAmount !== undefined) {
-    update.actualAmount = body.actualAmount === null ? null : amount(body.actualAmount, "actualAmount", event);
+    update.actualAmount = body.actualAmount === null ? null : amount(body.actualAmount, "actualAmount");
   }
-  if (body.notes !== undefined) update.notes = V.optionalText(body.notes, "notes", NOTES_MAX_LENGTH, event);
+  if (body.notes !== undefined) update.notes = V.optionalText(body.notes, "notes", NOTES_MAX_LENGTH);
   if (Object.keys(update).length === 0) throw new Exceptions.InvalidRequest("body", "mandatory");
   return update;
 }
 
-export function validateCollaboratorBody(
-  body: Record<string, unknown>,
-  event?: IRequestLogEvent,
-): BudgetCollaboratorBody {
-  const email = V.requiredText(body.email, "email", EMAIL_MAX_LENGTH, event);
-  V.email(email, "email", event);
+export function validateCollaboratorBody(body: Record<string, unknown>): BudgetCollaboratorBody {
+  const email = V.requiredText(body.email, "email", EMAIL_MAX_LENGTH);
+  V.email(email, "email");
   return { email };
 }
 

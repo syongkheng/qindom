@@ -157,7 +157,7 @@ describe("CORS", () => {
     assert.ok(err instanceof BaseException);
     assert.ok(err instanceof ForbiddenAccessException);
     assert.equal(err.httpStatus, 403);
-    assert.equal(err.clientMessage, "CORS: origin 'https://evil.example' not allowed");
+    assert.equal(err.clientMessage, "Origin not allowed");
   });
 
   test("credentials on, 204 preflight, methods GET/POST/OPTIONS only (G1: no DELETE)", () => {
@@ -397,8 +397,9 @@ describe("crash alerts (X1)", () => {
   });
 
   test("alert HTML: escaped, emails masked, message and stack truncated", () => {
-    const error = new Error(`<b>bad</b> & "x" for alice@example.com ${"m".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}`);
-    error.stack = `Error: top\n${"s".repeat(CRASH_ALERT_STACK_MAX_CHARS * 2)}`;
+    // Filler is "~": long runs of letters/digits would be redacted as a base64 blob
+    const error = new Error(`<b>bad</b> & "x" for alice@example.com ${"~".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}`);
+    error.stack = `Error: top\n${"~".repeat(CRASH_ALERT_STACK_MAX_CHARS * 2)}`;
     const html = buildCrashAlertHtml("uncaughtException", error, "prd");
     assert.match(html, /Env: <code>prd<\/code>/);
     assert.match(html, /&lt;b&gt;bad&lt;\/b&gt; &amp; "x"/);
@@ -564,7 +565,7 @@ describe("crash alerts (X1): edge cases", () => {
     assert.doesNotMatch(html, /hunter2/);
     assert.doesNotMatch(html, /tok-123/);
     assert.doesNotMatch(html, /bob@example\.com/);
-    assert.match(html, /REDACTED/);
+    assert.match(html, /\[Redacted\]/);
   });
 
   test("alert HTML: an Error without a stack and a non-Error reason have no <pre> block", () => {
@@ -580,10 +581,10 @@ describe("crash alerts (X1): edge cases", () => {
   });
 
   test("message at exactly the limit is not truncated; one over is", () => {
-    const exact = buildCrashAlertHtml("uncaughtException", "x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS), "prd");
-    assert.ok(exact.includes(`<code>${"x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}</code>`));
-    const over = buildCrashAlertHtml("uncaughtException", "x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS + 1), "prd");
-    assert.ok(over.includes(`<code>${"x".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}…</code>`));
+    const exact = buildCrashAlertHtml("uncaughtException", "~".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS), "prd");
+    assert.ok(exact.includes(`<code>${"~".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}</code>`));
+    const over = buildCrashAlertHtml("uncaughtException", "~".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS + 1), "prd");
+    assert.ok(over.includes(`<code>${"~".repeat(CRASH_ALERT_MESSAGE_MAX_CHARS)}…</code>`));
   });
 
   test("installCrashGuard's default alert is alertCrash (no-op before setupCrashAlerts)", () => {

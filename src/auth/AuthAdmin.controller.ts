@@ -2,15 +2,20 @@ import { Router } from "express";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MandatoryTokenFilter } from "../middlewares/TokenFilter.js";
 import { adminLimiter } from "../middlewares/RateLimiter.js";
-import { RecentRequestLogDto, RequestLogMatchDto } from "../utils/logging/RequestLog.types.js";
+import {
+  RecentRequestLogDto,
+  RequestLogDaySummaryDto,
+  RequestLogListDto,
+  RequestLogMatchDto,
+} from "../utils/logging/RequestLog.types.js";
 import { getUser, requireRole, route } from "../utils/RequestUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { TelegramLogMatrix, TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { Roles } from "./Permission.js";
 import { AuthAdminService } from "./AuthAdmin.service.js";
 import {
   parseRecentLogsLimit,
   validateRequestIdParam,
+  validateRequestLogListQuery,
   validateTelegramChatIdParam,
   validateTelegramLogToggleBody,
   validateTelegramModuleKeyParam,
@@ -18,6 +23,7 @@ import {
   validateUserRolesBody,
 } from "./Auth.validator.js";
 import { AuthAdminUserDto, AuthUpdatedDto } from "./Auth.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 /** Every admin route: a valid session (roles read from the DB row), then the admin limiter. */
 const ADMIN_MIDDLEWARE = [MandatoryTokenFilter, adminLimiter];
@@ -36,7 +42,7 @@ export default function createAuthAdminController(db: KnexSqlUtilities): Router 
     ADMIN_MIDDLEWARE,
     route("AuthAdminController.GET /admin/users", "Failed to load users", async (req, cr) => {
       requireRole(req, Roles.OWNER);
-      return cr.ok<AuthAdminUserDto[]>(await svc.listUsers(req.logContext));
+      return cr.ok<AuthAdminUserDto[]>(await svc.listUsers());
     }),
   );
 
@@ -46,11 +52,13 @@ export default function createAuthAdminController(db: KnexSqlUtilities): Router 
     route("AuthAdminController.POST /admin/users/:id/roles", "Failed to update roles", async (req, cr) => {
       requireRole(req, Roles.OWNER);
       const userId = validateUserIdParam(req.params.id);
-      const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-      const { roles } = validateUserRolesBody(req.body, event);
-      return cr.ok<AuthUpdatedDto>(await svc.updateUserRoles(getUser(req).id, userId, roles, req.logContext));
+      const { roles } = trace.step("VALIDATION", "Request body", () => validateUserRolesBody(req.body));
+      return cr.ok<AuthUpdatedDto>(await svc.updateUserRoles(getUser(req).id, userId, roles));
     }),
   );
+
+  // The log routes answer with log data: `trace.omitResponseBody()` keeps it out of their own
+  // request tree, so logs are never re-logged.
 
   // Newest N requests overall, for the dashboard's compact log widget. A distinct path
   // segment from /request-logs/:requestId, so the two never compete for a match.
@@ -59,7 +67,32 @@ export default function createAuthAdminController(db: KnexSqlUtilities): Router 
     ADMIN_MIDDLEWARE,
     route("AuthAdminController.GET /admin/recent-request-logs", "Failed to load recent logs", async (req, cr) => {
       requireRole(req, Roles.OWNER);
+      trace.omitResponseBody();
       return cr.ok<RecentRequestLogDto[]>(svc.recentRequestLogs(parseRecentLogsLimit(req.query.limit)));
+    }),
+  );
+
+  // Filtered list over the retained days (status class, day, method, path), cursor-paged.
+  router.get(
+    "/request-logs",
+    ADMIN_MIDDLEWARE,
+    route("AuthAdminController.GET /admin/request-logs", "Failed to list logs", async (req, cr) => {
+      requireRole(req, Roles.OWNER);
+      trace.omitResponseBody();
+      const query = validateRequestLogListQuery(req.query as Record<string, unknown>);
+      return cr.ok<RequestLogListDto>(svc.listRequestLogs(query));
+    }),
+  );
+
+  // Per-day request / 4xx / 5xx counts for the retained days. Registered before /:requestId
+  // (which would reject "summary" as a malformed id anyway).
+  router.get(
+    "/request-logs/summary",
+    ADMIN_MIDDLEWARE,
+    route("AuthAdminController.GET /admin/request-logs/summary", "Failed to load log summary", async (req, cr) => {
+      requireRole(req, Roles.OWNER);
+      trace.omitResponseBody();
+      return cr.ok<RequestLogDaySummaryDto[]>(svc.requestLogSummary());
     }),
   );
 
@@ -69,6 +102,7 @@ export default function createAuthAdminController(db: KnexSqlUtilities): Router 
     ADMIN_MIDDLEWARE,
     route("AuthAdminController.GET /admin/request-logs/:requestId", "Failed to search logs", async (req, cr) => {
       requireRole(req, Roles.OWNER);
+      trace.omitResponseBody();
       return cr.ok<RequestLogMatchDto[]>(svc.findRequestLogs(validateRequestIdParam(req.params.requestId)));
     }),
   );
@@ -82,7 +116,7 @@ export default function createAuthAdminController(db: KnexSqlUtilities): Router 
       "Failed to load Telegram log subscriptions",
       async (req, cr) => {
         requireRole(req, Roles.OWNER);
-        return cr.ok<TelegramLogMatrix>(await telegramLogSubscriptions.listMatrix(req.logContext));
+        return cr.ok<TelegramLogMatrix>(await telegramLogSubscriptions.listMatrix());
       },
     ),
   );
@@ -98,10 +132,9 @@ export default function createAuthAdminController(db: KnexSqlUtilities): Router 
         requireRole(req, Roles.OWNER);
         const moduleKey = validateTelegramModuleKeyParam(req.params.moduleKey);
         const chatId = validateTelegramChatIdParam(req.params.chatId);
-        const event = LoggingUtilities.request.branch(req.logContext, "VALIDATION", "Request body");
-        const { enabled } = validateTelegramLogToggleBody(req.body, event);
-        await telegramLogSubscriptions.setEnabled(chatId, moduleKey, enabled, req.logContext);
-        return cr.ok<TelegramLogMatrix>(await telegramLogSubscriptions.listMatrix(req.logContext));
+        const { enabled } = trace.step("VALIDATION", "Request body", () => validateTelegramLogToggleBody(req.body));
+        await telegramLogSubscriptions.setEnabled(chatId, moduleKey, enabled);
+        return cr.ok<TelegramLogMatrix>(await telegramLogSubscriptions.listMatrix());
       },
     ),
   );

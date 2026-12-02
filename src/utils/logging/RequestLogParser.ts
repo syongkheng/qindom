@@ -1,9 +1,9 @@
 import { STATUS_CODES } from "http";
 import { RequestLogEntryDto, RequestLogEventDto } from "./RequestLog.types.js";
 
-// Parses the verbose text written by LoggingUtilities.request.render() back
+// Parses the verbose text written by TraceRender.renderTrace() back
 // into structure for the Log Searcher. Lives next to the writer so the two
-// formats stay in sync — if render() changes, update the patterns here.
+// formats stay in sync — if renderTrace() changes, update the patterns here.
 
 const HEADER_RE = /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\] (\S+) (\S+) (.+)$/;
 const FIELD_RE = /^│ (RequestId|IP|Payload)\s*: (.*)$/;

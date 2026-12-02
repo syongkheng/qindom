@@ -4,7 +4,6 @@ import type { Server } from "node:http";
 import express, { RequestHandler } from "express";
 import createContactController from "./Contact.controller.js";
 import { AnalyticsSystemService } from "../analytics/AnalyticsSystem.service.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { stripPersonalDataFromLog } from "../pdca/PdcaEnquiry.middleware.js";
 import { CONTACT_EMAIL_MAX_LENGTH } from "./Contact.validator.js";
@@ -14,6 +13,8 @@ import { CONTACT_MESSAGE_MAX_LENGTH, validateContactBody } from "./Contact.valid
 import { loggablePayload } from "../pdca/PdcaEnquiry.middleware.js";
 import { clearTelegramLogSubscriptionCaches } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
+import { trace } from "../utils/logging/Trace.js";
+import { logger } from "../utils/logging/Logger.js";
 
 // Tests load no env file; pin the token so a value exported in the shell can't trigger a real send.
 process.env.AWENSE_CDN_TELEGRAM_BOT_TOKEN = "";
@@ -183,22 +184,14 @@ describe("HTTP POST /contact/message", () => {
   } as never;
 
   before(async () => {
-    mock.method(LoggingUtilities.service, "error", () => {});
-    mock.method(LoggingUtilities.service, "warn", () => {});
+    mock.method(logger, "error", () => {});
+    mock.method(logger, "warn", () => {});
     const app = express();
     app.use(express.json());
     const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.logContext = {
-        requestId: "test",
-        startTime: 0,
-        method: req.method,
-        path: req.path,
-        ip: "",
-        events: [],
-        payload: req.body,
-      } as never;
-      lastLogContext = req.logContext as never;
-      next();
+      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+      lastLogContext = req.trace as never;
+      trace.run(req.trace, next);
     };
     app.use("/contact", fakeLogContext, stripPersonalDataFromLog, createContactController(fakeDb));
     server = app.listen(0, "127.0.0.1");
@@ -302,7 +295,7 @@ describe("HTTP POST /contact/message", () => {
     for (let i = 0; i < 3; i++) assert.equal((await post(valid, { ip })).status, 200, `request ${i + 1}`);
     const limited = await post(valid, { ip });
     assert.equal(limited.status, 429);
-    assert.equal(limited.json.message, "Too many messages. Please try again in 15 minutes.");
+    assert.equal(limited.json.data.message, "Too many messages. Please try again in 15 minutes.");
     assert.equal(outbound.length, 3);
     assert.equal((await post(valid, { ip: "198.18.0.2" })).status, 200);
   });

@@ -2,7 +2,7 @@ import knex, { Knex } from "knex";
 import path from "path";
 import { fileURLToPath } from "url";
 import KnexSqlUtilities from "../../utils/KnexSqlUtilities.js";
-import { LoggingUtilities } from "../../utils/logging/LoggingUtilities.js";
+import { logger } from "../../utils/logging/Logger.js";
 import { toMessage } from "../../utils/ErrorUtilities.js";
 import { DB_CLIENT, readDbConnection } from "./connection.js";
 
@@ -22,6 +22,8 @@ const dbConfig: Knex.Config = {
   // the entry point loaded, whatever the import order. Importing this module never connects or reads env.
   connection: readDbConnection,
   pool: { min: POOL_MIN, max: POOL_MAX },
+  // Driver errors must not carry the SQL with its bound values (password hashes, tokens, emails…)
+  compileSqlOnError: false,
   migrations: {
     // __dirname is src/config/db in dev (tsx) and <dist>/src/config/db in prod (compiled JS).
     // Two levels up is src/ either way, then into migrations/.
@@ -44,24 +46,24 @@ export async function initializeDatabase(): Promise<KnexSqlUtilities> {
   try {
     // The same function knex uses for the first connection, so the log shows the values actually used.
     const { host, database, user } = readDbConnection();
-    LoggingUtilities.service.info(LOG_TAG, "Attempting to connect to database...");
-    LoggingUtilities.service.info(LOG_TAG, `   Host: ${host}`);
-    LoggingUtilities.service.info(LOG_TAG, `   Database: ${database}`);
-    LoggingUtilities.service.info(LOG_TAG, `   User: ${user}`);
+    logger.info(LOG_TAG, "Attempting to connect to database...");
+    logger.info(LOG_TAG, `   Host: ${host}`);
+    logger.info(LOG_TAG, `   Database: ${database}`);
+    logger.info(LOG_TAG, `   User: ${user}`);
 
     await db.raw(CONNECTION_TEST_SQL);
-    LoggingUtilities.service.info(LOG_TAG, "Database connection established");
+    logger.info(LOG_TAG, "Database connection established");
 
     if (process.env.RUN_MIGRATIONS === RUN_MIGRATIONS_FLAG) {
       await knexInstance.migrate.latest();
-      LoggingUtilities.service.info(LOG_TAG, "Migrations applied");
+      logger.info(LOG_TAG, "Migrations applied");
     } else {
-      LoggingUtilities.service.info(LOG_TAG, "Migrations skipped (set RUN_MIGRATIONS=true to apply)");
+      logger.info(LOG_TAG, "Migrations skipped (set RUN_MIGRATIONS=true to apply)");
     }
 
     return db;
   } catch (error) {
-    LoggingUtilities.service.error(LOG_TAG, `Failed to connect to database: ${toMessage(error)}`);
+    logger.error(LOG_TAG, `Failed to connect to database: ${toMessage(error)}`);
     process.exit(1);
   }
 }

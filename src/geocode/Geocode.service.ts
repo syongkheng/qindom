@@ -1,10 +1,10 @@
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { ITB_GEOCODE_CACHE } from "../models/databases/tb_geocode_cache.js";
-import { IRequestLogContext, IRequestLogEvent } from "../models/IRequestLogContext.js";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { NominatimPlaceDto } from "./Geocode.types.js";
+import { trace } from "../utils/logging/Trace.js";
+import { logger } from "../utils/logging/Logger.js";
 
 const GEOCODE_CACHE_TABLE = "tb_geocode_cache";
 
@@ -36,57 +36,56 @@ export class GeocodeService {
    * from Nominatim (throttled) and cached, including empty results, so repeated
    * misses don't hammer Nominatim. Failed fetches are never cached (there's no TTL).
    */
-  async search(query: string, logContext?: IRequestLogContext): Promise<NominatimPlaceDto[]> {
+  async search(query: string): Promise<NominatimPlaceDto[]> {
     const normalized = query.trim().toLowerCase();
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Geocode search");
+    return trace.step("SERVICE", "Geocode search", async (step) => {
+      const cached = await this.getCached(normalized);
+      if (cached !== null) {
+        step.done("cache hit");
+        return cached;
+      }
 
-    const cached = await this.getCached(normalized, event);
-    if (cached !== null) {
-      if (event) event.detail = "cache hit";
-      return cached;
-    }
+      const results = await searchNominatim({
+        q: normalized,
+        limit: String(NOMINATIM_RESULT_LIMIT),
+        // addressdetails=1 so callers can resolve a destination's country
+        // (the trip-creation flow uses it to look up per-country note suggestions).
+        addressdetails: "1",
+      });
+      if (results === null) throw new Exceptions.ExternalRequest(NOMINATIM_SERVICE_NAME);
 
-    const results = await searchNominatim({
-      q: normalized,
-      limit: String(NOMINATIM_RESULT_LIMIT),
-      // addressdetails=1 so callers can resolve a destination's country
-      // (the trip-creation flow uses it to look up per-country note suggestions).
-      addressdetails: "1",
+      await this.storeCache(normalized, results);
+      step.done(`cache miss, ${results.length} result(s) from ${NOMINATIM_SERVICE_NAME}`);
+      return results;
     });
-    if (results === null) throw new Exceptions.ExternalRequest(NOMINATIM_SERVICE_NAME);
-
-    await this.storeCache(normalized, results, event);
-    if (event) event.detail = `cache miss, ${results.length} result(s) from ${NOMINATIM_SERVICE_NAME}`;
-    return results;
   }
 
   // ── Cache (best-effort: a DB failure falls through to Nominatim) ──
 
-  private async getCached(query: string, event?: IRequestLogEvent): Promise<NominatimPlaceDto[] | null> {
+  private async getCached(query: string): Promise<NominatimPlaceDto[] | null> {
     try {
       const records = await this.db.find<ITB_GEOCODE_CACHE>(
         GEOCODE_CACHE_TABLE,
         { query },
         { limit: 1, orderBy: "created_dt", orderDirection: "desc" },
-        event,
       );
       if (!records.length) return null;
       return JSON.parse(records[0].results_json) as NominatimPlaceDto[];
     } catch (error) {
-      LoggingUtilities.service.warn("GeocodeService.getCached", `Cache read failed: ${toMessage(error)}`);
+      logger.warn("GeocodeService.getCached", `Cache read failed: ${toMessage(error)}`);
       return null;
     }
   }
 
-  private async storeCache(query: string, results: NominatimPlaceDto[], event?: IRequestLogEvent): Promise<void> {
+  private async storeCache(query: string, results: NominatimPlaceDto[]): Promise<void> {
     try {
-      await this.db.insert<ITB_GEOCODE_CACHE>(
-        GEOCODE_CACHE_TABLE,
-        { query, results_json: JSON.stringify(results), created_dt: Date.now() },
-        event,
-      );
+      await this.db.insert<ITB_GEOCODE_CACHE>(GEOCODE_CACHE_TABLE, {
+        query,
+        results_json: JSON.stringify(results),
+        created_dt: Date.now(),
+      });
     } catch (error) {
-      LoggingUtilities.service.error("GeocodeService.storeCache", `Cache write failed: ${toMessage(error)}`);
+      logger.error("GeocodeService.storeCache", `Cache write failed: ${toMessage(error)}`);
     }
   }
 }
@@ -95,7 +94,7 @@ export class GeocodeService {
 
 async function throttled<T>(fn: () => Promise<T>): Promise<T> {
   if (nominatimQueued >= NOMINATIM_MAX_QUEUED) {
-    LoggingUtilities.service.warn("GeocodeService.throttled", `Nominatim queue full (${nominatimQueued}), rejecting`);
+    logger.warn("GeocodeService.throttled", `Nominatim queue full (${nominatimQueued}), rejecting`);
     throw new Exceptions.ExternalRequest(NOMINATIM_SERVICE_NAME);
   }
   nominatimQueued++;
@@ -112,17 +111,18 @@ async function throttled<T>(fn: () => Promise<T>): Promise<T> {
 /** Returns null on any failure so the caller can refuse to cache it. */
 async function fetchNominatim(params: Record<string, string>): Promise<NominatimPlaceDto[] | null> {
   const url = `${NOMINATIM_SEARCH_URL}?${new URLSearchParams({ ...params, format: "json" })}`;
-  LoggingUtilities.service.info("GeocodeService.fetchNominatim", `[EXT-GET] ${url}`);
+  // The query is someone's address search: never logged, only the endpoint
+  logger.info("GeocodeService.fetchNominatim", `[EXT-GET] ${NOMINATIM_SEARCH_URL}`);
 
   try {
     const response = await fetch(url, { headers: NOMINATIM_HEADERS });
     if (!response.ok) {
-      LoggingUtilities.service.error("GeocodeService.fetchNominatim", `Nominatim HTTP ${response.status} for: ${url}`);
+      logger.error("GeocodeService.fetchNominatim", `Nominatim HTTP ${response.status}`);
       return null;
     }
     return (await response.json()) as NominatimPlaceDto[];
   } catch (error) {
-    LoggingUtilities.service.error("GeocodeService.fetchNominatim", `Fetch failed for ${url}: ${toMessage(error)}`);
+    logger.error("GeocodeService.fetchNominatim", `Fetch failed: ${toMessage(error)}`);
     return null;
   }
 }

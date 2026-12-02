@@ -6,7 +6,6 @@ import {
   AnalyticsCollectBody,
   AnalyticsCollectScreen,
   AnalyticsGrantBody,
-  AnalyticsHeartbeatBody,
   AnalyticsRequestMeta,
   AnalyticsSystemBody,
   SCREEN_SIZES,
@@ -184,14 +183,6 @@ export function parseStoredBreakpoints(value: unknown): AnalyticsBreakpoint[] | 
 /** `tb_analytic_system.allowed_origins` (parsed JSON). Null unless it is a list of strings. */
 export function parseStoredOrigins(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((v) => typeof v === "string") ? value : null;
-}
-
-/** `POST /analytics/heartbeat` (frozen): presence checks only. */
-export function validateHeartbeatBody(body: unknown): AnalyticsHeartbeatBody {
-  const b: Json = isObject(body) ? body : {};
-  if (!b.sessionId) throw new Exceptions.InvalidRequest("sessionId");
-  if (!b.system) throw new Exceptions.InvalidRequest("system");
-  return { sessionId: b.sessionId as string, system: b.system as string };
 }
 
 /** Who sent an event, from the request (never the body): username ("" for visitors), client IP, user agent. */

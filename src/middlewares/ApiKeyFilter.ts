@@ -1,12 +1,11 @@
 import { NextFunction, Request, Response } from "express";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
+import { trace, Step } from "../utils/logging/Trace.js";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
 import { handleException } from "../utils/RequestUtilities.js";
 import db from "../config/db/mysql.js";
 import { LogEmoji } from "../constants/LogEmoji.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { ITB_SS_API_KEY } from "../models/databases/tb_ss_api_key.js";
 import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
 
@@ -38,24 +37,23 @@ const LOG_LABEL = "RequestApiKeyFilter";
 async function resolveApiKeyUserId(
   apiKey: string | undefined,
   allowedPrefixes: readonly ApiKeyPrefix[],
-  event: IRequestLogEvent,
+  step: Step,
 ): Promise<number | null> {
   if (!apiKey) {
-    event.children.push(`(M) '${API_KEY_HEADER}' ${LogEmoji.error} `);
+    step.line(`(M) '${API_KEY_HEADER}' ${LogEmoji.error} `);
     return null;
   }
   const segments = apiKey.split(KEY_SEPARATOR);
   const [prefix, value] = segments;
-  event.children.push(`Prefix: '${prefix}'`);
 
+  // The client's prefix text is not echoed, only whether it is allowed here
   if (!(allowedPrefixes as readonly string[]).includes(prefix)) {
-    event.children.push(
-      `Key Prefix: ${LogEmoji.error} '${prefix}' not allowed here (expects ${allowedPrefixes.join("/")})`,
-    );
+    step.line(`Key Prefix: ${LogEmoji.error} not allowed here (expects ${allowedPrefixes.join("/")})`);
     return null;
   }
+  step.line(`Key Prefix: ${LogEmoji.success} '${prefix}'`);
   if (!value || segments.length !== KEY_SEGMENTS) {
-    event.children.push(`Key Validity: ${LogEmoji.error} `);
+    step.line(`Key Validity: ${LogEmoji.error} `);
     return null;
   }
 
@@ -63,25 +61,21 @@ async function resolveApiKeyUserId(
     API_KEY_TABLES[prefix as ApiKeyPrefix],
     { api_key_prefix: prefix, api_key_hash: sha256Hex(value), record_status: RecordStatus.ACTIVE },
     ["user_id"],
-    event,
   );
   if (!key) {
-    event.children.push(`Key Validity: ${LogEmoji.error} `);
+    step.line(`Key Validity: ${LogEmoji.error} `);
     return null;
   }
-  event.children.push(`Key Validity: ${LogEmoji.success} `);
+  step.line(`Key Validity: ${LogEmoji.success} `);
 
-  const user = await db.findOne<ITB_AA_USER>(
-    USER_TABLE,
-    { id: key.user_id, record_status: RecordStatus.ACTIVE },
-    ["id"],
-    event,
-  );
+  const user = await db.findOne<ITB_AA_USER>(USER_TABLE, { id: key.user_id, record_status: RecordStatus.ACTIVE }, [
+    "id",
+  ]);
   if (!user) {
-    event.children.push(`User Exists: ${LogEmoji.error} `);
+    step.line(`User Exists: ${LogEmoji.error} `);
     return null;
   }
-  event.children.push(`User Exists: ${LogEmoji.success} `);
+  step.line(`User Exists: ${LogEmoji.success} `);
   return key.user_id;
 }
 
@@ -89,24 +83,30 @@ async function resolveApiKeyUserId(
  * Builds an x-api-key filter that only accepts keys with one of the given prefixes.
  * Each route must name its own key type, so a key minted for one integration can never
  * authenticate another's routes (every key type resolves to the owner's userId).
- * On success the owner's id is in `logContext.metadata.userId` (read it with `getApiKeyUserId`).
+ * On success the owner's id is in `req.apiKeyUserId` (read it with `getApiKeyUserId`).
  * A failed lookup (DB down) is a 500 (user decision M2), so a Shortcut doesn't look like it has a bad key.
  */
 export const RequestApiKeyFilter = (...allowedPrefixes: ApiKeyPrefix[]) =>
-  async function (req: Request, res: Response, next: NextFunction) {
-    const event = LoggingUtilities.request.middleware(req.logContext, "VALIDATION", "Specific headers");
-    const header = req.headers[API_KEY_HEADER];
-    const apiKey = Array.isArray(header) ? header[0] : header;
+  function (req: Request, res: Response, next: NextFunction) {
+    return trace.within(req.trace, async () => {
+      const header = req.headers[API_KEY_HEADER];
+      const apiKey = Array.isArray(header) ? header[0] : header;
 
-    const cr = new ControllerResponse(req, res);
-    let userId: number | null;
-    try {
-      userId = await resolveApiKeyUserId(apiKey, allowedPrefixes, event);
-    } catch (err) {
-      return handleException(err, cr, LOG_LABEL, LOOKUP_FAILED_MESSAGE);
-    }
-    if (userId === null) return cr.badAuthorization(INVALID_API_KEY_MESSAGE);
+      const cr = new ControllerResponse(req, res);
+      let userId: number | null;
+      try {
+        userId = await trace.step(
+          "VALIDATION",
+          "Specific headers",
+          (step) => resolveApiKeyUserId(apiKey, allowedPrefixes, step),
+          { stage: "middleware" },
+        );
+      } catch (err) {
+        return handleException(err, cr, LOG_LABEL, LOOKUP_FAILED_MESSAGE);
+      }
+      if (userId === null) return cr.badAuthorization(INVALID_API_KEY_MESSAGE);
 
-    req.logContext.metadata = { ...req.logContext.metadata, userId };
-    next();
+      req.apiKeyUserId = userId;
+      next();
+    });
   };

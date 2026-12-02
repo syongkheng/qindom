@@ -6,10 +6,8 @@ import { ITB_TRAVEL_AGENDA_FILE } from "../models/databases/tb_travel_agenda_fil
 import { ITB_TRAVEL_ITINERARY_BOOKING } from "../models/databases/tb_travel_itinerary_booking.js";
 import { ITB_TRAVEL_PACKING_ITEM } from "../models/databases/tb_travel_packing_item.js";
 import { ITB_TRAVEL_NOTE_ITEM } from "../models/databases/tb_travel_note_item.js";
-import { IRequestLogContext, IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { TgImageService } from "../tgimage/TgImage.service.js";
 import {
   AGENDA_FILE_TABLE,
@@ -33,6 +31,7 @@ import {
   NoteItemBody,
   PackingItemBody,
 } from "./Itinerary.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 const DEFAULT_NUMBER_OF_PAX = 1;
 const DEFAULT_DURATION_IN_DAYS = 1;
@@ -207,25 +206,22 @@ export class ItinerarySaveService {
     private images: TgImageService = new TgImageService(db),
   ) {}
 
-  async create(userId: number, body: ItineraryCreateBody, logContext?: IRequestLogContext): Promise<ItinerarySavedDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Create itinerary");
+  create(userId: number, body: ItineraryCreateBody): Promise<ItinerarySavedDto> {
+    return trace.step("SERVICE", "Create itinerary", async (step) => {
+      if (body.idempotencyKey) {
+        const replay = await this.findReplay(userId, body.idempotencyKey);
+        if (replay) return replay;
+      }
 
-    if (body.idempotencyKey) {
-      const replay = await this.findReplay(userId, body.idempotencyKey, event);
-      if (replay) return replay;
-    }
+      // Checked before the transaction, so a foreign or unknown image is rejected before anything is written.
+      await this.images.assertAttachableBy(userId, shortCodesOf(body.agendaItems));
 
-    // Checked before the transaction, so a foreign or unknown image is rejected before anything is written.
-    await this.images.assertAttachableBy(userId, shortCodesOf(body.agendaItems), logContext);
+      const sessionId = this.ids.sessionId();
+      const shortCode = this.ids.shortCode();
+      const now = Date.now();
 
-    const sessionId = this.ids.sessionId();
-    const shortCode = this.ids.shortCode();
-    const now = Date.now();
-
-    const agendaToFileMap = await this.db.transaction(async (_trx, tx) => {
-      const itineraryId = await tx.insertId<Columns<ITB_TRAVEL_ITINERARY>>(
-        ITINERARY_TABLE,
-        {
+      const agendaToFileMap = await this.db.transaction(async (_trx, tx) => {
+        const itineraryId = await tx.insertId<Columns<ITB_TRAVEL_ITINERARY>>(ITINERARY_TABLE, {
           ...withInsertDefaults(itineraryColumns(body), ITINERARY_INSERT_DEFAULTS),
           session_id: sessionId,
           short_code: shortCode,
@@ -236,85 +232,73 @@ export class ItinerarySaveService {
           created_dt: now,
           created_by_id: userId,
           record_status: RecordStatus.ACTIVE,
-        },
-        event,
-      );
-      const map = await this.saveAgenda(tx, itineraryId, body.agendaItems, now, event);
-      await this.saveBookings(tx, itineraryId, body.bookings, now, event);
-      await this.savePacking(tx, itineraryId, body.packingItems, now, event);
-      await this.saveNotes(tx, itineraryId, body.noteItems, now, event);
-      return map;
-    }, event);
+        });
+        const map = await this.saveAgenda(tx, itineraryId, body.agendaItems, now);
+        await this.saveBookings(tx, itineraryId, body.bookings, now);
+        await this.savePacking(tx, itineraryId, body.packingItems, now);
+        await this.saveNotes(tx, itineraryId, body.noteItems, now);
+        return map;
+      });
 
-    if (event) event.detail = `${body.agendaItems.length} agenda item(s)`;
-    return { shortCode, sessionId, agendaToFileMap };
+      step.done(`${body.agendaItems.length} agenda item(s)`);
+      return { shortCode, sessionId, agendaToFileMap };
+    });
   }
 
-  async update(
-    userId: number,
-    sessionId: string,
-    body: ItineraryUpdateBody,
-    logContext?: IRequestLogContext,
-  ): Promise<ItinerarySavedDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Update itinerary");
-    const itinerary = await findOwnedItinerary(this.db, userId, sessionId, event);
-    const itineraryId = Number(itinerary.id);
+  update(userId: number, sessionId: string, body: ItineraryUpdateBody): Promise<ItinerarySavedDto> {
+    return trace.step("SERVICE", "Update itinerary", async (step) => {
+      const itinerary = await findOwnedItinerary(this.db, userId, sessionId);
+      const itineraryId = Number(itinerary.id);
 
-    // Checked before the transaction, so a foreign id or image is rejected before anything is written.
-    await this.assertChildrenOwned(itineraryId, body, event);
-    await this.images.assertAttachableBy(userId, shortCodesOf(body.agendaItems), logContext);
+      // Checked before the transaction, so a foreign id or image is rejected before anything is written.
+      await this.assertChildrenOwned(itineraryId, body);
+      await this.images.assertAttachableBy(userId, shortCodesOf(body.agendaItems));
 
-    const now = Date.now();
-    const agendaToFileMap = await this.db.transaction(async (_trx, tx) => {
-      await tx.updateCount<Columns<ITB_TRAVEL_ITINERARY>>(
-        ITINERARY_TABLE,
-        { id: itineraryId },
-        {
-          ...itineraryColumns(body),
-          session_title: body.sessionTitle || itinerary.session_title,
-          challenge: body.challenge === undefined ? itinerary.challenge : body.challenge || null,
-          pax_names: jsonList(body.paxNames),
-        },
-        event,
-      );
+      const now = Date.now();
+      const agendaToFileMap = await this.db.transaction(async (_trx, tx) => {
+        await tx.updateCount<Columns<ITB_TRAVEL_ITINERARY>>(
+          ITINERARY_TABLE,
+          { id: itineraryId },
+          {
+            ...itineraryColumns(body),
+            session_title: body.sessionTitle || itinerary.session_title,
+            challenge: body.challenge === undefined ? itinerary.challenge : body.challenge || null,
+            pax_names: jsonList(body.paxNames),
+          },
+        );
 
-      await this.softDelete(tx, AGENDA_ITEM_TABLE, itineraryId, body.agendaIdsToDelete, event);
-      const map = await this.saveAgenda(tx, itineraryId, body.agendaItems, now, event);
-      await this.softDelete(tx, BOOKING_TABLE, itineraryId, body.bookingIdsToDelete, event);
-      await this.saveBookings(tx, itineraryId, body.bookings, now, event);
-      await this.softDelete(tx, PACKING_ITEM_TABLE, itineraryId, body.packingIdsToDelete, event);
-      await this.savePacking(tx, itineraryId, body.packingItems, now, event);
-      await this.softDelete(tx, NOTE_ITEM_TABLE, itineraryId, body.noteIdsToDelete, event);
-      await this.saveNotes(tx, itineraryId, body.noteItems, now, event);
-      return map;
-    }, event);
+        await this.softDelete(tx, AGENDA_ITEM_TABLE, itineraryId, body.agendaIdsToDelete);
+        const map = await this.saveAgenda(tx, itineraryId, body.agendaItems, now);
+        await this.softDelete(tx, BOOKING_TABLE, itineraryId, body.bookingIdsToDelete);
+        await this.saveBookings(tx, itineraryId, body.bookings, now);
+        await this.softDelete(tx, PACKING_ITEM_TABLE, itineraryId, body.packingIdsToDelete);
+        await this.savePacking(tx, itineraryId, body.packingItems, now);
+        await this.softDelete(tx, NOTE_ITEM_TABLE, itineraryId, body.noteIdsToDelete);
+        await this.saveNotes(tx, itineraryId, body.noteItems, now);
+        return map;
+      });
 
-    if (event) event.detail = `${body.agendaItems.length} agenda item(s)`;
-    return { shortCode: itinerary.short_code, sessionId, agendaToFileMap };
+      step.done(`${body.agendaItems.length} agenda item(s)`);
+      return { shortCode: itinerary.short_code, sessionId, agendaToFileMap };
+    });
   }
 
   // ─── Private helpers ─────────────────────────────────────────────────────────
 
   /** Same caller + same key → the trip that key created (another user's key never resolves). */
-  private async findReplay(
-    userId: number,
-    idempotencyKey: string,
-    event?: IRequestLogEvent,
-  ): Promise<ItinerarySavedDto | undefined> {
+  private async findReplay(userId: number, idempotencyKey: string): Promise<ItinerarySavedDto | undefined> {
     const existing = await this.db.findOne<ITB_TRAVEL_ITINERARY>(
       ITINERARY_TABLE,
       { idempotency_key: idempotencyKey, created_by_id: userId },
       ["id", "session_id", "short_code"],
-      event,
     );
     if (!existing) return undefined;
     const agenda = await this.db.find<ITB_TRAVEL_AGENDA_ITEM>(
       AGENDA_ITEM_TABLE,
       { itinerary_id: existing.id, record_status: RecordStatus.ACTIVE },
       { orderBy: "id", orderDirection: "asc", columns: ["id"] },
-      event,
     );
-    if (event) event.detail = "idempotent replay";
+    trace.done("idempotent replay");
     return {
       shortCode: existing.short_code,
       sessionId: existing.session_id,
@@ -326,52 +310,36 @@ export class ItinerarySaveService {
    * 403 if any child id (updated or listed for deletion) isn't one of this trip's rows, for every
    * child table. Rows already soft-deleted still count as this trip's.
    */
-  private async assertChildrenOwned(
-    itineraryId: number,
-    body: ItineraryUpdateBody,
-    event?: IRequestLogEvent,
-  ): Promise<void> {
+  private async assertChildrenOwned(itineraryId: number, body: ItineraryUpdateBody): Promise<void> {
     const idsOf = (rows: { id: number | null }[], toDelete: number[]) => [
       ...rows.map((r) => r.id).filter((id): id is number => id !== null),
       ...toDelete,
     ];
     await Promise.all([
-      this.assertOwned(AGENDA_ITEM_TABLE, itineraryId, idsOf(body.agendaItems, body.agendaIdsToDelete), event),
-      this.assertOwned(BOOKING_TABLE, itineraryId, idsOf(body.bookings, body.bookingIdsToDelete), event),
-      this.assertOwned(PACKING_ITEM_TABLE, itineraryId, idsOf(body.packingItems, body.packingIdsToDelete), event),
-      this.assertOwned(NOTE_ITEM_TABLE, itineraryId, idsOf(body.noteItems, body.noteIdsToDelete), event),
+      this.assertOwned(AGENDA_ITEM_TABLE, itineraryId, idsOf(body.agendaItems, body.agendaIdsToDelete)),
+      this.assertOwned(BOOKING_TABLE, itineraryId, idsOf(body.bookings, body.bookingIdsToDelete)),
+      this.assertOwned(PACKING_ITEM_TABLE, itineraryId, idsOf(body.packingItems, body.packingIdsToDelete)),
+      this.assertOwned(NOTE_ITEM_TABLE, itineraryId, idsOf(body.noteItems, body.noteIdsToDelete)),
     ]);
   }
 
   /** One query per child table: every id must belong to `itineraryId`. */
-  private async assertOwned(table: string, itineraryId: number, ids: number[], event?: IRequestLogEvent) {
+  private async assertOwned(table: string, itineraryId: number, ids: number[]) {
     if (!ids.length) return;
     const owned = await this.db.find<{ id: number; itinerary_id: number }>(
       table,
       { itinerary_id: itineraryId },
       { columns: ["id"], extraWhere: (qb) => qb.whereIn("id", ids) },
-      event,
     );
     const ownedIds = new Set(owned.map((r) => Number(r.id)));
     if (ids.some((id) => !ownedIds.has(id))) throw new Exceptions.ForbiddenAccess("Item not in this itinerary");
   }
 
   /** Soft-deletes `ids` among this trip's rows (no statement for an empty list). */
-  private async softDelete(
-    tx: KnexSqlUtilities,
-    table: string,
-    itineraryId: number,
-    ids: number[],
-    event?: IRequestLogEvent,
-  ): Promise<void> {
-    await tx.updateCountIn<ChildRowScope>(
-      table,
-      { itinerary_id: itineraryId },
-      "id",
-      ids,
-      { record_status: RecordStatus.DELETED },
-      event,
-    );
+  private async softDelete(tx: KnexSqlUtilities, table: string, itineraryId: number, ids: number[]): Promise<void> {
+    await tx.updateCountIn<ChildRowScope>(table, { itinerary_id: itineraryId }, "id", ids, {
+      record_status: RecordStatus.DELETED,
+    });
   }
 
   /** Updates (scoped by `itinerary_id`) or inserts each item, then attaches its new files. */
@@ -380,7 +348,6 @@ export class ItinerarySaveService {
     itineraryId: number,
     items: AgendaItemBody[],
     now: number,
-    event?: IRequestLogEvent,
   ): Promise<AgendaFileMapEntryDto[]> {
     const map: AgendaFileMapEntryDto[] = [];
     const fileRows: Partial<ITB_TRAVEL_AGENDA_FILE>[] = [];
@@ -390,7 +357,6 @@ export class ItinerarySaveService {
           AGENDA_FILE_TABLE,
           { record_status: RecordStatus.ACTIVE },
           { columns: ["uuid"], extraWhere: (qb) => qb.whereIn("uuid", fileUuids) },
-          event,
         )
       : [];
     const attached = new Set<string>(attachedRows.map((r) => r.uuid));
@@ -405,20 +371,15 @@ export class ItinerarySaveService {
             AGENDA_ITEM_TABLE,
             { id: agendaId, itinerary_id: itineraryId },
             columns,
-            event,
           );
         }
       } else {
-        agendaId = await tx.insertId<Columns<ITB_TRAVEL_AGENDA_ITEM>>(
-          AGENDA_ITEM_TABLE,
-          {
-            ...withInsertDefaults(agendaColumns(item), AGENDA_INSERT_DEFAULTS),
-            itinerary_id: itineraryId,
-            created_dt: now,
-            record_status: RecordStatus.ACTIVE,
-          },
-          event,
-        );
+        agendaId = await tx.insertId<Columns<ITB_TRAVEL_AGENDA_ITEM>>(AGENDA_ITEM_TABLE, {
+          ...withInsertDefaults(agendaColumns(item), AGENDA_INSERT_DEFAULTS),
+          itinerary_id: itineraryId,
+          created_dt: now,
+          record_status: RecordStatus.ACTIVE,
+        });
       }
 
       // A uuid that is already attached (re-sent, or listed twice) is skipped, as before.
@@ -439,17 +400,11 @@ export class ItinerarySaveService {
       map.push({ agendaId, fileUuids: item.filesToInsert.map((f) => f.uuid) });
     }
 
-    await tx.insertMany(AGENDA_FILE_TABLE, fileRows, event);
+    await tx.insertMany(AGENDA_FILE_TABLE, fileRows);
     return map;
   }
 
-  private async saveBookings(
-    tx: KnexSqlUtilities,
-    itineraryId: number,
-    bookings: BookingBody[],
-    now: number,
-    event?: IRequestLogEvent,
-  ) {
+  private async saveBookings(tx: KnexSqlUtilities, itineraryId: number, bookings: BookingBody[], now: number) {
     const inserts: Columns<ITB_TRAVEL_ITINERARY_BOOKING>[] = [];
     for (const b of bookings) {
       if (b.id !== null) {
@@ -459,7 +414,6 @@ export class ItinerarySaveService {
             BOOKING_TABLE,
             { id: b.id, itinerary_id: itineraryId },
             columns,
-            event,
           );
         }
       } else {
@@ -471,16 +425,10 @@ export class ItinerarySaveService {
         });
       }
     }
-    await tx.insertMany(BOOKING_TABLE, inserts, event);
+    await tx.insertMany(BOOKING_TABLE, inserts);
   }
 
-  private async savePacking(
-    tx: KnexSqlUtilities,
-    itineraryId: number,
-    items: PackingItemBody[],
-    now: number,
-    event?: IRequestLogEvent,
-  ) {
+  private async savePacking(tx: KnexSqlUtilities, itineraryId: number, items: PackingItemBody[], now: number) {
     const inserts: Columns<ITB_TRAVEL_PACKING_ITEM>[] = [];
     for (const [index, p] of items.entries()) {
       if (p.id !== null) {
@@ -488,7 +436,6 @@ export class ItinerarySaveService {
           PACKING_ITEM_TABLE,
           { id: p.id, itinerary_id: itineraryId },
           packingColumns(p, index),
-          event,
         );
       } else {
         inserts.push({
@@ -499,16 +446,10 @@ export class ItinerarySaveService {
         });
       }
     }
-    await tx.insertMany(PACKING_ITEM_TABLE, inserts, event);
+    await tx.insertMany(PACKING_ITEM_TABLE, inserts);
   }
 
-  private async saveNotes(
-    tx: KnexSqlUtilities,
-    itineraryId: number,
-    items: NoteItemBody[],
-    now: number,
-    event?: IRequestLogEvent,
-  ) {
+  private async saveNotes(tx: KnexSqlUtilities, itineraryId: number, items: NoteItemBody[], now: number) {
     const inserts: Columns<ITB_TRAVEL_NOTE_ITEM>[] = [];
     for (const [index, n] of items.entries()) {
       if (n.id !== null) {
@@ -516,7 +457,6 @@ export class ItinerarySaveService {
           NOTE_ITEM_TABLE,
           { id: n.id, itinerary_id: itineraryId },
           noteColumns(n, index),
-          event,
         );
       } else {
         inserts.push({
@@ -527,6 +467,6 @@ export class ItinerarySaveService {
         });
       }
     }
-    await tx.insertMany(NOTE_ITEM_TABLE, inserts, event);
+    await tx.insertMany(NOTE_ITEM_TABLE, inserts);
   }
 }

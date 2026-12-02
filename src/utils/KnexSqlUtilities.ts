@@ -1,6 +1,7 @@
 import { Knex } from "knex";
-import { LoggingUtilities } from "./logging/LoggingUtilities.js";
-import { IRequestLogEvent } from "../models/IRequestLogContext.js";
+import { trace } from "./logging/Trace.js";
+import { logger } from "./logging/Logger.js";
+import { sanitizeText } from "./logging/LogSanitizer.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
 import { toMessage } from "./ErrorUtilities.js";
 
@@ -16,37 +17,43 @@ export interface FindOptions {
 }
 
 /**
+ * "ER_DUP_ENTRY: Duplicate entry '[Redacted]' for key …": the driver's code + message, never the SQL
+ * or its bound values (knex runs with `compileSqlOnError: false`, and the message is sanitised).
+ */
+export function describeDbError(error: unknown): string {
+  const e = error as { code?: unknown; sqlMessage?: unknown } | null;
+  if (typeof e?.sqlMessage === "string") {
+    return `${typeof e.code === "string" ? e.code : "DB_ERROR"}: ${sanitizeText(e.sqlMessage)}`;
+  }
+  return sanitizeText(toMessage(error));
+}
+
+/**
  * Wraps a driver error in a plain `Error` (→ generic 500 via `route()`), keeping the original as
  * `cause` so the request tree's exception event still shows what the driver said.
  */
 function wrapDbError(method: string, operation: string, error: unknown): Error {
-  LoggingUtilities.service.error(`${LOG_LABEL}.${method}`, `${operation} error: ${toMessage(error)}`);
-  return Object.assign(new Error(`${operation} failed: ${toMessage(error)}`), { cause: error });
+  const description = describeDbError(error);
+  logger.error(`${LOG_LABEL}.${method}`, `${operation} error: ${description}`);
+  return Object.assign(new Error(`${operation} failed: ${description}`), { cause: error });
 }
 
 /**
- * The only way services talk to MySQL. Every method takes an optional request-log event (last
- * parameter) and adds a timed line to it; without one it writes a console debug line instead.
- * Driver errors become plain `Error`s (500); module SQL lives in the owning service, never here.
+ * The only way services talk to MySQL. Each statement adds a timed line (`tb_x.find() - 3ms`, table
+ * and operation only, never values) to the active trace step (`trace.sql`); outside a request
+ * nothing is logged. Driver errors become plain `Error`s (500); module SQL lives in the owning
+ * service, never here.
  */
 class KnexSqlUtilities {
   constructor(private knex: Knex) {}
 
-  private sqlEvent(logEvent: IRequestLogEvent | undefined, label: string, durationMs: number): void {
-    logEvent?.children.push(`${label} - ${durationMs}ms`);
-  }
-
   // CREATE
-  async insert<T = any, R = T>(table: string, data: Partial<T>, logEvent?: IRequestLogEvent): Promise<R> {
+  async insert<T = any, R = T>(table: string, data: Partial<T>): Promise<R> {
     try {
       const t0 = Date.now();
       const [id] = await this.knex(table).insert(data);
       const [row] = await this.knex(table).where({ id }).select("*");
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.insert()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.insert`, `Inserted into ${table} id=${id}`);
-      }
+      trace.sql(`${table}.insert()`, Date.now() - t0);
       return row as R;
     } catch (error) {
       throw wrapDbError("insert", "Insert", error);
@@ -54,15 +61,11 @@ class KnexSqlUtilities {
   }
 
   /** INSERT one row without re-reading it: returns the new auto-increment id. */
-  async insertId<T = any>(table: string, data: Partial<T>, logEvent?: IRequestLogEvent): Promise<number> {
+  async insertId<T = any>(table: string, data: Partial<T>): Promise<number> {
     try {
       const t0 = Date.now();
       const [id] = await this.knex(table).insert(data);
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.insertId()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.insertId`, `Inserted into ${table} id=${id}`);
-      }
+      trace.sql(`${table}.insertId()`, Date.now() - t0);
       return Number(id);
     } catch (error) {
       throw wrapDbError("insertId", "Insert", error);
@@ -70,16 +73,12 @@ class KnexSqlUtilities {
   }
 
   /** One multi-row INSERT (no re-read). An empty list sends no statement. Returns the number of rows sent. */
-  async insertMany<T = any>(table: string, rows: Partial<T>[], logEvent?: IRequestLogEvent): Promise<number> {
+  async insertMany<T = any>(table: string, rows: Partial<T>[]): Promise<number> {
     if (!rows.length) return 0;
     try {
       const t0 = Date.now();
       await this.knex(table).insert(rows);
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.insertMany(${rows.length})`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.insertMany`, `Inserted ${rows.length} row(s) into ${table}`);
-      }
+      trace.sql(`${table}.insertMany(${rows.length})`, Date.now() - t0);
       return rows.length;
     } catch (error) {
       throw wrapDbError("insertMany", "Insert", error);
@@ -91,17 +90,12 @@ class KnexSqlUtilities {
     table: string,
     whereClause: Partial<T> = {},
     columns: readonly string[] = ["*"],
-    logEvent?: IRequestLogEvent,
   ): Promise<T | undefined> {
     try {
       const query = this.knex(table).select(columns).where(whereClause).first();
       const t0 = Date.now();
       const result = await query;
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.findOne()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.findOne`, `Executing query - [ ${query.toQuery()} ]`);
-      }
+      trace.sql(`${table}.findOne()`, Date.now() - t0);
       return result as T | undefined;
     } catch (error) {
       throw wrapDbError("findOne", "Find one", error);
@@ -109,12 +103,7 @@ class KnexSqlUtilities {
   }
 
   // READ - Multiple records
-  async find<T = any>(
-    table: string,
-    whereClause: Partial<T> = {},
-    options: FindOptions = {},
-    logEvent?: IRequestLogEvent,
-  ): Promise<T[]> {
+  async find<T = any>(table: string, whereClause: Partial<T> = {}, options: FindOptions = {}): Promise<T[]> {
     try {
       let query = this.knex(table).where(whereClause);
 
@@ -126,15 +115,7 @@ class KnexSqlUtilities {
 
       const t0 = Date.now();
       const result = await query;
-      if (logEvent) {
-        this.sqlEvent(
-          logEvent,
-          `${table}.find(${JSON.stringify(LoggingUtilities.redact(whereClause))})`,
-          Date.now() - t0,
-        );
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.find`, `Executing query - [ ${query.toQuery()} ]`);
-      }
+      trace.sql(`${table}.find()`, Date.now() - t0);
 
       return result as T[];
     } catch (error) {
@@ -143,21 +124,12 @@ class KnexSqlUtilities {
   }
 
   // UPDATE (returns the matching rows re-read after the update)
-  async update<T = any, R = T>(
-    table: string,
-    whereClause: Partial<T>,
-    data: Partial<T>,
-    logEvent?: IRequestLogEvent,
-  ): Promise<R[]> {
+  async update<T = any, R = T>(table: string, whereClause: Partial<T>, data: Partial<T>): Promise<R[]> {
     try {
       const t0 = Date.now();
       await this.knex(table).where(whereClause).update(data);
       const rows = await this.knex(table).where(whereClause).select("*");
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.update()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.update`, `Updated ${table}`);
-      }
+      trace.sql(`${table}.update()`, Date.now() - t0);
       return rows as R[];
     } catch (error) {
       throw wrapDbError("update", "Update", error);
@@ -165,20 +137,11 @@ class KnexSqlUtilities {
   }
 
   /** UPDATE without re-reading the rows: returns how many rows the DB reports as affected. */
-  async updateCount<T = any>(
-    table: string,
-    whereClause: Partial<T>,
-    data: Partial<T>,
-    logEvent?: IRequestLogEvent,
-  ): Promise<number> {
+  async updateCount<T = any>(table: string, whereClause: Partial<T>, data: Partial<T>): Promise<number> {
     try {
       const t0 = Date.now();
       const affected = await this.knex(table).where(whereClause).update(data);
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.updateCount()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.updateCount`, `Updated ${affected} row(s) in ${table}`);
-      }
+      trace.sql(`${table}.updateCount()`, Date.now() - t0);
       return affected;
     } catch (error) {
       throw wrapDbError("updateCount", "Update", error);
@@ -195,17 +158,12 @@ class KnexSqlUtilities {
     column: string,
     values: readonly (string | number)[],
     data: Partial<T>,
-    logEvent?: IRequestLogEvent,
   ): Promise<number> {
     if (!values.length) return 0;
     try {
       const t0 = Date.now();
       const affected = await this.knex(table).where(whereClause).whereIn(column, values).update(data);
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.updateCountIn(${column} ×${values.length})`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.updateCountIn`, `Updated ${affected} row(s) in ${table}`);
-      }
+      trace.sql(`${table}.updateCountIn(${column} ×${values.length})`, Date.now() - t0);
       return affected;
     } catch (error) {
       throw wrapDbError("updateCountIn", "Update", error);
@@ -213,15 +171,11 @@ class KnexSqlUtilities {
   }
 
   // DELETE
-  async delete<T = any>(table: string, whereClause: Partial<T>, logEvent?: IRequestLogEvent): Promise<number> {
+  async delete<T = any>(table: string, whereClause: Partial<T>): Promise<number> {
     try {
       const t0 = Date.now();
       const result = await this.knex(table).where(whereClause).delete();
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.delete()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.delete`, `Deleted from ${table}`);
-      }
+      trace.sql(`${table}.delete()`, Date.now() - t0);
       return result;
     } catch (error) {
       throw wrapDbError("delete", "Delete", error);
@@ -229,15 +183,12 @@ class KnexSqlUtilities {
   }
 
   // RAW (always use bindings)
-  async raw<T = any>(sql: string, bindings: readonly unknown[] = [], logEvent?: IRequestLogEvent): Promise<T> {
+  async raw<T = any>(sql: string, bindings: readonly unknown[] = []): Promise<T> {
     try {
       const query = this.knex.raw(sql, bindings as readonly Knex.RawBinding[]);
       const t0 = Date.now();
-      if (!logEvent) {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.raw`, `Executing raw query - [ ${query.toQuery()} ]`);
-      }
       const [rows] = await query;
-      this.sqlEvent(logEvent, "raw()", Date.now() - t0);
+      trace.sql("raw()", Date.now() - t0);
       return rows as T;
     } catch (error) {
       throw wrapDbError("raw", "Raw query", error);
@@ -245,16 +196,12 @@ class KnexSqlUtilities {
   }
 
   // COUNT
-  async count<T = any>(table: string, whereClause: Partial<T> = {}, logEvent?: IRequestLogEvent): Promise<number> {
+  async count<T = any>(table: string, whereClause: Partial<T> = {}): Promise<number> {
     try {
       const query = this.knex(table).where(whereClause).count<{ count: number }[]>({ count: "*" });
       const t0 = Date.now();
       const result = await query;
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.count()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.count`, `Executing query - [ ${query.toQuery()} ]`);
-      }
+      trace.sql(`${table}.count()`, Date.now() - t0);
       return Number(result[0]?.count || 0);
     } catch (error) {
       throw wrapDbError("count", "Count", error);
@@ -265,38 +212,24 @@ class KnexSqlUtilities {
    * Runs `callback` in one transaction (commit on success, rollback on any throw).
    *
    * The callback gets the raw knex `trx` and `tx`, a `KnexSqlUtilities` bound to the same
-   * transaction: prefer `tx.insert/insertId/insertMany/update/updateCount/updateCountIn/find/...(…, event)`
+   * transaction: prefer `tx.insert/insertId/insertMany/update/updateCount/updateCountIn/find/...(…)`
    * so each statement is timed in the request tree. A typed exception (`BaseException`) thrown inside is
    * rethrown unchanged (keeps its 4xx); anything else becomes a plain `Error` (500) with the cause kept.
    */
-  async transaction<T>(
-    callback: (trx: Knex.Transaction, tx: KnexSqlUtilities) => Promise<T>,
-    logEvent?: IRequestLogEvent,
-  ): Promise<T> {
+  async transaction<T>(callback: (trx: Knex.Transaction, tx: KnexSqlUtilities) => Promise<T>): Promise<T> {
     const t0 = Date.now();
     try {
-      if (!logEvent) LoggingUtilities.service.debug(`${LOG_LABEL}.transaction`, "Starting transaction");
       const result = await this.knex.transaction((trx) => callback(trx, new KnexSqlUtilities(trx)));
-      if (logEvent) {
-        this.sqlEvent(logEvent, "transaction() committed", Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.transaction`, "Transaction committed successfully");
-      }
+      trace.sql("transaction() committed", Date.now() - t0);
       return result;
     } catch (error) {
-      this.sqlEvent(logEvent, "transaction() rolled back", Date.now() - t0);
+      trace.sql("transaction() rolled back", Date.now() - t0);
       if (error instanceof BaseException) throw error;
       throw wrapDbError("transaction", "Transaction", error);
     }
   }
 
-  async upsert<T = any>(
-    table: string,
-    data: Partial<T>,
-    conflictKey: string,
-    updateData?: Partial<T>,
-    logEvent?: IRequestLogEvent,
-  ): Promise<void> {
+  async upsert<T = any>(table: string, data: Partial<T>, conflictKey: string, updateData?: Partial<T>): Promise<void> {
     try {
       const query = this.knex(table)
         .insert(data)
@@ -304,11 +237,7 @@ class KnexSqlUtilities {
         .merge(updateData ?? data);
       const t0 = Date.now();
       await query;
-      if (logEvent) {
-        this.sqlEvent(logEvent, `${table}.upsert()`, Date.now() - t0);
-      } else {
-        LoggingUtilities.service.debug(`${LOG_LABEL}.upsert`, `Executing query - [ ${query.toQuery()} ]`);
-      }
+      trace.sql(`${table}.upsert()`, Date.now() - t0);
     } catch (error) {
       throw wrapDbError("upsert", "Upsert", error);
     }

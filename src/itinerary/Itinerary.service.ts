@@ -6,10 +6,8 @@ import { ITB_TRAVEL_ITINERARY_VIEW } from "../models/databases/tb_travel_itinera
 import { ITB_TRAVEL_ITINERARY_BOOKING } from "../models/databases/tb_travel_itinerary_booking.js";
 import { ITB_TRAVEL_PACKING_ITEM } from "../models/databases/tb_travel_packing_item.js";
 import { ITB_TRAVEL_NOTE_ITEM } from "../models/databases/tb_travel_note_item.js";
-import { IRequestLogContext, IRequestLogEvent } from "../models/IRequestLogContext.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { toDecimalNumber } from "../utils/NumberUtilities.js";
 import {
@@ -25,6 +23,8 @@ import {
   ItinerarySummaryDto,
   PublicItineraryDto,
 } from "./Itinerary.types.js";
+import { trace } from "../utils/logging/Trace.js";
+import { logger } from "../utils/logging/Logger.js";
 
 export const ITINERARY_TABLE = "tb_travel_itinerary";
 export const AGENDA_ITEM_TABLE = "tb_travel_agenda_item";
@@ -224,13 +224,11 @@ export async function findOwnedItinerary(
   db: KnexSqlUtilities,
   userId: number,
   sessionId: string,
-  event?: IRequestLogEvent,
 ): Promise<ITB_TRAVEL_ITINERARY> {
   const itinerary = await db.findOne<ITB_TRAVEL_ITINERARY>(
     ITINERARY_TABLE,
     { session_id: sessionId, record_status: RecordStatus.ACTIVE },
     ["*"],
-    event,
   );
   if (!itinerary) throw new Exceptions.NotFound("Itinerary not found");
   if (Number(itinerary.created_by_id) !== userId) throw new Exceptions.ForbiddenAccess();
@@ -244,60 +242,56 @@ export async function findOwnedItinerary(
 export class ItineraryService {
   constructor(private db: KnexSqlUtilities) {}
 
-  async listTrips(userId: number, logContext?: IRequestLogContext): Promise<ItineraryListDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "List itineraries");
-    const rows: SummaryRow[] = await this.db.find<ITB_TRAVEL_ITINERARY>(
-      ITINERARY_TABLE,
-      { record_status: RecordStatus.ACTIVE, created_by_id: userId },
-      { orderBy: "created_dt", orderDirection: "desc", columns: SUMMARY_COLUMNS },
-      event,
-    );
-    if (event) event.detail = `${rows.length} trip(s)`;
-    return { myTrips: rows.map(toItinerarySummaryDto), sharedTrips: [] };
+  listTrips(userId: number): Promise<ItineraryListDto> {
+    return trace.step("SERVICE", "List itineraries", async (step) => {
+      const rows: SummaryRow[] = await this.db.find<ITB_TRAVEL_ITINERARY>(
+        ITINERARY_TABLE,
+        { record_status: RecordStatus.ACTIVE, created_by_id: userId },
+        { orderBy: "created_dt", orderDirection: "desc", columns: SUMMARY_COLUMNS },
+      );
+      step.done(`${rows.length} trip(s)`);
+      return { myTrips: rows.map(toItinerarySummaryDto), sharedTrips: [] };
+    });
   }
 
-  async getBySessionId(userId: number, sessionId: string, logContext?: IRequestLogContext): Promise<ItineraryDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Load own itinerary");
-    const itinerary = await findOwnedItinerary(this.db, userId, sessionId, event);
-    return toItineraryDto(itinerary, await this.loadChildren(itinerary, event));
+  getBySessionId(userId: number, sessionId: string): Promise<ItineraryDto> {
+    return trace.step("SERVICE", "Load own itinerary", async () => {
+      const itinerary = await findOwnedItinerary(this.db, userId, sessionId);
+      return toItineraryDto(itinerary, await this.loadChildren(itinerary));
+    });
   }
 
-  async deleteTrip(userId: number, sessionId: string, logContext?: IRequestLogContext): Promise<ItineraryDeletedDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Delete itinerary");
-    const itinerary = await findOwnedItinerary(this.db, userId, sessionId, event);
-    await this.db.update<ITB_TRAVEL_ITINERARY>(
-      ITINERARY_TABLE,
-      { id: itinerary.id },
-      { record_status: RecordStatus.DELETED },
-      event,
-    );
-    return { deleted: true };
+  async deleteTrip(userId: number, sessionId: string): Promise<ItineraryDeletedDto> {
+    return trace.step("SERVICE", "Delete itinerary", async () => {
+      const itinerary = await findOwnedItinerary(this.db, userId, sessionId);
+      await this.db.update<ITB_TRAVEL_ITINERARY>(
+        ITINERARY_TABLE,
+        { id: itinerary.id },
+        { record_status: RecordStatus.DELETED },
+      );
+      return { deleted: true };
+    });
   }
 
   /** Public viewer: the full trip, or only `{ hasChallenge: true }` when it has an access code. */
-  async getByShortCode(
-    shortCode: string,
-    logContext?: IRequestLogContext,
-  ): Promise<PublicItineraryDto | ItineraryChallengeRequiredDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Load shared itinerary");
-    const itinerary = await this.findByShortCode(shortCode, event);
-    if (itinerary.challenge) {
-      if (event) event.detail = "access code required";
-      return { hasChallenge: true };
-    }
-    return this.loadPublic(itinerary, event);
+  async getByShortCode(shortCode: string): Promise<PublicItineraryDto | ItineraryChallengeRequiredDto> {
+    return trace.step("SERVICE", "Load shared itinerary", async (step) => {
+      const itinerary = await this.findByShortCode(shortCode);
+      if (itinerary.challenge) {
+        step.done("access code required");
+        return { hasChallenge: true };
+      }
+      return this.loadPublic(itinerary);
+    });
   }
 
   /** Unlocks a protected trip. A wrong code is a 400 so it counts towards `itineraryChallengeLimiter`. */
-  async verifyChallenge(
-    shortCode: string,
-    challenge: string,
-    logContext?: IRequestLogContext,
-  ): Promise<PublicItineraryDto> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Verify access code");
-    const itinerary = await this.findByShortCode(shortCode, event);
-    if (itinerary.challenge !== challenge) throw new Exceptions.InvalidRequest("challenge");
-    return this.loadPublic(itinerary, event);
+  verifyChallenge(shortCode: string, challenge: string): Promise<PublicItineraryDto> {
+    return trace.step("SERVICE", "Verify access code", async () => {
+      const itinerary = await this.findByShortCode(shortCode);
+      if (itinerary.challenge !== challenge) throw new Exceptions.InvalidRequest("challenge");
+      return this.loadPublic(itinerary);
+    });
   }
 
   /** Fire-and-forget view counter: never throws (callers don't await it). */
@@ -310,30 +304,27 @@ export class ItineraryService {
         viewed_at: Date.now(),
       });
     } catch (err) {
-      LoggingUtilities.service.warn(
-        "ItineraryService.recordView",
-        `Failed to record view for ${shortCode}: ${toMessage(err)}`,
-      );
+      // The share code is a capability (it opens the trip): not logged
+      logger.warn("ItineraryService.recordView", `Failed to record a view: ${toMessage(err)}`);
     }
   }
 
   // ─── Private helpers ─────────────────────────────────────────────────────────
 
-  private async findByShortCode(shortCode: string, event?: IRequestLogEvent): Promise<ITB_TRAVEL_ITINERARY> {
+  private async findByShortCode(shortCode: string): Promise<ITB_TRAVEL_ITINERARY> {
     const itinerary = await this.db.findOne<ITB_TRAVEL_ITINERARY>(
       ITINERARY_TABLE,
       { short_code: shortCode, record_status: RecordStatus.ACTIVE },
       ["*"],
-      event,
     );
     if (!itinerary) throw new Exceptions.NotFound("Itinerary not found");
     return itinerary;
   }
 
-  private async loadPublic(itinerary: ITB_TRAVEL_ITINERARY, event?: IRequestLogEvent): Promise<PublicItineraryDto> {
+  private async loadPublic(itinerary: ITB_TRAVEL_ITINERARY): Promise<PublicItineraryDto> {
     const [children, viewCount] = await Promise.all([
-      this.loadChildren(itinerary, event),
-      this.db.count<ITB_TRAVEL_ITINERARY_VIEW>(ITINERARY_VIEW_TABLE, { short_code: itinerary.short_code }, event),
+      this.loadChildren(itinerary),
+      this.db.count<ITB_TRAVEL_ITINERARY_VIEW>(ITINERARY_VIEW_TABLE, { short_code: itinerary.short_code }),
     ]);
     return toPublicItineraryDto(toItineraryDto(itinerary, children), viewCount);
   }
@@ -341,16 +332,13 @@ export class ItineraryService {
   /** Active agenda items (with file metadata), bookings, packing and notes, each in its stored order. */
   private async loadChildren(
     itinerary: ITB_TRAVEL_ITINERARY,
-    event?: IRequestLogEvent,
   ): Promise<Pick<ItineraryDto, "agendaItems" | "bookings" | "packingItems" | "noteItems">> {
     const byItinerary = { itinerary_id: itinerary.id, record_status: RecordStatus.ACTIVE };
     const bySortOrder = { orderBy: "sort_order", orderDirection: "asc" } as const;
-    const agendaRows = await this.db.find<ITB_TRAVEL_AGENDA_ITEM>(
-      AGENDA_ITEM_TABLE,
-      byItinerary,
-      { orderBy: "id", orderDirection: "asc" },
-      event,
-    );
+    const agendaRows = await this.db.find<ITB_TRAVEL_AGENDA_ITEM>(AGENDA_ITEM_TABLE, byItinerary, {
+      orderBy: "id",
+      orderDirection: "asc",
+    });
     const agendaIds = agendaRows.map((a) => Number(a.id));
     const [fileRows, bookings, packingItems, noteItems] = await Promise.all([
       agendaIds.length
@@ -358,12 +346,11 @@ export class ItineraryService {
             AGENDA_FILE_TABLE,
             { record_status: RecordStatus.ACTIVE },
             { columns: FILE_COLUMNS, extraWhere: (qb) => qb.whereIn("agenda_item_id", agendaIds) },
-            event,
           )
         : Promise.resolve<FileRow[]>([]),
-      this.db.find<ITB_TRAVEL_ITINERARY_BOOKING>(BOOKING_TABLE, byItinerary, bySortOrder, event),
-      this.db.find<ITB_TRAVEL_PACKING_ITEM>(PACKING_ITEM_TABLE, byItinerary, bySortOrder, event),
-      this.db.find<ITB_TRAVEL_NOTE_ITEM>(NOTE_ITEM_TABLE, byItinerary, bySortOrder, event),
+      this.db.find<ITB_TRAVEL_ITINERARY_BOOKING>(BOOKING_TABLE, byItinerary, bySortOrder),
+      this.db.find<ITB_TRAVEL_PACKING_ITEM>(PACKING_ITEM_TABLE, byItinerary, bySortOrder),
+      this.db.find<ITB_TRAVEL_NOTE_ITEM>(NOTE_ITEM_TABLE, byItinerary, bySortOrder),
     ]);
 
     const filesByAgendaId = new Map<number, ItineraryAgendaFileDto[]>();

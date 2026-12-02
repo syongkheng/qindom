@@ -1,9 +1,9 @@
 import TelegramBot, { type Message } from "node-telegram-bot-api";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { TgImageService } from "./TgImage.service.js";
 import { escapeTelegramHtml, getTelegramBotToken, TELEGRAM_BOT_TOKEN_ENV } from "../utils/TelegramUtilities.js";
+import { logger } from "../utils/logging/Logger.js";
 
 const CONTACT_EMAIL = "yongkhengs@gmail.com";
 const RECENT_FILES_LIMIT = 10;
@@ -23,19 +23,19 @@ type CommandHandler = (msg: Message) => Promise<void>;
 export async function initTgImageBot(db: KnexSqlUtilities): Promise<void> {
   const token = getTelegramBotToken();
   if (!token) {
-    LoggingUtilities.service.info("TgImageBot", `${TELEGRAM_BOT_TOKEN_ENV} not set — bot not started`);
+    logger.info("TgImageBot", `${TELEGRAM_BOT_TOKEN_ENV} not set — bot not started`);
     return;
   }
 
   const svc = new TgImageService(db);
   const bot = new TelegramBot(token, { polling: true });
 
-  LoggingUtilities.service.info("TgImageBot", "Telegram bot started (polling)");
+  logger.info("TgImageBot", "Telegram bot started (polling)");
 
   // The library doesn't await handlers: log a failure instead of leaving an unhandled rejection.
   const command = (name: string, handler: CommandHandler) =>
     bot.onText(new RegExp(`\\/${name}`), (msg) => {
-      handler(msg).catch((err) => LoggingUtilities.service.error(`TgImageBot./${name}`, toMessage(err)));
+      handler(msg).catch((err) => logger.error(`TgImageBot./${name}`, toMessage(err)));
     });
 
   command("start", async (msg) => {
@@ -102,6 +102,6 @@ export async function initTgImageBot(db: KnexSqlUtilities): Promise<void> {
   });
 
   bot.on("polling_error", (err) => {
-    LoggingUtilities.service.error("TgImageBot.polling", err.message);
+    logger.error("TgImageBot.polling", err.message);
   });
 }

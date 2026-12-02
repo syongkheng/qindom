@@ -12,7 +12,7 @@ export default function createSsTodoControllerV1(db: KnexSqlUtilities): Router {
   router.get(
     "/todo",
     route("SsTodoControllerV1.GET /todo", "Failed to load tasks", async (req, cr) =>
-      cr.ok<TodoWidgetDto>(await svc.widget(getApiKeyUserId(req), req.logContext)),
+      cr.ok<TodoWidgetDto>(await svc.widget(getApiKeyUserId(req))),
     ),
   );
 

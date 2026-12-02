@@ -109,9 +109,6 @@ test("category / label validators trim, clear on blank, and cap at 64", () => {
 });
 
 test("getApiKeyUserId returns the API-key user or throws 401", () => {
-  assert.equal(getApiKeyUserId({ logContext: { metadata: { userId: 42 } } } as unknown as Request), 42);
-  assert.throws(
-    () => getApiKeyUserId({ logContext: { metadata: {} } } as unknown as Request),
-    Exceptions.UnauthorizedAccess,
-  );
+  assert.equal(getApiKeyUserId({ apiKeyUserId: 42 } as unknown as Request), 42);
+  assert.throws(() => getApiKeyUserId({} as unknown as Request), Exceptions.UnauthorizedAccess);
 });

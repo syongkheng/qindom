@@ -108,16 +108,9 @@ export interface AnalyticsRequestMeta {
   userAgent: string;
 }
 
-/** Acknowledgement of `/collect` and `/heartbeat`. */
+/** Acknowledgement of `/collect`. */
 export interface AnalyticsRecordedDto {
   message: string;
-}
-
-// ── POST /analytics/heartbeat (frozen) ────────────────────────────────────────
-
-export interface AnalyticsHeartbeatBody {
-  sessionId: string;
-  system: string;
 }
 
 // ── Dashboard: GET /analytics/systems/:key/summary ────────────────────────────

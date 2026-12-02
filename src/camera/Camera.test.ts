@@ -29,6 +29,7 @@ import {
   sanitiseAck,
   sanitiseStatus,
 } from "./Camera.protocol.js";
+import { trace } from "../utils/logging/Trace.js";
 
 // Validators, mapper, protocol sanitising, CameraService rules (fake DB) and the /camera REST
 // routes in-process (real controller, limiters and MandatoryTokenFilter; fake DB). Nothing
@@ -559,8 +560,8 @@ describe("HTTP /camera", () => {
     app.use(express.json());
     app.use(cookieParser());
     const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.logContext = { requestId: "test", startTime: 0, method: req.method, path: req.path, ip: "", events: [] };
-      next();
+      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+      trace.run(req.trace, next);
     };
     app.use(fakeLogContext);
     app.use("/camera", createCameraController(ctx.service));

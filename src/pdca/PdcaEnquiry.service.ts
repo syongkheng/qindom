@@ -1,8 +1,7 @@
 import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
-import { LoggingUtilities } from "../utils/logging/LoggingUtilities.js";
-import { IRequestLogContext } from "../models/IRequestLogContext.js";
 import { APP_TIMEZONE } from "../constants/Locale.js";
 import { PdcaEnquiryBody } from "./PdcaEnquiry.types.js";
+import { trace } from "../utils/logging/Trace.js";
 
 /**
  * PDCA website enquiry form (dental-directory M21), POST /pdca/enquiry.
@@ -84,22 +83,22 @@ export class PdcaEnquiryService {
    * a failed auto-reply is ignored (the lab already has the message).
    * Honeypot hits are dropped silently.
    */
-  async submit(enquiry: PdcaEnquiryBody, logContext?: IRequestLogContext): Promise<void> {
-    const event = LoggingUtilities.request.branch(logContext, "SERVICE", "Send PDCA enquiry");
-    if (isSpam(enquiry)) {
-      if (event) event.detail = "honeypot filled, dropped";
-      return;
-    }
-    const labEmail = getLabEmail();
-    await MailerUtilities.sendMail(notificationMail(enquiry, labEmail));
-    const reply = autoReplyMail(enquiry, labEmail);
-    const replySent = reply
-      ? await MailerUtilities.sendMail(reply).then(
-          () => true,
-          () => false,
-        )
-      : false;
-    if (event)
-      event.detail = `lab notified; auto-reply ${reply ? (replySent ? "sent" : "failed") : "skipped (no email)"}`;
+  submit(enquiry: PdcaEnquiryBody): Promise<void> {
+    return trace.step("SERVICE", "Send PDCA enquiry", async (step) => {
+      if (isSpam(enquiry)) {
+        step.done("honeypot filled, dropped");
+        return;
+      }
+      const labEmail = getLabEmail();
+      await MailerUtilities.sendMail(notificationMail(enquiry, labEmail));
+      const reply = autoReplyMail(enquiry, labEmail);
+      const replySent = reply
+        ? await MailerUtilities.sendMail(reply).then(
+            () => true,
+            () => false,
+          )
+        : false;
+      step.done(`lab notified; auto-reply ${reply ? (replySent ? "sent" : "failed") : "skipped (no email)"}`);
+    });
   }
 }

@@ -34,7 +34,7 @@ export function createCorsOptions(allowedOrigins: readonly string[]): CorsOption
   return {
     origin: (origin, callback) => {
       if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-      callback(new Exceptions.ForbiddenAccess(`CORS: origin '${origin}' not allowed`));
+      callback(new Exceptions.ForbiddenAccess("Origin not allowed"));
     },
     methods: CORS_METHODS,
     credentials: true,
