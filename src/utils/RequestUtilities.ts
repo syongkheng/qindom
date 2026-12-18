@@ -74,7 +74,7 @@ export function route<R extends Request = Request>(
   fallback: string,
   handler: RouteHandler<R>,
 ): RequestHandler {
-  // `trace.within`: re-enter the request's trace in case a stream callback (multer) lost it.
+  // `trace.within`: re-enter the request's trace in case a stream callback lost it.
   return (req, res) =>
     trace.within(req.trace, async () => {
       const cr = new ControllerResponse(req, res);

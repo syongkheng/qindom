@@ -33,19 +33,6 @@ export interface ItineraryListDto {
 }
 
 /**
- * File metadata only (images are served by `GET /img/:shortCode`, never inline).
- * snake_case on purpose: fndom's planner/viewer read these names (`tg_short_code`, `mime_type`).
- */
-export interface ItineraryAgendaFileDto {
-  id: number;
-  uuid: string;
-  name: string | null;
-  mime_type: string | null;
-  size_in_bytes: number | null;
-  tg_short_code: string;
-}
-
-/**
  * An agenda item. Kept snake_case (the column names) because many fndom components read
  * `start_time`, `unknown_time`, `city_raw`, `list_type` directly; see README "Contract notes".
  */
@@ -72,7 +59,6 @@ export interface ItineraryAgendaItemDto {
   date: string | null;
   /** Omitted when the item has no coordinates. */
   coordinates?: CoordinatesDto;
-  files: ItineraryAgendaFileDto[];
 }
 
 export interface ItineraryBookingDto {
@@ -141,12 +127,7 @@ export interface ItineraryDto {
 // Public views (`GET /v/:shortCode`, `POST /challenge`): no internal ids, no owner `sessionId`, no access code.
 // Agenda item `id` is kept: fndom's ICS export (useTravelExport) uses it as the stable event UID.
 
-export type PublicAgendaFileDto = Omit<ItineraryAgendaFileDto, "id">;
-
-export interface PublicAgendaItemDto extends Omit<ItineraryAgendaItemDto, "itinerary_id" | "files"> {
-  files: PublicAgendaFileDto[];
-}
-
+export type PublicAgendaItemDto = Omit<ItineraryAgendaItemDto, "itinerary_id">;
 export type PublicBookingDto = Omit<ItineraryBookingDto, "id" | "itineraryId">;
 export type PublicPackingItemDto = Omit<ItineraryPackingItemDto, "id">;
 export type PublicNoteItemDto = Omit<ItineraryNoteItemDto, "id">;
@@ -169,8 +150,6 @@ export interface ItineraryChallengeRequiredDto {
 
 export interface AgendaFileMapEntryDto {
   agendaId: number;
-  /** uuids of the files listed in that item's `_filesToInsert` (attached now or already attached). */
-  fileUuids: string[];
 }
 
 /** `POST /itinerary` and `POST /:sessionId/update`. */
@@ -192,15 +171,6 @@ export interface ItineraryDeletedDto {
 /** undefined = absent (unchanged on update, column default on create); null = sent blank (stored as NULL). */
 export type OptionalField<T> = T | null | undefined;
 
-/** One entry of an agenda item's `_filesToInsert`: an image already uploaded through `POST /img/upload`. */
-export interface AgendaFileBody {
-  uuid: string;
-  tgShortCode: string;
-  mimeType: string;
-  name: string | null;
-  sizeInBytes: number | null;
-}
-
 export interface AgendaItemBody {
   /** Existing item id (update) or null (insert). */
   id: number | null;
@@ -220,7 +190,6 @@ export interface AgendaItemBody {
   budget: OptionalField<number>;
   day: OptionalField<number>;
   date: OptionalField<string>;
-  filesToInsert: AgendaFileBody[];
 }
 
 export interface BookingBody {

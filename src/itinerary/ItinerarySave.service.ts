@@ -2,15 +2,12 @@ import crypto from "crypto";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { ITB_TRAVEL_ITINERARY } from "../models/databases/tb_travel_itinerary.js";
 import { ITB_TRAVEL_AGENDA_ITEM } from "../models/databases/tb_travel_agenda_item.js";
-import { ITB_TRAVEL_AGENDA_FILE } from "../models/databases/tb_travel_agenda_file.js";
 import { ITB_TRAVEL_ITINERARY_BOOKING } from "../models/databases/tb_travel_itinerary_booking.js";
 import { ITB_TRAVEL_PACKING_ITEM } from "../models/databases/tb_travel_packing_item.js";
 import { ITB_TRAVEL_NOTE_ITEM } from "../models/databases/tb_travel_note_item.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
-import { TgImageService } from "../tgimage/TgImage.service.js";
 import {
-  AGENDA_FILE_TABLE,
   AGENDA_ITEM_TABLE,
   BOOKING_TABLE,
   DEFAULT_PACKING_CATEGORY,
@@ -38,8 +35,6 @@ const DEFAULT_DURATION_IN_DAYS = 1;
 const DEFAULT_BOOKING_SORT_ORDER = 0;
 /** 4 random bytes = 8 hex chars (`short_code` VARCHAR(16), unique). */
 const SHORT_CODE_BYTES = 4;
-
-const shortCodesOf = (items: AgendaItemBody[]) => items.flatMap((i) => i.filesToInsert.map((f) => f.tgShortCode));
 
 /** Id sources, injectable so tests get stable values. */
 export interface ItineraryIdGenerator {
@@ -189,9 +184,6 @@ export function noteColumns(n: NoteItemBody, sortOrder: number): Columns<ITB_TRA
 /**
  * Creates and updates trips from fndom's planner payload (the whole trip in one request).
  *
- * Attached images (`_filesToInsert[].tgShortCode`) must exist and, when their uploader is known, be
- * the editor's own uploads (`TgImageService.assertAttachableBy`; 400 / 403 before the transaction).
- *
  * Child rows on update are addressed by client-supplied ids. Any child id (agenda, booking,
  * packing, note; updated or listed for deletion) that isn't this trip's is a 403 before anything
  * is written, and every child update/delete is still scoped by `itinerary_id` inside the trx.
@@ -203,7 +195,6 @@ export class ItinerarySaveService {
   constructor(
     private db: KnexSqlUtilities,
     private ids: ItineraryIdGenerator = randomIds,
-    private images: TgImageService = new TgImageService(db),
   ) {}
 
   create(userId: number, body: ItineraryCreateBody): Promise<ItinerarySavedDto> {
@@ -212,9 +203,6 @@ export class ItinerarySaveService {
         const replay = await this.findReplay(userId, body.idempotencyKey);
         if (replay) return replay;
       }
-
-      // Checked before the transaction, so a foreign or unknown image is rejected before anything is written.
-      await this.images.assertAttachableBy(userId, shortCodesOf(body.agendaItems));
 
       const sessionId = this.ids.sessionId();
       const shortCode = this.ids.shortCode();
@@ -250,9 +238,8 @@ export class ItinerarySaveService {
       const itinerary = await findOwnedItinerary(this.db, userId, sessionId);
       const itineraryId = Number(itinerary.id);
 
-      // Checked before the transaction, so a foreign id or image is rejected before anything is written.
+      // Checked before the transaction, so a foreign id is rejected before anything is written.
       await this.assertChildrenOwned(itineraryId, body);
-      await this.images.assertAttachableBy(userId, shortCodesOf(body.agendaItems));
 
       const now = Date.now();
       const agendaToFileMap = await this.db.transaction(async (_trx, tx) => {
@@ -302,7 +289,7 @@ export class ItinerarySaveService {
     return {
       shortCode: existing.short_code,
       sessionId: existing.session_id,
-      agendaToFileMap: agenda.map((a) => ({ agendaId: Number(a.id), fileUuids: [] })),
+      agendaToFileMap: agenda.map((a) => ({ agendaId: Number(a.id) })),
     };
   }
 
@@ -342,7 +329,7 @@ export class ItinerarySaveService {
     });
   }
 
-  /** Updates (scoped by `itinerary_id`) or inserts each item, then attaches its new files. */
+  /** Updates (scoped by `itinerary_id`) or inserts each item, returning each one's id. */
   private async saveAgenda(
     tx: KnexSqlUtilities,
     itineraryId: number,
@@ -350,17 +337,6 @@ export class ItinerarySaveService {
     now: number,
   ): Promise<AgendaFileMapEntryDto[]> {
     const map: AgendaFileMapEntryDto[] = [];
-    const fileRows: Partial<ITB_TRAVEL_AGENDA_FILE>[] = [];
-    const fileUuids = items.flatMap((i) => i.filesToInsert.map((f) => f.uuid));
-    const attachedRows = fileUuids.length
-      ? await tx.find<ITB_TRAVEL_AGENDA_FILE>(
-          AGENDA_FILE_TABLE,
-          { record_status: RecordStatus.ACTIVE },
-          { columns: ["uuid"], extraWhere: (qb) => qb.whereIn("uuid", fileUuids) },
-        )
-      : [];
-    const attached = new Set<string>(attachedRows.map((r) => r.uuid));
-
     for (const item of items) {
       let agendaId: number;
       if (item.id !== null) {
@@ -381,26 +357,9 @@ export class ItinerarySaveService {
           record_status: RecordStatus.ACTIVE,
         });
       }
-
-      // A uuid that is already attached (re-sent, or listed twice) is skipped, as before.
-      for (const file of item.filesToInsert) {
-        if (attached.has(file.uuid)) continue;
-        attached.add(file.uuid);
-        fileRows.push({
-          uuid: file.uuid,
-          tg_short_code: file.tgShortCode,
-          agenda_item_id: agendaId,
-          name: file.name ?? undefined,
-          mime_type: file.mimeType,
-          size_in_bytes: file.sizeInBytes ?? undefined,
-          created_dt: now,
-          record_status: RecordStatus.ACTIVE,
-        });
-      }
-      map.push({ agendaId, fileUuids: item.filesToInsert.map((f) => f.uuid) });
+      map.push({ agendaId });
     }
 
-    await tx.insertMany(AGENDA_FILE_TABLE, fileRows);
     return map;
   }
 

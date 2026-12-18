@@ -753,8 +753,6 @@ describe("ErrorHandler", () => {
     const app = express();
     const cases: Record<string, unknown> = {
       typed: new Exceptions.NotFound("Nope"),
-      multerSize: Object.assign(new Error("File too large"), { name: "MulterError", code: "LIMIT_FILE_SIZE" }),
-      multerOther: Object.assign(new Error("Unexpected field"), { name: "MulterError", code: "LIMIT_UNEXPECTED_FILE" }),
       // The CORS rejection used to take this path; it is a registry ForbiddenAccess now (app.test.ts).
       exposed: Object.assign(new Error("Client-safe detail"), { status: 403, expose: true }),
       hidden: Object.assign(new Error("secret detail"), { status: 413, expose: false }),
@@ -803,13 +801,6 @@ describe("ErrorHandler", () => {
       assert.equal(res.json.status, "Not Found");
       assert.equal(res.json.data.code, "entity_not_found");
       assert.equal(res.json.data.message, "Nope");
-    });
-
-    test(`${prefix}: Multer errors → 413 (file size) / 400, in our own words`, async () => {
-      const size = await get(`/${prefix}/multerSize`);
-      assert.deepEqual([size.status, size.json.data], [413, "The uploaded file is too large."]);
-      const other = await get(`/${prefix}/multerOther`);
-      assert.deepEqual([other.status, other.json.data], [400, "Invalid file upload."]);
     });
 
     test(`${prefix}: http-errors 4xx → our fixed message per status, never the library's text`, async () => {
@@ -1169,7 +1160,6 @@ describe("presets", () => {
     assert.deepEqual(mw.pub, [RestRequestLogger]);
     assert.deepEqual(mw.std, [RestRequestLogger, RequestHeaderFilter]);
     assert.deepEqual(mw.auth, [RestRequestLogger, RequestHeaderFilter, MandatoryTokenFilter]);
-    assert.deepEqual(mw.authUpload, [RestRequestLogger, MandatoryTokenFilter]);
     assert.equal(mw.ssKey.length, 3);
     assert.equal(mw.ssKey[1], RequestHeaderFilter);
     assert.equal(mw.housePublic[1], Limiters.houseViewLimiter);

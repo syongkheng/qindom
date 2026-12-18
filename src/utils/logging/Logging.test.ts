@@ -240,7 +240,7 @@ describe("trace", () => {
     assert.deepEqual(lines(b), { B1: ["tb_b1.find()"] });
   });
 
-  test("within() re-enters a trace lost across a callback (multer-style); outside() leaves it", async () => {
+  test("within() re-enters a trace lost across a callback (stream-style); outside() leaves it", async () => {
     const t = newTrace();
     await trace.run(t, async () => {
       await trace.outside(async () => {

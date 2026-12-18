@@ -1,7 +1,6 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
 import {
-  AgendaFileBody,
   AgendaItemBody,
   AgendaListType,
   BookingBody,
@@ -14,6 +13,7 @@ import {
   PackingItemBody,
 } from "./Itinerary.types.js";
 import { trace } from "../utils/logging/Trace.js";
+import { LogEmoji } from "../constants/LogEmoji.js";
 
 type Body = Record<string, unknown>;
 
@@ -32,11 +32,6 @@ const AGENDA_TITLE_MAX_LENGTH = 512; // title VARCHAR(512)
 const AGENDA_CITY_MAX_LENGTH = 512; // city VARCHAR(512)
 const AGENDA_DATE_MAX_LENGTH = 32; // date VARCHAR(32)
 const DURATION_HOURS_MAX = 9_999.99; // duration_in_hours DECIMAL(6,2)
-// tb_travel_agenda_file
-const FILE_UUID_MAX_LENGTH = 36; // uuid VARCHAR(36)
-const FILE_TG_SHORT_CODE_MAX_LENGTH = 16; // tg_short_code VARCHAR(16)
-const FILE_NAME_MAX_LENGTH = 255; // name VARCHAR(255)
-const FILE_MIME_TYPE_MAX_LENGTH = 100; // mime_type VARCHAR(100)
 // tb_travel_itinerary_booking
 const BOOKING_CATEGORY_MAX_LENGTH = 32; // category VARCHAR(32)
 const BOOKING_ITEM_MAX_LENGTH = 512; // item VARCHAR(512)
@@ -59,8 +54,6 @@ const MONEY_MAX_ABS = 9_999_999_999.99; // budget / price DECIMAL(12,2)
 const LATITUDE_MAX = 90;
 const LONGITUDE_MAX = 180;
 
-/** Images only: tgimage rejects anything else on upload. */
-const IMAGE_MIME_PREFIX = "image/";
 /** "HH:MM" (seconds tolerated), as sent by fndom's time picker and returned by the GET. */
 const TIME_PATTERN = /^\d{1,2}:\d{2}(:\d{2})?$/;
 const INTEGER_STRING_PATTERN = /^\d+$/;
@@ -188,19 +181,6 @@ function challengeCode(value: unknown): string | null {
   return typeof value === "string" && charLength(value) <= CHALLENGE_MAX_LENGTH ? value : invalid("challenge");
 }
 
-export function validateAgendaFileBody(value: unknown): AgendaFileBody {
-  const f = record(value, "_filesToInsert");
-  const mimeType = V.requiredText(f.mimeType, "mimeType", FILE_MIME_TYPE_MAX_LENGTH);
-  if (!mimeType.toLowerCase().startsWith(IMAGE_MIME_PREFIX)) invalid("mimeType");
-  return {
-    uuid: V.requiredText(f.uuid, "uuid", FILE_UUID_MAX_LENGTH),
-    tgShortCode: V.requiredText(f.tgShortCode, "tgShortCode", FILE_TG_SHORT_CODE_MAX_LENGTH),
-    mimeType,
-    name: V.optionalText(f.name, "name", FILE_NAME_MAX_LENGTH),
-    sizeInBytes: optionalNumber(f.sizeInBytes, "sizeInBytes", { min: 0, max: INT_MAX, integer: true }),
-  };
-}
-
 /** Accepts both the camelCase fields fndom edits and the snake_case ones the GET returns. */
 export function validateAgendaItemBody(value: unknown): AgendaItemBody {
   const a = record(value, "agendaItems");
@@ -227,7 +207,6 @@ export function validateAgendaItemBody(value: unknown): AgendaItemBody {
     budget: number(a.budget, "budget", { min: -MONEY_MAX_ABS, max: MONEY_MAX_ABS }),
     day: number(a.day, "day", { min: 0, max: Number.MAX_SAFE_INTEGER, integer: true }),
     date: optionalText(a.date, "date", AGENDA_DATE_MAX_LENGTH),
-    filesToInsert: list(a._filesToInsert, "_filesToInsert").map((f) => validateAgendaFileBody(f)),
   };
 }
 

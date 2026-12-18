@@ -172,7 +172,7 @@ export const trace = {
 
   /**
    * Runs `fn` inside `t` unless it is already the active trace. AsyncLocalStorage can be lost across
-   * stream callbacks (multer, body streams), so `route()` re-enters the request's trace with this.
+   * stream callbacks (e.g. body streams), so `route()` re-enters the request's trace with this.
    */
   within<T>(t: RequestTrace | undefined, fn: () => T): T {
     return t && store.getStore()?.trace !== t ? trace.run(t, fn) : fn();

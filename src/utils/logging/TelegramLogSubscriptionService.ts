@@ -6,7 +6,7 @@ import { ITB_TELEGRAM_LOG_SUBSCRIPTION } from "../../models/databases/tb_telegra
 import { TELEGRAM_LOG_MODULE_KEYS, TelegramLogModuleKey } from "./TelegramLogModules.js";
 
 const TELEGRAM_LOG_SUBSCRIPTION_TABLE = "tb_telegram_log_subscription";
-/** Owned by `tgimage` (TgImageService); read here for the list of chats to alert. */
+/** Owned by `tgbot` (TgBotService); read here for the list of chats to alert. */
 const TG_STATS_WHITELIST_TABLE = "tb_tg_stats_whitelist";
 
 /** A module with no override row is on (alerts are opt-out per chat). */
@@ -64,7 +64,7 @@ export class TelegramLogSubscriptionService {
   constructor(private db: KnexSqlUtilities) {}
 
   // Every whitelisted admin who has DM'd the bot (and so has a captured
-  // telegram_chat_id), not just the first one like TgImageService's storage chat.
+  // telegram_chat_id).
   listSubscribedChats(): Promise<TelegramSubscribedChat[]> {
     return trace.step("SERVICE", "List subscribed Telegram chats", () => this.subscribedChats());
   }

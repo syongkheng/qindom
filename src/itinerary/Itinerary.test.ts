@@ -208,31 +208,6 @@ function seed(): Record<string, Row[]> {
   return {
     tb_travel_itinerary: [itinerary(10, ALICE), itinerary(20, BOB, { challenge: "123456" })],
     tb_travel_agenda_item: [agenda(101, 10), agenda(201, 20)],
-    tb_travel_agenda_file: [
-      {
-        id: 501,
-        uuid: "uuid-alice-1",
-        agenda_item_id: 101,
-        tg_short_code: "aa11aa11",
-        name: "a.jpg",
-        mime_type: "image/jpeg",
-        size_in_bytes: 10,
-        blob: "SECRET-BLOB",
-        created_dt: 1,
-        record_status: "A",
-      },
-      {
-        id: 502,
-        uuid: "uuid-bob-1",
-        agenda_item_id: 201,
-        tg_short_code: "bb22bb22",
-        name: "b.jpg",
-        mime_type: "image/jpeg",
-        size_in_bytes: 20,
-        created_dt: 1,
-        record_status: "A",
-      },
-    ],
     tb_travel_itinerary_booking: [
       {
         id: 111,
@@ -300,38 +275,8 @@ function seed(): Record<string, Row[]> {
       },
     ],
     tb_travel_itinerary_view: [],
-    // Uploads (tgimage). dd44dd44 predates `created_by_id` (legacy, uploader unknown).
-    tb_tg_image: [
-      tgImage(601, "aa11aa11", ALICE),
-      tgImage(602, "bb22bb22", BOB),
-      tgImage(603, "cc33cc33", ALICE),
-      tgImage(604, "dd44dd44", null),
-      tgImage(605, "ee55ee55", ALICE, { record_status: "D" }),
-    ],
   };
 }
-
-function tgImage(id: number, shortCode: string, createdById: number | null, extra: Row = {}): Row {
-  return {
-    id,
-    short_code: shortCode,
-    uuid: null,
-    telegram_file_id: `F${id}`,
-    created_by_id: createdById,
-    created_dt: 1,
-    record_status: "A",
-    ...extra,
-  };
-}
-
-const imageFile = (uuid: string, extra: Row = {}) => ({
-  uuid,
-  tgShortCode: "cc33cc33",
-  mimeType: "image/png",
-  name: "c.png",
-  sizeInBytes: 30,
-  ...extra,
-});
 
 // ─── Pure helpers & mappers ────────────────────────────────────────────────────
 
@@ -447,9 +392,6 @@ describe("mappers", () => {
     assert.equal(pub.shortCode, "code10");
     assert.equal(pub.agendaItems[0].id, 101, "kept: fndom's ICS export uses it as the event UID");
     assert.equal("itinerary_id" in pub.agendaItems[0], false);
-    assert.deepEqual(pub.agendaItems[0].files, [
-      { uuid: "u", name: "a.jpg", mime_type: "image/jpeg", size_in_bytes: 1, tg_short_code: "aa11aa11" },
-    ]);
     assert.equal("id" in pub.bookings[0] || "itineraryId" in pub.bookings[0], false);
     assert.equal(pub.bookings[0].item, "Hotel");
     assert.deepEqual(pub.packingItems, [{ label: "Hat", category: "misc", packed: false, quantity: undefined }]);
@@ -506,17 +448,6 @@ describe("validators", () => {
       code(() => validateCreateBody({ sessionTitle: "x", packingItems: [{ label: "l".repeat(256) }] })),
       "invalid_request_label",
     );
-  });
-
-  test("files: image/* only, ids and names within their columns", () => {
-    const withFile = (f: Row) => () => validateAgendaItemBody({ title: "x", _filesToInsert: [f] });
-    assert.equal(code(withFile(imageFile("u1", { mimeType: "application/pdf" }))), "invalid_request_mimeType");
-    assert.equal(code(withFile(imageFile("u1", { mimeType: "text/html" }))), "invalid_request_mimeType");
-    assert.equal(code(withFile(imageFile("u1", { tgShortCode: "x".repeat(17) }))), "invalid_request_tgShortCode");
-    assert.equal(code(withFile(imageFile("u".repeat(37)))), "invalid_request_uuid");
-    assert.equal(code(withFile(imageFile("u1", { name: "n".repeat(256) }))), "invalid_request_name");
-    assert.equal(code(withFile(imageFile("u1", { mimeType: undefined }))), "invalid_request_mimeType");
-    assert.equal(code(withFile(imageFile("u1", { mimeType: "IMAGE/JPEG" }))), "no error");
   });
 
   test("agenda: accepts what the GET returned (snake_case, DECIMAL strings, 0/1 flags, string ids)", () => {
@@ -857,7 +788,6 @@ describe("HTTP /itinerary", () => {
     structuredClone({
       itinerary: fake.tables().tb_travel_itinerary.find((r) => r.id === 20),
       agenda: rowsOf("tb_travel_agenda_item", 20),
-      files: fake.tables().tb_travel_agenda_file.filter((f) => f.agenda_item_id === 201),
       bookings: rowsOf("tb_travel_itinerary_booking", 20),
       packing: rowsOf("tb_travel_packing_item", 20),
       notes: rowsOf("tb_travel_note_item", 20),
@@ -904,23 +834,12 @@ describe("HTTP /itinerary", () => {
     assert.equal(json.data.myTrips[0].sessionId, "s10");
   });
 
-  test("GET /:sessionId: own trip 200 (file metadata, no blob), someone else's 403, unknown 404", async () => {
+  test("GET /:sessionId: own trip 200, someone else's 403, unknown 404", async () => {
     reset();
     const own = await call("GET", "/s10", { user: ALICE });
     assert.equal(own.status, 200);
     assert.equal(own.json.data.challenge, null);
     assert.equal(own.json.data.agendaItems[0].start_time, "09:30");
-    assert.deepEqual(own.json.data.agendaItems[0].files, [
-      {
-        id: 501,
-        uuid: "uuid-alice-1",
-        name: "a.jpg",
-        mime_type: "image/jpeg",
-        size_in_bytes: 10,
-        tg_short_code: "aa11aa11",
-      },
-    ]);
-    assert.doesNotMatch(JSON.stringify(own.json), /SECRET-BLOB/);
     assert.equal(own.json.data.bookings[0].item, "Hotel A");
     assert.equal(own.json.data.packingItems[0].category, "misc");
     assert.equal("viewCount" in own.json.data, false);
@@ -942,7 +861,6 @@ describe("HTTP /itinerary", () => {
     assert.equal("id" in open.json.data || "sessionId" in open.json.data, false, "no internal id / owner sessionId");
     assert.equal("challenge" in open.json.data, false);
     assert.equal(open.json.data.agendaItems[0].id, 101);
-    assert.equal("id" in open.json.data.agendaItems[0].files[0], false);
     assert.equal("id" in open.json.data.bookings[0], false);
     assert.equal("id" in open.json.data.packingItems[0], false);
     assert.equal("id" in open.json.data.noteItems[0], false);
@@ -967,7 +885,6 @@ describe("HTTP /itinerary", () => {
     const right = await call("POST", "/challenge", { body: { shortCode: "code20", challenge: "123456" } });
     assert.equal(right.status, 200);
     assert.equal(right.json.data.sessionTitle, "Trip 20");
-    assert.equal(right.json.data.agendaItems[0].files[0].tg_short_code, "bb22bb22");
     assert.equal("id" in right.json.data || "sessionId" in right.json.data, false);
     assert.equal("challenge" in right.json.data, false, "the access code is not echoed back");
     assert.equal("itineraryId" in right.json.data.bookings[0], false);
@@ -1009,7 +926,7 @@ describe("HTTP /itinerary", () => {
         challenge: "112233",
         paxNames: ["A"],
         agendaItems: [
-          { title: "One", startTime: "10:00", _filesToInsert: [imageFile("new-1")] },
+          { title: "One", startTime: "10:00" },
           { title: "Two", listType: "todo" },
         ],
         bookings: [{ item: "Flight", price: 100 }],
@@ -1019,8 +936,6 @@ describe("HTTP /itinerary", () => {
     });
     assert.equal(status, 200);
     assert.equal(json.data.agendaToFileMap.length, 2);
-    assert.deepEqual(json.data.agendaToFileMap[0].fileUuids, ["new-1"]);
-    assert.deepEqual(json.data.agendaToFileMap[1].fileUuids, []);
 
     const trip = fake.tables().tb_travel_itinerary.find((r) => r.session_id === json.data.sessionId)!;
     assert.equal(trip.created_by_id, ALICE);
@@ -1033,9 +948,6 @@ describe("HTTP /itinerary", () => {
       json.data.agendaToFileMap.map((m: Row) => m.agendaId),
     );
     assert.equal(items[0].start_time, 600);
-    const file = fake.tables().tb_travel_agenda_file.find((f) => f.uuid === "new-1")!;
-    assert.equal(file.agenda_item_id, items[0].id);
-    assert.equal(file.mime_type, "image/png");
     assert.deepEqual(
       rowsOf("tb_travel_packing_item", trip.id).map((p) => [p.label, p.category, p.sort_order]),
       [
@@ -1059,21 +971,6 @@ describe("HTTP /itinerary", () => {
     assert.notEqual(bobs.json.data.sessionId, json.data.sessionId);
   });
 
-  test("POST /: non-image file → 400 and nothing is stored", async () => {
-    reset();
-    const before = structuredClone(fake.tables());
-    const { status, json } = await call("POST", "/", {
-      user: ALICE,
-      body: {
-        sessionTitle: "x",
-        agendaItems: [{ title: "a", _filesToInsert: [imageFile("u", { mimeType: "text/html" })] }],
-      },
-    });
-    assert.equal(status, 400);
-    assert.equal(json.data.code, "invalid_request_mimeType");
-    assert.deepEqual(fake.tables(), before);
-  });
-
   // ── Update: happy path ──
 
   test("POST /:sessionId/update: updates own children, inserts new ones, deletes listed ids", async () => {
@@ -1083,10 +980,7 @@ describe("HTTP /itinerary", () => {
       body: {
         sessionTitle: "Renamed",
         challenge: "654321",
-        agendaItems: [
-          { id: "101", title: "Edited", start_time: "11:15", _filesToInsert: [imageFile("new-2")] },
-          { title: "Brand new" },
-        ],
+        agendaItems: [{ id: "101", title: "Edited", start_time: "11:15" }, { title: "Brand new" }],
         bookings: [{ id: 111, item: "Hotel A2" }, { item: "Car" }],
         packingItems: [
           { title: "ignored", label: "New first" },
@@ -1109,7 +1003,6 @@ describe("HTTP /itinerary", () => {
     assert.equal(edited.start_time, 675);
     assert.equal(edited.date, "2026-12-01", "absent date keeps the stored value");
     assert.equal(edited.budget, "20.00", "absent budget keeps the stored value");
-    assert.equal(fake.tables().tb_travel_agenda_file.find((f) => f.uuid === "new-2")?.agenda_item_id, 101);
     assert.equal(rowsOf("tb_travel_agenda_item", 10).length, 2);
     assert.equal(fake.tables().tb_travel_itinerary_booking.find((b) => b.id === 111)?.item, "Hotel A2");
     assert.equal(rowsOf("tb_travel_itinerary_booking", 10).length, 2);
@@ -1125,7 +1018,7 @@ describe("HTTP /itinerary", () => {
       user: ALICE,
       body: {
         sessionTitle: "Logged",
-        agendaItems: [{ title: "One", _filesToInsert: [imageFile("log-1")] }],
+        agendaItems: [{ title: "One" }],
         bookings: [{ item: "Flight" }],
         packingItems: [{ label: "Hat" }],
         noteItems: [{ label: "Note" }],
@@ -1143,9 +1036,7 @@ describe("HTTP /itinerary", () => {
       fake.txCalls.map((c) => `${c.op} ${c.table}`),
       [
         "insertId tb_travel_itinerary",
-        "find tb_travel_agenda_file",
         "insertId tb_travel_agenda_item",
-        "insertMany tb_travel_agenda_file",
         "insertMany tb_travel_itinerary_booking",
         "insertMany tb_travel_packing_item",
         "insertMany tb_travel_note_item",
@@ -1230,29 +1121,6 @@ describe("HTTP /itinerary", () => {
     assert.deepEqual(fake.tables(), before);
   });
 
-  test("foreign agenda item id carrying files → 403, no file attached", async () => {
-    reset();
-    const before = structuredClone(fake.tables());
-    const { status } = await call("POST", "/s10/update", {
-      user: ALICE,
-      body: { agendaItems: [{ id: 201, title: "x", _filesToInsert: [imageFile("sneaky")] }] },
-    });
-    assert.equal(status, 403);
-    assert.deepEqual(fake.tables(), before);
-  });
-
-  test("re-attaching another trip's file uuid to an own item is skipped", async () => {
-    reset();
-    const before = bobsData();
-    const { status } = await call("POST", "/s10/update", {
-      user: ALICE,
-      body: { agendaItems: [{ id: 101, title: "x", _filesToInsert: [imageFile("uuid-bob-1")] }] },
-    });
-    assert.equal(status, 200);
-    assert.deepEqual(bobsData(), before);
-    assert.equal(fake.tables().tb_travel_agenda_file.filter((f) => f.uuid === "uuid-bob-1").length, 1);
-  });
-
   // Every child type, in an update and in its delete list: 403 and the whole DB unchanged
   // (including a legitimate rename sent in the same request).
   const foreignCases: [string, Row][] = [
@@ -1292,51 +1160,6 @@ describe("HTTP /itinerary", () => {
     fake.tables().tb_travel_itinerary_booking.find((b) => b.id === 111)!.record_status = "D";
     const { status } = await call("POST", "/s10/update", { user: ALICE, body: { _bookingIdsToDelete: [111] } });
     assert.equal(status, 200);
-  });
-
-  // ── Image ownership (tb_tg_image.created_by_id) ──
-
-  const withImage = (tgShortCode: string, id?: number) => ({
-    agendaItems: [
-      { ...(id ? { id } : {}), title: "x", _filesToInsert: [imageFile(`f-${tgShortCode}`, { tgShortCode })] },
-    ],
-  });
-
-  test("attaching someone else's upload → 403 before anything is written (create and update)", async () => {
-    reset();
-    const before = structuredClone(fake.tables());
-    const upd = await call("POST", "/s10/update", {
-      user: ALICE,
-      body: { sessionTitle: "nope", ...withImage("bb22bb22", 101) },
-    });
-    assert.equal(upd.status, 403);
-    assert.equal(upd.json.data.code, "forbidden_access");
-    const created = await call("POST", "/", { user: ALICE, body: { sessionTitle: "nope", ...withImage("bb22bb22") } });
-    assert.equal(created.status, 403);
-    assert.deepEqual(fake.tables(), before);
-  });
-
-  test("unknown or deleted short code → 400 invalid_request_tgShortCode, nothing written", async () => {
-    reset();
-    const before = structuredClone(fake.tables());
-    for (const code of ["ffff0000", "ee55ee55"]) {
-      const { status, json } = await call("POST", "/s10/update", { user: ALICE, body: withImage(code, 101) });
-      assert.equal(status, 400, code);
-      assert.equal(json.data.code, "invalid_request_tgShortCode");
-    }
-    assert.deepEqual(fake.tables(), before);
-  });
-
-  test("own uploads and legacy uploads (no created_by_id) can be attached", async () => {
-    reset();
-    for (const code of ["cc33cc33", "dd44dd44"]) {
-      const { status } = await call("POST", "/s10/update", { user: ALICE, body: withImage(code, 101) });
-      assert.equal(status, 200, code);
-      assert.equal(fake.tables().tb_travel_agenda_file.find((f) => f.tg_short_code === code)?.agenda_item_id, 101);
-    }
-    // The legacy image is attachable by bob too.
-    const bobs = await call("POST", "/s20/update", { user: BOB, body: withImage("dd44dd44", 201) });
-    assert.equal(bobs.status, 200);
   });
 
   // ── Update: absent = unchanged, sent blank = NULL ──

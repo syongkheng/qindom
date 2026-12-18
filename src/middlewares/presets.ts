@@ -11,8 +11,6 @@ export const mw = {
   pub: [RestRequestLogger],
   std: [RestRequestLogger, RequestHeaderFilter],
   auth: [RestRequestLogger, RequestHeaderFilter, MandatoryTokenFilter],
-  // Multipart uploads (`/img/upload`): no RequestHeaderFilter, which would 415 a non-JSON POST.
-  authUpload: [RestRequestLogger, MandatoryTokenFilter],
   ssKey: [RestRequestLogger, RequestHeaderFilter, RequestApiKeyFilter("ss")],
   // Public read of one shared house by its unguessable token: no auth, per-IP rate limit.
   housePublic: [RestRequestLogger, houseViewLimiter],

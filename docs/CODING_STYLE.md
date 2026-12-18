@@ -26,7 +26,7 @@ Each feature folder `src/<module>/` holds:
 - File names: `PascalCase.<role>.ts`, named after the **folder** (`src/profile/Profile.service.ts` → `ProfileService`, `createProfileController`), even when the URL prefix differs (`/pfp`). Shared helpers: `XyzUtilities.ts`.
 - DB row types stay in `src/models/databases/`: file `tb_<table>.ts` exporting one `ITB_<TABLE>`; NULL columns `| null`; `?` only for columns an insert may omit; BIGINT ms `number`; delete the type when its table is dropped (enforced by `Models.test.ts`).
 - No `RequestWithXyz` interfaces: request extensions go in the global augmentation (`src/types/express/index.d.ts`); handlers take plain `Request`.
-- Non-standard `record_status` values (tgimage's `"I"`) are exported constants in the owning module's types.
+- Non-standard `record_status` values (tgbot's `"I"`) are exported constants in the owning module's types.
 - A service lives in the module that **owns its tables**. Other modules (e.g. `siri-shortcut` ingestion routes) import it from there; they never host it.
 
 ## 3. Controllers
@@ -136,7 +136,7 @@ Each feature folder `src/<module>/` holds:
 - Durations use `Time` from `src/constants/Time.ts`, with the unit in the name: `const OTP_TTL_MS = 15 * Time.MINUTE_MS;`.
 - Shared constants (see `src/constants/README.md`): `RecordStatus` (never a raw `"A"`/`"D"`, in raw SQL pass it as a binding), `Time`, `APP_TIMEZONE`, `DEFAULT_CURRENCY`, `LogEmoji`.
 - Hash secrets with `sha256Hex()` from `src/utils/HashUtilities.ts`; never inline `crypto.createHash("sha256")…`.
-- Never pipe untrusted data through a transform stream without error handling. Prefer buffering (`sharp(buf).toBuffer()`), so a bad input can't crash the process.
+- Never pipe untrusted data through a transform stream without error handling. Prefer buffering, so a bad input can't crash the process.
 - Callbacks the framework doesn't await (bot `onText`, emitters, WebSocket `message`/`close`/`error`, timers) must catch and log their promise.
 - WebSocket upgrades: wrap the `upgrade` listener body in try/catch; start async handlers with `.catch(...)`, never `void promise`; the `handleUpgrade` callback closes the socket with 1011 on error instead of writing an HTTP response.
 - `new URL(req.url)` outside Express must be wrapped: it throws on inputs like `//`.

@@ -4,14 +4,13 @@ The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware sta
 
 Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add per-route `MandatoryTokenFilter` / `OptionalTokenFilter` / limiters only when some of their routes need them.
 
-| Preset           | Chain                                                               | Used by                                               |
-| ---------------- | ------------------------------------------------------------------- | ----------------------------------------------------- |
-| `mw.pub`         | RestRequestLogger                                                   | `GET /img/:code`                                      |
-| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, itinerary, analytics, …)          |
-| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, todo, applepay, …)               |
-| `mw.authUpload`  | RestRequestLogger → MandatoryTokenFilter                            | `/img` uploads (multipart, so no RequestHeaderFilter) |
-| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v1/ss`, `/v2/ss` (iPhone Shortcuts / Scriptable)    |
-| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`                                  |
+| Preset           | Chain                                                               | Used by                                            |
+| ---------------- | ------------------------------------------------------------------- | -------------------------------------------------- |
+| `mw.pub`         | RestRequestLogger                                                   | (no route today)                                   |
+| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, itinerary, analytics, …)       |
+| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, todo, applepay, …)            |
+| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v1/ss`, `/v2/ss` (iPhone Shortcuts / Scriptable) |
+| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`                               |
 
 ---
 
@@ -80,6 +79,6 @@ Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs,
 
 ### ErrorHandler
 
-Last middleware; replaces Express's HTML error page (no stack leaks). `BaseException` → its status + registry body; Multer → 413 (file size) / 400; http-errors 4xx (body-parser, CORS) → message if `expose`, else the status text; malformed JSON → 400 `Malformed JSON body`; anything else → 500 generic message. Errors raised before RestRequestLogger (CORS, JSON parsing) are answered without the request tree. Headers already sent → handed to Express to close the connection.
+Last middleware; replaces Express's HTML error page (no stack leaks). `BaseException` → its status + registry body; http-errors 4xx (body-parser, CORS) → message if `expose`, else the status text; malformed JSON → 400 `Malformed JSON body`; anything else → 500 generic message. Errors raised before RestRequestLogger (CORS, JSON parsing) are answered without the request tree. Headers already sent → handed to Express to close the connection.
 
 Tests: `Middlewares.test.ts` (in-process, fake DB, flush/Telegram stubbed).

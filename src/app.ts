@@ -24,8 +24,7 @@ import createTodoController from "./todo/Todo.controller.js";
 import createHouseLayoutController from "./house/HouseLayout.controller.js";
 import { createHouseShareController, createHouseShareViewController } from "./house/HouseShare.controller.js";
 import createApplePayController from "./applepay/ApplePay.controller.js";
-import createFileController from "./file/File.controller.js";
-import { createTgImageGetController, createTgImageController } from "./tgimage/TgImage.controller.js";
+import createTgBotController from "./tgbot/TgBot.controller.js";
 import createGeocodeController from "./geocode/Geocode.controller.js";
 import createSsTodoControllerV1 from "./siri-shortcut/Todo.v1.controller.js";
 import createSsApplePayControllerV2 from "./siri-shortcut/ApplePay.v2.controller.js";
@@ -70,9 +69,7 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/house/share", mw.auth, createHouseShareController(db)],
     ["/house/view", mw.housePublic, createHouseShareViewController(db)],
     ["/applepay", mw.auth, createApplePayController(db)],
-    ["/file", mw.auth, createFileController(db)],
-    ["/img", mw.pub, createTgImageGetController(db)],
-    ["/img", mw.authUpload, createTgImageController(db)], // no RHF — multipart upload
+    ["/img/admin", mw.auth, createTgBotController(db)],
     ["/geocode", mw.std, createGeocodeController(db)],
     ["/v1/ss", mw.ssKey, createSsTodoControllerV1(db)],
     ["/v2/ss", mw.ssKey, createSsApplePayControllerV2(db)],

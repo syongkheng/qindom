@@ -49,7 +49,7 @@ server    Environment: <APP_ENV> (env file: <.env | .env.dev>)
 
 Trade-off, chosen deliberately: Node's default (exit, then PM2 restarts) guarantees a clean state but drops every in-flight request and every camera WebSocket, and a request that triggers the bug repeatedly can keep the API down in a restart loop. Keeping the process alive means one bad request can't stop other clients, but the state after an uncaught exception isn't guaranteed (a half-finished operation, a leaked socket or timer). So:
 
-- the guard is a backstop, not error handling: every known un-awaited callback still has its own `try`/`.catch` (camera WS `guard()`, RestRequestLogger's flush, tgimage streams, bot `polling_error`), and each `crashGuard` line in the PM2 log is a bug to fix where it happened;
+- the guard is a backstop, not error handling: every known un-awaited callback still has its own `try`/`.catch` (camera WS `guard()`, RestRequestLogger's flush, bot `polling_error`), and each `crashGuard` line in the PM2 log is a bug to fix where it happened;
 - boot failures still exit: `startServer().catch(… process.exit(1))` (missing `JWT_SECRET` / `ALLOWED_ORIGINS`, …) and `initializeDatabase()`'s exit when the DB is unreachable at boot, so PM2's restart loop and deploy.sh's health check still catch a broken deploy;
 - if the process ends up unhealthy anyway, `GET /connectivity` (deploy.sh's health check) or a manual `pm2 restart` is the way out.
 

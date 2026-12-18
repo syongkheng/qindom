@@ -8,19 +8,13 @@ import { toMessage } from "../utils/ErrorUtilities.js";
 
 const GENERIC_500 = "An internal error occurred. Please try again later.";
 const KO = "Ko";
-const BAD_REQUEST = 400;
-const PAYLOAD_TOO_LARGE = 413;
 const MIN_CLIENT_ERROR = 400;
 const MIN_SERVER_ERROR = 500;
 const INTERNAL_ERROR = 500;
-const MULTER_ERROR_NAME = "MulterError";
-const MULTER_FILE_TOO_LARGE = "LIMIT_FILE_SIZE";
 const LOG_TAG = "ErrorHandler";
 
 // Our own wording for library errors: the libraries' messages ("request entity too large",
 // `unsupported charset "X"`, "Unexpected field") fingerprint the stack and can echo client input.
-const FILE_TOO_LARGE_MESSAGE = "The uploaded file is too large.";
-const INVALID_UPLOAD_MESSAGE = "Invalid file upload.";
 const CLIENT_ERROR_MESSAGES: Record<number, string> = {
   400: "Invalid request body.",
   413: "Request body is too large.",
@@ -29,18 +23,10 @@ const CLIENT_ERROR_MESSAGES: Record<number, string> = {
 const GENERIC_CLIENT_ERROR = "Invalid request.";
 
 // Client-safe status + message for an error that reached Express (thrown by a middleware,
-// body-parser, multer or CORS), or null when it should be treated as an unexpected 500.
+// body-parser or CORS), or null when it should be treated as an unexpected 500.
 function toClientError(err: unknown): { status: number; message: unknown } | null {
   if (err instanceof BaseException) {
     return { status: err.httpStatus, message: err.toResponseMessage() };
-  }
-  // Matched by shape rather than instanceof multer.MulterError, which misses
-  // when more than one copy of multer gets loaded.
-  const m = err as { name?: unknown; code?: unknown; message?: unknown };
-  if (m?.name === MULTER_ERROR_NAME && typeof m.code === "string") {
-    return m.code === MULTER_FILE_TOO_LARGE
-      ? { status: PAYLOAD_TOO_LARGE, message: FILE_TOO_LARGE_MESSAGE }
-      : { status: BAD_REQUEST, message: INVALID_UPLOAD_MESSAGE };
   }
   // http-errors shape: body-parser (malformed JSON, payload too large, bad charset/encoding).
   const e = err as { status?: unknown };
@@ -61,7 +47,7 @@ function toClientError(err: unknown): { status: number; message: unknown } | nul
  * deliberate `req.trace` check). Client bodies never carry library or internal messages.
  */
 export const ErrorHandler: ErrorRequestHandler = (err, req, res, next) => {
-  // Mid-stream failure (e.g. /img piping): too late for a body — let Express
+  // Mid-stream failure: too late for a body — let Express
   // close the connection.
   if (res.headersSent) return next(err);
 

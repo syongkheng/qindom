@@ -1,7 +1,6 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { ITB_TRAVEL_ITINERARY } from "../models/databases/tb_travel_itinerary.js";
 import { ITB_TRAVEL_AGENDA_ITEM } from "../models/databases/tb_travel_agenda_item.js";
-import { ITB_TRAVEL_AGENDA_FILE } from "../models/databases/tb_travel_agenda_file.js";
 import { ITB_TRAVEL_ITINERARY_VIEW } from "../models/databases/tb_travel_itinerary_view.js";
 import { ITB_TRAVEL_ITINERARY_BOOKING } from "../models/databases/tb_travel_itinerary_booking.js";
 import { ITB_TRAVEL_PACKING_ITEM } from "../models/databases/tb_travel_packing_item.js";
@@ -11,7 +10,6 @@ import { RecordStatus } from "../constants/RecordStatus.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { toDecimalNumber } from "../utils/NumberUtilities.js";
 import {
-  ItineraryAgendaFileDto,
   ItineraryAgendaItemDto,
   ItineraryBookingDto,
   ItineraryChallengeRequiredDto,
@@ -28,7 +26,6 @@ import { logger } from "../utils/logging/Logger.js";
 
 export const ITINERARY_TABLE = "tb_travel_itinerary";
 export const AGENDA_ITEM_TABLE = "tb_travel_agenda_item";
-export const AGENDA_FILE_TABLE = "tb_travel_agenda_file";
 export const BOOKING_TABLE = "tb_travel_itinerary_booking";
 export const PACKING_ITEM_TABLE = "tb_travel_packing_item";
 export const NOTE_ITEM_TABLE = "tb_travel_note_item";
@@ -44,8 +41,6 @@ const SUMMARY_COLUMNS = [
   "end_date",
   "number_of_pax",
 ] as const;
-/** Metadata only: blobs never leave the server (images are served by `/img/:shortCode`). */
-const FILE_COLUMNS = ["id", "uuid", "agenda_item_id", "name", "mime_type", "size_in_bytes", "tg_short_code"] as const;
 /** Shown when a packing item has no category (also the stored default). */
 export const DEFAULT_PACKING_CATEGORY = "misc";
 const MINUTES_PER_HOUR = 60;
@@ -54,7 +49,6 @@ const VIEW_IP_MAX_LENGTH = 64;
 const VIEW_USER_AGENT_MAX_LENGTH = 512;
 
 type SummaryRow = Pick<ITB_TRAVEL_ITINERARY, (typeof SUMMARY_COLUMNS)[number]>;
-type FileRow = Pick<ITB_TRAVEL_AGENDA_FILE, (typeof FILE_COLUMNS)[number]>;
 
 // ── Pure helpers ──────────────────────────────────────────────────────────────
 
@@ -100,18 +94,7 @@ export function toItinerarySummaryDto(row: SummaryRow): ItinerarySummaryDto {
   };
 }
 
-export function toAgendaFileDto(row: FileRow): ItineraryAgendaFileDto {
-  return {
-    id: Number(row.id),
-    uuid: row.uuid,
-    name: row.name ?? null,
-    mime_type: row.mime_type ?? null,
-    size_in_bytes: row.size_in_bytes ?? null,
-    tg_short_code: row.tg_short_code,
-  };
-}
-
-export function toAgendaItemDto(row: ITB_TRAVEL_AGENDA_ITEM, files: ItineraryAgendaFileDto[]): ItineraryAgendaItemDto {
+export function toAgendaItemDto(row: ITB_TRAVEL_AGENDA_ITEM): ItineraryAgendaItemDto {
   const lat = toDecimalNumber(row.coordinates_lat, "coordinates_lat");
   const lng = toDecimalNumber(row.coordinates_lng, "coordinates_lng");
   return {
@@ -131,7 +114,6 @@ export function toAgendaItemDto(row: ITB_TRAVEL_AGENDA_ITEM, files: ItineraryAge
     day: row.day ?? null,
     date: row.date ?? null,
     coordinates: lat !== null && lng !== null ? { lat, lng } : undefined,
-    files,
   };
 }
 
@@ -207,10 +189,7 @@ export function toPublicItineraryDto(trip: ItineraryDto, viewCount: number): Pub
   return {
     ...fields,
     viewCount,
-    agendaItems: agendaItems.map(({ itinerary_id, files, ...item }) => ({
-      ...item,
-      files: files.map(({ id: fileId, ...file }) => file),
-    })),
+    agendaItems: agendaItems.map(({ itinerary_id, ...item }) => item),
     bookings: bookings.map(({ id: bookingId, itineraryId, ...booking }) => booking),
     packingItems: packingItems.map(({ id: packingId, ...item }) => item),
     noteItems: noteItems.map(({ id: noteId, ...item }) => item),
@@ -329,7 +308,7 @@ export class ItineraryService {
     return toPublicItineraryDto(toItineraryDto(itinerary, children), viewCount);
   }
 
-  /** Active agenda items (with file metadata), bookings, packing and notes, each in its stored order. */
+  /** Active agenda items, bookings, packing and notes, each in its stored order. */
   private async loadChildren(
     itinerary: ITB_TRAVEL_ITINERARY,
   ): Promise<Pick<ItineraryDto, "agendaItems" | "bookings" | "packingItems" | "noteItems">> {
@@ -339,27 +318,14 @@ export class ItineraryService {
       orderBy: "id",
       orderDirection: "asc",
     });
-    const agendaIds = agendaRows.map((a) => Number(a.id));
-    const [fileRows, bookings, packingItems, noteItems] = await Promise.all([
-      agendaIds.length
-        ? this.db.find<ITB_TRAVEL_AGENDA_FILE>(
-            AGENDA_FILE_TABLE,
-            { record_status: RecordStatus.ACTIVE },
-            { columns: FILE_COLUMNS, extraWhere: (qb) => qb.whereIn("agenda_item_id", agendaIds) },
-          )
-        : Promise.resolve<FileRow[]>([]),
+    const [bookings, packingItems, noteItems] = await Promise.all([
       this.db.find<ITB_TRAVEL_ITINERARY_BOOKING>(BOOKING_TABLE, byItinerary, bySortOrder),
       this.db.find<ITB_TRAVEL_PACKING_ITEM>(PACKING_ITEM_TABLE, byItinerary, bySortOrder),
       this.db.find<ITB_TRAVEL_NOTE_ITEM>(NOTE_ITEM_TABLE, byItinerary, bySortOrder),
     ]);
 
-    const filesByAgendaId = new Map<number, ItineraryAgendaFileDto[]>();
-    for (const file of fileRows) {
-      const key = Number(file.agenda_item_id);
-      filesByAgendaId.set(key, [...(filesByAgendaId.get(key) ?? []), toAgendaFileDto(file)]);
-    }
     return {
-      agendaItems: agendaRows.map((a) => toAgendaItemDto(a, filesByAgendaId.get(Number(a.id)) ?? [])),
+      agendaItems: agendaRows.map(toAgendaItemDto),
       bookings: bookings.map(toBookingDto),
       packingItems: packingItems.map(toPackingItemDto),
       noteItems: noteItems.map(toNoteItemDto),

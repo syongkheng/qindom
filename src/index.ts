@@ -10,7 +10,7 @@ import { toMessage } from "./utils/ErrorUtilities.js";
 import { getJwtSecret } from "./token/Token.service.js";
 import { setupTelegramLogSender } from "./utils/logging/TelegramLogSender.js";
 import { startLogRetention } from "./utils/logging/LogRetention.js";
-import { initTgImageBot } from "./tgimage/TgImage.bot.js";
+import { initTgBot } from "./tgbot/TgBot.bot.js";
 import { CameraService } from "./camera/Camera.service.js";
 import { CameraRelay } from "./camera/Camera.relay.js";
 import { PairingCodeStore } from "./camera/Camera.pairing.js";
@@ -46,10 +46,10 @@ async function startServer() {
     startLogRetention();
     // From here on the crash guard also alerts the subscribed chats (prd + bot token only, deduplicated).
     setupCrashAlerts(db);
-    // TgImage bot polling is the only place a new admin's chat_id is captured (/start, for
+    // Telegram bot polling is the only place a new admin's chat_id is captured (/start, for
     // tb_tg_stats_whitelist). The CDN upload/serve path doesn't need it. polling_error is caught and
-    // logged in TgImage.bot.ts, and a failed start is logged here, so neither can crash the server.
-    initTgImageBot(db).catch((err) => logger.error("TgImageBot", toMessage(err)));
+    // logged in TgBot.bot.ts, and a failed start is logged here, so neither can crash the server.
+    initTgBot(db).catch((err) => logger.error("TgBot", toMessage(err)));
   });
 
   // WebSocket upgrades bypass Express middleware; auth happens in the upgrade handler.

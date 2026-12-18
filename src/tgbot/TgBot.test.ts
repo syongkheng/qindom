@@ -1,0 +1,185 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { AddressInfo } from "node:net";
+import express, { RequestHandler } from "express";
+import { TgBotService, toTgAdminDto } from "./TgBot.service.js";
+import createTgBotController from "./TgBot.controller.js";
+import { validateAdminBody } from "./TgBot.validator.js";
+import { BaseException } from "../exceptions/AppExceptions.js";
+import { Roles } from "../auth/Permission.js";
+import { trace } from "../utils/logging/Trace.js";
+
+type Row = Record<string, any>;
+
+/** In-memory stand-in for the KnexSqlUtilities calls TgBotService makes (no raw SQL). */
+function fakeDb(rows: Row[] = []) {
+  const matches = (row: Row, where: Row) => Object.entries(where).every(([k, v]) => row[k] === v);
+  const db = {
+    async find(
+      _t: string,
+      where: Row,
+      opts: {
+        limit?: number;
+        orderBy?: string;
+        orderDirection?: string;
+        columns?: readonly string[];
+        extraWhere?: (qb: unknown) => void;
+      } = {},
+    ) {
+      const notNull: string[] = [];
+      const inLists: [string, unknown[]][] = [];
+      opts.extraWhere?.({
+        whereNotNull: (col: string) => notNull.push(col),
+        whereIn: (col: string, values: unknown[]) => inLists.push([col, values]),
+      });
+      let found = rows.filter(
+        (r) =>
+          matches(r, where) &&
+          notNull.every((c) => r[c] != null) &&
+          inLists.every(([c, values]) => values.includes(r[c])),
+      );
+      if (opts.orderBy) {
+        const key = opts.orderBy;
+        found = [...found].sort((a, b) => a[key] - b[key]);
+        if (opts.orderDirection === "desc") found.reverse();
+      }
+      if (opts.limit) found = found.slice(0, opts.limit);
+      return opts.columns ? found.map((r) => Object.fromEntries(opts.columns!.map((c) => [c, r[c] ?? null]))) : found;
+    },
+    async findOne(_t: string, where: Row) {
+      return rows.find((r) => matches(r, where));
+    },
+    async insert(_t: string, data: Row) {
+      rows.push({ id: rows.length + 1, ...data });
+      return data;
+    },
+    async update(_t: string, where: Row, data: Row) {
+      const hit = rows.filter((r) => matches(r, where));
+      hit.forEach((r) => Object.assign(r, data));
+      return hit;
+    },
+  };
+  return { db: db as never, rows };
+}
+
+const admin = (telegramUserId: number, extra: Row = {}): Row => ({
+  id: telegramUserId,
+  telegram_user_id: telegramUserId,
+  telegram_chat_id: null,
+  added_dt: telegramUserId,
+  record_status: "A",
+  ...extra,
+});
+
+const codeOf = (expected: string) => (err: unknown) => {
+  assert.ok(err instanceof BaseException);
+  assert.equal(err.code, expected);
+  return true;
+};
+
+// ── Mappers ──
+
+test("toTgAdminDto maps columns to camelCase", () => {
+  assert.deepEqual(toTgAdminDto({ id: 1, telegram_user_id: 42, added_dt: 99 }), {
+    id: 1,
+    telegramUserId: 42,
+    addedAt: 99,
+  });
+});
+
+test("validateAdminBody: positive integer as number or numeric string", () => {
+  assert.deepEqual(validateAdminBody({ telegramUserId: 123 }), { telegramUserId: 123 });
+  assert.deepEqual(validateAdminBody({ telegramUserId: "456" }), { telegramUserId: 456 });
+  assert.throws(() => validateAdminBody({}), codeOf("invalid_request_telegramUserId"));
+  for (const bad of [0, -1, 1.5, "abc", "", true]) {
+    assert.throws(() => validateAdminBody({ telegramUserId: bad }), codeOf("invalid_request_telegramUserId"));
+  }
+});
+
+// ── Service ──
+
+test("listAdmins returns active admins newest first, never removed ones", async () => {
+  const { db } = fakeDb([admin(1), admin(3), admin(2, { record_status: "I" })]);
+  const admins = await new TgBotService(db).listAdmins();
+  assert.deepEqual(
+    admins.map((a) => a.telegramUserId),
+    [3, 1],
+  );
+});
+
+test("addToWhitelist inserts, is idempotent, and reactivates a removed admin", async () => {
+  const { db, rows } = fakeDb([admin(2, { record_status: "I", telegram_chat_id: 77 })]);
+  const svc = new TgBotService(db);
+  await svc.addToWhitelist(1);
+  await svc.addToWhitelist(1);
+  assert.equal(rows.filter((r) => r.telegram_user_id === 1).length, 1);
+  await svc.addToWhitelist(2);
+  assert.equal(rows.find((r) => r.telegram_user_id === 2)?.record_status, "A");
+  assert.equal(rows.find((r) => r.telegram_user_id === 2)?.telegram_chat_id, 77);
+});
+
+test("removeFromWhitelist marks the row 'I' and reports whether anything changed", async () => {
+  const { db, rows } = fakeDb([admin(1)]);
+  const svc = new TgBotService(db);
+  assert.equal(await svc.removeFromWhitelist(1), true);
+  assert.equal(rows[0].record_status, "I");
+  assert.equal(await svc.removeFromWhitelist(1), false);
+  assert.equal(await svc.isWhitelisted(1), false);
+});
+
+test("storeAdminChatId only updates an active admin", async () => {
+  const { db, rows } = fakeDb([admin(1), admin(2, { record_status: "I" })]);
+  const svc = new TgBotService(db);
+  await svc.storeAdminChatId(1, 500);
+  await svc.storeAdminChatId(2, 600);
+  assert.equal(rows[0].telegram_chat_id, 500);
+  assert.equal(rows[1].telegram_chat_id, null);
+});
+
+// ── HTTP ──
+
+async function startApp(roles: string[], rows: Row[] = []) {
+  const { db } = fakeDb(rows);
+  const app = express();
+  app.use(express.json());
+  // What RestRequestLogger (every mount) and MandatoryTokenFilter (JWT mount) would set.
+  const fakeLogContext: RequestHandler = (req, _res, next) => {
+    req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
+    trace.run(req.trace, next);
+  };
+  const fakeAuth: RequestHandler = (req, _res, next) => {
+    (req as unknown as { user: unknown }).user = { id: 7, username: "u", roles };
+    next();
+  };
+  app.use(fakeLogContext);
+  app.use("/img/admin", express.json(), fakeAuth, createTgBotController(db));
+  const server = app.listen(0);
+  await new Promise((resolve) => server.once("listening", resolve));
+  after(() => server.close());
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/img`;
+}
+
+const post = (url: string, body: unknown) =>
+  fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+test("HTTP: admin routes without SYSTEM_R5 → 403 forbidden_access", async () => {
+  const base = await startApp([]);
+  for (const res of [
+    await fetch(`${base}/admin/list`),
+    await post(`${base}/admin/add`, { telegramUserId: 1 }),
+    await post(`${base}/admin/remove`, { telegramUserId: 1 }),
+  ]) {
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).data.code, "forbidden_access");
+  }
+});
+
+test("HTTP: owner add without telegramUserId → 400; list → camelCase array", async () => {
+  const base = await startApp([Roles.OWNER]);
+  const bad = await post(`${base}/admin/add`, {});
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).data.code, "invalid_request_telegramUserId");
+  const list = await fetch(`${base}/admin/list`);
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).data, []);
+});

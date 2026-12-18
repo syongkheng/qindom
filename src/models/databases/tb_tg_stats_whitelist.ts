@@ -1,5 +1,5 @@
 import type { RecordStatus } from "../../constants/RecordStatus.js";
-import type { WhitelistRemovedStatus } from "../../tgimage/TgImage.types.js";
+import type { WhitelistRemovedStatus } from "../../tgbot/TgBot.types.js";
 
 export interface ITB_TG_STATS_WHITELIST {
   id?: number;
