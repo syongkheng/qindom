@@ -320,7 +320,7 @@ export const trace = {
   },
 
   /**
-   * Replaces the logged request body with a caller-reduced version (pdca/contact keep only field
+   * Replaces the logged request body with a caller-reduced version (the contact form keeps only field
    * lengths). Only the value patterns run on it, so "[11 chars]" isn't re-masked as free text.
    */
   replacePayload(payload: unknown): void {

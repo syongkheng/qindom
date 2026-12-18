@@ -2,7 +2,7 @@
 
 Contact form on fndom's privacy page (`/privacy`). **Public.** **Stores nothing**: each message is relayed to the owner on Telegram, so the site never has to show an email address.
 
-- Mounted at `/contact` with `mw.contactPublic` = `[RestRequestLogger, stripPersonalDataFromLog, RequestHeaderFilter]`. `stripPersonalDataFromLog` (from `pdca/PdcaEnquiry.middleware.ts`) replaces the logged body with field lengths, so the visitor's email and message never reach the logs or the Telegram request alerts.
+- Mounted at `/contact` with `mw.contactPublic` = `[RestRequestLogger, stripPersonalDataFromLog, RequestHeaderFilter]`. `stripPersonalDataFromLog` (`middlewares/StripPersonalData.ts`) replaces the logged body with field lengths, so the visitor's email and message never reach the logs or the Telegram request alerts.
 - Origin must be in the `fndom` analytics system's `allowed_origins` (and in `ALLOWED_ORIGINS` for CORS), otherwise 403. The `Origin` header is required (`isOriginRequiredAndAllowed`), so scripts can't use the form to spam the bot.
 - `contactLimiter`: 3 per 15 min per IP.
 - Recipients: every chat from `TelegramLogSubscriptionService.listSubscribedChatIdsCached()` (whitelisted admins in `tb_tg_stats_whitelist` who have DM'd the CDN bot). The per-module alert toggles do **not** apply: they only govern request-log alerts.

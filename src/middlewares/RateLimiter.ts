@@ -197,13 +197,6 @@ export const analyticsReportLimiter = limiter({
   message: "Too many report requests. Please slow down.",
 });
 
-/** POST /pdca/enquiry: PDCA website contact form. */
-export const pdcaEnquiryLimiter = limiter({
-  windowMs: 10 * Time.MINUTE_MS,
-  limit: 5,
-  message: "Too many messages. Please try again in 10 minutes, or WhatsApp us.",
-});
-
 /** POST /contact/message: fndom privacy-page contact form, relayed to Telegram. */
 export const contactLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,

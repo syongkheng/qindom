@@ -333,7 +333,7 @@ export function sanitizeValue(value: unknown): unknown {
 
 /**
  * Value patterns only (no field classification), for data a caller already reduced to safe
- * values, e.g. pdca/contact's field lengths: `{ message: "[11 chars]" }` must stay as it is.
+ * values, e.g. the contact form's field lengths: `{ message: "[11 chars]" }` must stay as it is.
  */
 export function sanitizeStrings(value: unknown): unknown {
   if (typeof value === "string") return sanitizeString(value);

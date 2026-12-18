@@ -360,7 +360,6 @@ describe("TelegramLogModules", () => {
     assert.equal(resolveModuleKey("/house/share"), "house");
     assert.equal(resolveModuleKey("/house/view/tok"), "house");
     assert.equal(resolveModuleKey("/camera/device"), "camera");
-    assert.equal(resolveModuleKey("/pdca/enquiry"), "pdca");
     assert.equal(resolveModuleKey("/v2/ss/ap/sms"), "siri-shortcut");
     assert.equal(resolveModuleKey("/todoX"), null);
     assert.equal(resolveModuleKey("/nope"), null);

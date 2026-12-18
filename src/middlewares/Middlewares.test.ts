@@ -973,12 +973,6 @@ describe("Rate limiters", () => {
       message: "Too many report requests. Please slow down.",
     },
     {
-      name: "pdcaEnquiryLimiter",
-      limit: 5,
-      windowSec: 10 * MIN,
-      message: "Too many messages. Please try again in 10 minutes, or WhatsApp us.",
-    },
-    {
       name: "contactLimiter",
       limit: 3,
       windowSec: 15 * MIN,
@@ -1179,7 +1173,6 @@ describe("presets", () => {
     assert.equal(mw.ssKey.length, 3);
     assert.equal(mw.ssKey[1], RequestHeaderFilter);
     assert.equal(mw.housePublic[1], Limiters.houseViewLimiter);
-    assert.equal(mw.pdcaPublic[2], RequestHeaderFilter);
-    assert.deepEqual(mw.contactPublic, mw.pdcaPublic);
+    assert.equal(mw.contactPublic[2], RequestHeaderFilter);
   });
 });

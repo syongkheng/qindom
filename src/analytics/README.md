@@ -9,7 +9,7 @@ Page-view analytics for every frontend (fndom, jessikheng, the PDCA website), a 
 | `AnalyticsDashboard.service.ts` | `/collect` ingest + hourly summary (`tb_analytic_event`) |
 | `AnalyticsReport.ts` / `AnalyticsReport.service.ts` | report contract: pure validation/periods/aggregation + queries, viewer-key check |
 | `AnalyticsAccess.service.ts` | who may view which system (OWNER or a resource grant via `PermissionService`) |
-| `AnalyticsContract.ts` | ingest contract v1: screen resolution, origin checks (lenient `isOriginAllowed` for `/collect`; strict `isOriginRequiredAndAllowed` for `/report`, also used by pdca), normalisation |
+| `AnalyticsContract.ts` | ingest contract v1: screen resolution, origin checks (lenient `isOriginAllowed` for `/collect`; strict `isOriginRequiredAndAllowed` for `/report`, also used by contact), normalisation |
 | `Analytics.validator.ts` | hand-written request validation (replaced zod in Nov 2026, same accept/reject behaviour) |
 | `Analytics.types.ts` | DTOs, bodies, contract enums |
 

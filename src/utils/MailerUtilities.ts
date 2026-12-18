@@ -33,7 +33,7 @@ export function formatFromHeader(fromName: string | undefined, address: string |
 }
 
 /**
- * Outbound email (OTP, password notices, wedding RSVP, PDCA enquiries). A static class so tests
+ * Outbound email (OTP, password notices, wedding RSVP). A static class so tests
  * can replace `sendMail`; content comes from pure `xyzMail(...) → MailOptions` builders.
  */
 export class MailerUtilities {

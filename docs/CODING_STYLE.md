@@ -63,7 +63,7 @@ Each feature folder `src/<module>/` holds:
 - Round-trip update bodies: a field **absent** = unchanged, **sent blank** (`""`/`null`) = NULL. Validators return `undefined` for absent (`OptionalField<T>`); inserts fill defaults explicitly; an update with no columns is skipped. When both spellings are sent, camelCase wins whenever present (never `??` for this).
 - Frontend: clearing a field sends `null` or `""`, never `undefined` (JSON drops it). Text inputs get `maxlength` from a constants file mirroring the backend column widths, with "keep in sync" comments in both repos.
 - Public (unauthenticated) DTOs are separate types that omit internal ids, owner identifiers and secrets.
-- Backend stores and returns time as ms epoch; formatting for display is the frontend's job (user, A6). Exception: emails (no frontend renders them) may format time with `APP_TIMEZONE` (wedding tamper notice, PDCA lab notification).
+- Backend stores and returns time as ms epoch; formatting for display is the frontend's job (user, A6). Exception: emails (no frontend renders them) may format time with `APP_TIMEZONE` (wedding tamper notice).
 - Dead routes (no fndom/jessikheng/Shortcut caller) are deleted, not refactored. Confirm by grepping the frontends first, and ask before deleting.
 
 ## 4. Services
@@ -125,7 +125,7 @@ Each feature folder `src/<module>/` holds:
 ## 4a. Validation
 - When replacing a validator or library, first write a characterisation table against the old implementation, keep it as the regression test, and (if cheap) run a differential fuzz.
 - Request validation uses our own hand-written `<Module>.validator.ts` (no zod or other schema libraries). zod was fully removed in Nov 2026.
-- Role suffixes beyond controller/service/validator/types/test are fine when a file has one clear job (e.g. `PdcaEnquiry.middleware.ts`).
+- Role suffixes beyond controller/service/validator/types/test are fine when a file has one clear job.
 - Validators throw `InvalidRequestException(field, "mandatory" | "format")` and return the typed `XyzBody`.
 
 ## 5. Constants and magic values

@@ -12,7 +12,6 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 | `mw.authUpload`  | RestRequestLogger → MandatoryTokenFilter                            | `/img` uploads (multipart, so no RequestHeaderFilter) |
 | `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v1/ss`, `/v2/ss` (iPhone Shortcuts / Scriptable)    |
 | `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`                                  |
-| `mw.pdcaPublic`  | RestRequestLogger → stripPersonalDataFromLog → RequestHeaderFilter  | `/pdca`                                               |
 
 ---
 
@@ -76,7 +75,6 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `cameraRegisterLimiter`     | 30 / 1 h       |                                                                                       |
 | `cameraClaimIpLimiter`      | 10 / 15 min    | failures only                                                                         |
 | `cameraClaimUserLimiter`    | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
-| `pdcaEnquiryLimiter`        | 5 / 10 min     |                                                                                       |
 
 Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs, limit })` is a small synchronous fixed-window counter with the same key (X-Real-IP, IPv6 /56, socket address): `allow(req)` counts the attempt and returns whether it is within the limit. Used for `/camera/ws/phone`: `CAMERA_PHONE_UPGRADE_LIMIT` 60 per `CAMERA_PHONE_UPGRADE_WINDOW_MS` 15 min → 429 on the upgrade before any DB lookup.
 
