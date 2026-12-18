@@ -74,11 +74,11 @@ Each feature folder `src/<module>/` holds:
 - One request = one **trace** (`utils/logging/Trace.ts`), opened by `RestRequestLogger` and held in AsyncLocalStorage. Nothing takes a `logContext` parameter: services, validators and `KnexSqlUtilities` record into the active trace, and outside a request (boot, bot, WebSockets) every call is a no-op.
 - Services: wrap each public method's body in one step. SQL timings attach to it automatically; set the outcome with `step.done()`:
   ```ts
-  list(userId: number): Promise<TodoListDto> {
-    return trace.step("SERVICE", "List todos", async (step) => {
+  list(userId: number): Promise<LayoutListDto> {
+    return trace.step("SERVICE", "List layouts", async (step) => {
       const rows = await this.db.find(TABLE, where, options);
       step.done(`${rows.length} task(s)`);
-      return { tasks: rows.map(toTodoDto) };
+      return { layouts: rows.map(toLayoutDto) };
     });
   }
   ```
@@ -266,3 +266,4 @@ Each feature folder `src/<module>/` holds:
 | 2026-11-25 | Prettier only (no ESLint); 120 cols, trailing commas `all` (smallest diff vs existing code). |
 
 ## Open questions
+| 2026-12-19 | User: photo uploads/image CDN and the To-do module (incl. `/v1/ss/todo` widget feed) removed, tables dropped. |

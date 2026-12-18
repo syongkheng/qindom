@@ -101,8 +101,8 @@ describe("route table + 404", () => {
     assert.equal(((await locked.json()) as { status: string }).status, "token_invalid");
   });
 
-  test("auth presets still apply (e.g. /todo without a cookie → 401 token_invalid)", async () => {
-    const res = await fetch(`${dev.base}/todo`, { headers: UA });
+  test("auth presets still apply (e.g. /budget without a cookie → 401 token_invalid)", async () => {
+    const res = await fetch(`${dev.base}/budget`, { headers: UA });
     assert.equal(res.status, 401);
     assert.equal(((await res.json()) as { status: string }).status, "token_invalid");
   });
@@ -166,7 +166,7 @@ describe("CORS", () => {
   });
 
   test("preflight from an allowed origin → 204 on any path, before the rate limiter", async () => {
-    const res = await fetch(`${dev.base}/todo/1/update`, {
+    const res = await fetch(`${dev.base}/budget/1/update`, {
       method: "OPTIONS",
       headers: { Origin: ALLOWED, "Access-Control-Request-Method": "POST" },
     });
@@ -177,7 +177,7 @@ describe("CORS", () => {
   });
 
   test("preflight from a foreign origin → 403", async () => {
-    const res = await fetch(`${dev.base}/todo`, {
+    const res = await fetch(`${dev.base}/budget`, {
       method: "OPTIONS",
       headers: { Origin: FOREIGN, "Access-Control-Request-Method": "POST" },
     });

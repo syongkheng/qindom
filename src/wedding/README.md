@@ -8,37 +8,39 @@
 
 ---
 
-| Method | Path | Body / query | Response (`data`) |
-|---|---|---|---|
-| `POST` | `/wedding/rsvp` | `WeddingRsvpBody` (below) | `WeddingRsvpSubmittedDto` `{ pin, notice }` |
-| `POST` | `/wedding/rsvp/preflight` | `{ email }` | `WeddingRsvpPreflightDto` `{ exists, hasEmail }` (registrant or guest; `hasEmail` always equals `exists`) |
-| `GET` | `/wedding/rsvp/status?name=&pin=` | both required; `pin` = 4 digits | `WeddingRsvpStatusDto` `{ matches: WeddingRsvpStatusMatchDto[] }` (0 or 1) |
-| `POST` | `/wedding/visit` | `{ language?, timezone?, screen?, referrer?, path? }` (clipped, never rejected) | **204**, no body. Relays a Telegram alert (device/OS/browser, IP, referrer) to every subscribed chat; nothing stored. |
+| Method | Path                              | Body / query                                                                    | Response (`data`)                                                                                                     |
+| ------ | --------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `POST` | `/wedding/rsvp`                   | `WeddingRsvpBody` (below)                                                       | `WeddingRsvpSubmittedDto` `{ pin, notice }`                                                                           |
+| `POST` | `/wedding/rsvp/preflight`         | `{ email }`                                                                     | `WeddingRsvpPreflightDto` `{ exists, hasEmail }` (registrant or guest; `hasEmail` always equals `exists`)             |
+| `GET`  | `/wedding/rsvp/status?name=&pin=` | both required; `pin` = 4 digits                                                 | `WeddingRsvpStatusDto` `{ matches: WeddingRsvpStatusMatchDto[] }` (0 or 1)                                            |
+| `POST` | `/wedding/visit`                  | `{ language?, timezone?, screen?, referrer?, path? }` (clipped, never rejected) | **204**, no body. Relays a Telegram alert (device/OS/browser, IP, referrer) to every subscribed chat; nothing stored. |
 
 `WeddingRsvpBody` (strings trimmed; blank optional → `null`; caps = column widths):
 
-| Field | Rule |
-|---|---|
-| `name` | required, ≤ 255 |
-| `email` | required email, ≤ 255 (matched case-insensitively) |
-| `attending` | required boolean |
-| `contactNumber?` | `^\+?[\d\s\-().]{7,20}$` |
+| Field                                      | Rule                                                                                                           |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `name`                                     | required, ≤ 255                                                                                                |
+| `email`                                    | required email, ≤ 255 (matched case-insensitively)                                                             |
+| `attending`                                | required boolean                                                                                               |
+| `contactNumber?`                           | `^\+?[\d\s\-().]{7,20}$`                                                                                       |
 | `dietaryRestrictions?` / `mealPreference?` | ≤ 100 (jessikheng sends meal `regular` \| `vegetarian` \| `halal`; anything else is stored and shown as typed) |
-| `message?` | ≤ 1000 |
-| `additionalGuestContact?` | array of ≤ 10 `{ name (≤255), email?, contactNumber?, dietaryRestrictions?, mealPreference? }` |
+| `message?`                                 | ≤ 1000                                                                                                         |
+| `additionalGuestContact?`                  | array of ≤ 10 `{ name (≤255), email?, contactNumber?, dietaryRestrictions?, mealPreference? }`                 |
 
 `WeddingRsvpStatusMatchDto` = `{ pin, name (masked), attending, additionalGuestNames (masked), matchedGuestName? (masked; only when found via a guest's name), createdAt, updatedAt }`. The name must be the registrant's or a listed guest's on that pin's RSVP (case- and edge-space-insensitive); anything else is `{ matches: [] }`.
 
 ##### Errors
-| Status | When | `data.code` |
-|---|---|---|
-| 400 | bad / missing / oversized field | `invalid_request_<field>` (guests: `invalid_request_additionalGuestContact[i].<field>`) |
-| 429 | > 10 RSVPs / 15 min from one IP | (limiter message) |
-| 500 | no free pin after 20 tries | `entity_creation_failed` |
+
+| Status | When                            | `data.code`                                                                             |
+| ------ | ------------------------------- | --------------------------------------------------------------------------------------- |
+| 400    | bad / missing / oversized field | `invalid_request_<field>` (guests: `invalid_request_additionalGuestContact[i].<field>`) |
+| 429    | > 10 RSVPs / 15 min from one IP | (limiter message)                                                                       |
+| 500    | no free pin after 20 tries      | `entity_creation_failed`                                                                |
 
 jessikheng only checks `response.ok` / `status === "Ok"` and reads `data.pin`, `data.exists`, and the match fields above.
 
 ##### Files
+
 - `Wedding.controller.ts` routes · `Wedding.service.ts` `WeddingService` (owns `tb_wedding_rsvp`, `tb_wedding_rsvp_guest`) + pure helpers (`randomPin`, `replacedRsvp`, `toStatusMatchDto`, `guestMailRecipients`) · `Wedding.validator.ts` · `Wedding.types.ts`
 - `Wedding.emailTemplate.ts` HTML shell + `rsvpConfirmationMail` / `rsvpGuestMail` (pure, return `MailOptions`) · `Wedding.eventLinks.ts` calendar / directions / website URLs
 - `Wedding.visitNotifier.ts` Telegram page-view alert (`AWENSE_CDN_TELEGRAM_BOT_TOKEN`; never throws)

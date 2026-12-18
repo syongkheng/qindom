@@ -20,13 +20,11 @@ import createAuthController from "./auth/Auth.controller.js";
 import createProfileController from "./profile/Profile.controller.js";
 import createItineraryController from "./itinerary/Itinerary.controller.js";
 import createBudgetController from "./budget/Budget.controller.js";
-import createTodoController from "./todo/Todo.controller.js";
 import createHouseLayoutController from "./house/HouseLayout.controller.js";
 import { createHouseShareController, createHouseShareViewController } from "./house/HouseShare.controller.js";
 import createApplePayController from "./applepay/ApplePay.controller.js";
 import createTgBotController from "./tgbot/TgBot.controller.js";
 import createGeocodeController from "./geocode/Geocode.controller.js";
-import createSsTodoControllerV1 from "./siri-shortcut/Todo.v1.controller.js";
 import createSsApplePayControllerV2 from "./siri-shortcut/ApplePay.v2.controller.js";
 import createSsApiKeyController from "./ss-api-key/SsApiKey.controller.js";
 import createWeddingController from "./wedding/Wedding.controller.js";
@@ -64,14 +62,12 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/pfp", mw.auth, createProfileController(db)],
     ["/itinerary", mw.std, createItineraryController(db)],
     ["/budget", mw.auth, createBudgetController(db)],
-    ["/todo", mw.auth, createTodoController(db)],
     ["/house-layout", mw.auth, createHouseLayoutController(db)],
     ["/house/share", mw.auth, createHouseShareController(db)],
     ["/house/view", mw.housePublic, createHouseShareViewController(db)],
     ["/applepay", mw.auth, createApplePayController(db)],
     ["/img/admin", mw.auth, createTgBotController(db)],
     ["/geocode", mw.std, createGeocodeController(db)],
-    ["/v1/ss", mw.ssKey, createSsTodoControllerV1(db)],
     ["/v2/ss", mw.ssKey, createSsApplePayControllerV2(db)],
     ["/ss-key", mw.auth, createSsApiKeyController(db)],
     ["/wedding", mw.std, createWeddingController(db)],

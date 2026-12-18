@@ -2,16 +2,16 @@
 
 Page-view analytics for every frontend (fndom, jessikheng, the PDCA website), a per-system dashboard in fndom, and the private report the PDCA site's `/insights` page reads. One router (`mw.std` in `app.ts`).
 
-| File | Role |
-|---|---|
-| `Analytics.controller.ts` | every route: `/collect`, `/report`, `/systems*`, `/admin/*` |
-| `AnalyticsSystem.service.ts` | registry (`tb_analytic_system`), 60 s in-memory cache, `toRegisteredSystem` |
-| `AnalyticsDashboard.service.ts` | `/collect` ingest + hourly summary (`tb_analytic_event`) |
-| `AnalyticsReport.ts` / `AnalyticsReport.service.ts` | report contract: pure validation/periods/aggregation + queries, viewer-key check |
-| `AnalyticsAccess.service.ts` | who may view which system (OWNER or a resource grant via `PermissionService`) |
-| `AnalyticsContract.ts` | ingest contract v1: screen resolution, origin checks (lenient `isOriginAllowed` for `/collect`; strict `isOriginRequiredAndAllowed` for `/report`, also used by contact), normalisation |
-| `Analytics.validator.ts` | hand-written request validation (replaced zod in Nov 2026, same accept/reject behaviour) |
-| `Analytics.types.ts` | DTOs, bodies, contract enums |
+| File                                                | Role                                                                                                                                                                                    |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Analytics.controller.ts`                           | every route: `/collect`, `/report`, `/systems*`, `/admin/*`                                                                                                                             |
+| `AnalyticsSystem.service.ts`                        | registry (`tb_analytic_system`), 60 s in-memory cache, `toRegisteredSystem`                                                                                                             |
+| `AnalyticsDashboard.service.ts`                     | `/collect` ingest + hourly summary (`tb_analytic_event`)                                                                                                                                |
+| `AnalyticsReport.ts` / `AnalyticsReport.service.ts` | report contract: pure validation/periods/aggregation + queries, viewer-key check                                                                                                        |
+| `AnalyticsAccess.service.ts`                        | who may view which system (OWNER or a resource grant via `PermissionService`)                                                                                                           |
+| `AnalyticsContract.ts`                              | ingest contract v1: screen resolution, origin checks (lenient `isOriginAllowed` for `/collect`; strict `isOriginRequiredAndAllowed` for `/report`, also used by contact), normalisation |
+| `Analytics.validator.ts`                            | hand-written request validation (replaced zod in Nov 2026, same accept/reject behaviour)                                                                                                |
+| `Analytics.types.ts`                                | DTOs, bodies, contract enums                                                                                                                                                            |
 
 All responses use the usual envelope `{ code, status, data }`. Errors use the registry shape `data = { code, message, fieldName, typeOfError, timestamp }`, except the report's 400 (below).
 
@@ -37,27 +37,27 @@ Public (`OptionalTokenFilter`: a logged-in user's username is stored, otherwise 
 }
 ```
 
-| Field | Rule |
-|---|---|
-| `v` | exactly `1` |
-| `system` | `^[a-z0-9][a-z0-9-]{0,63}$`, must be an active `tb_analytic_system` row |
-| `event` | snake_case `^[a-z][a-z0-9_]{0,63}$`; `page_view` drives the dashboard |
-| `sessionId` | 1–64 chars |
-| `timestamp` | optional whole number ≥ 0 (epoch ms); more than 24 h from server time → server time |
-| `page`, `referrer` | optional, ≤ 512 chars, default `""` |
-| `screen` | optional; `width`/`height` whole numbers 0–100000; `breakpoint` ≤ 32 chars; `size` ≤ 16 chars |
-| `properties` | optional plain object, default `{}`, ≤ 4096 bytes as JSON |
+| Field              | Rule                                                                                          |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| `v`                | exactly `1`                                                                                   |
+| `system`           | `^[a-z0-9][a-z0-9-]{0,63}$`, must be an active `tb_analytic_system` row                       |
+| `event`            | snake_case `^[a-z][a-z0-9_]{0,63}$`; `page_view` drives the dashboard                         |
+| `sessionId`        | 1–64 chars                                                                                    |
+| `timestamp`        | optional whole number ≥ 0 (epoch ms); more than 24 h from server time → server time           |
+| `page`, `referrer` | optional, ≤ 512 chars, default `""`                                                           |
+| `screen`           | optional; `width`/`height` whole numbers 0–100000; `breakpoint` ≤ 32 chars; `size` ≤ 16 chars |
+| `properties`       | optional plain object, default `{}`, ≤ 4096 bytes as JSON                                     |
 
 Lengths count Unicode characters (an emoji is one). Unknown keys are ignored. `screen.breakpoint` must be one of the system's keys, else it's stored as `unknown`; `screen.size` is kept if it is `small | medium | large`, else derived from the breakpoint, else `unknown`.
 
 Response: `{ "message": "Event recorded successfully." }`.
 
-| Status | `data.code` | When |
-|---|---|---|
-| 400 | `invalid_request_<field>` (`typeOfError: "format"`) | first failing field, as a path: `v`, `screen.width`, `properties`, or `body` when the body isn't an object |
-| 400 | `invalid_request_system` | system unknown or disabled |
-| 403 | `forbidden_access` | the system has `allowed_origins` and the `Origin` header isn't one of them (no `Origin` header passes) |
-| 429 | | rate limit |
+| Status | `data.code`                                         | When                                                                                                       |
+| ------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 400    | `invalid_request_<field>` (`typeOfError: "format"`) | first failing field, as a path: `v`, `screen.width`, `properties`, or `body` when the body isn't an object |
+| 400    | `invalid_request_system`                            | system unknown or disabled                                                                                 |
+| 403    | `forbidden_access`                                  | the system has `allowed_origins` and the `Origin` header isn't one of them (no `Origin` header passes)     |
+| 429    |                                                     | rate limit                                                                                                 |
 
 ### `POST /analytics/report` — `pdca.analytics.report/v1` (PDCA `/insights`)
 
@@ -72,11 +72,11 @@ Response: `{ contract, source: "qindom", generatedAt, period, comparePeriod, tot
 - Breakdowns: source (referrer of each visitor's first event: Google search, Google Maps, Instagram, Facebook, LinkedIn, TikTok, Other sites, Direct; the site's own hosts count as Direct), page (`page_view` by path), device (last `screen_size`: small = mobile, medium = tablet, large = desktop); tails beyond `limit` collapse into "Other".
 - Periods are Singapore dates. Not measurable: `country`/`searchTerm` → `[]`, `listing*` → 0.
 
-| Status | Body | When |
-|---|---|---|
-| 400 | `status: "Bad Request"`, `data: { message: "Request rejected", problems: [...] }` | invalid request; messages match the PDCA site's own validator (frozen shape, not the registry error) |
-| 403 | `forbidden_access` | the SAME response for unknown site/system, missing or disallowed origin, missing or wrong key |
-| 429 | | rate limit |
+| Status | Body                                                                              | When                                                                                                 |
+| ------ | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 400    | `status: "Bad Request"`, `data: { message: "Request rejected", problems: [...] }` | invalid request; messages match the PDCA site's own validator (frozen shape, not the registry error) |
+| 403    | `forbidden_access`                                                                | the SAME response for unknown site/system, missing or disallowed origin, missing or wrong key        |
+| 429    |                                                                                   | rate limit                                                                                           |
 
 An OWNER rotates the key with `POST /analytics/admin/systems/:key/read-key` and shares `https://<pdca-site>/insights?key=<key>`.
 
@@ -95,14 +95,14 @@ The old loose ingest `POST /analytics` (no caller, no length caps) was removed (
 
 Non-owner → 403 `forbidden_access` ("Insufficient permissions"). POSTs need the CSRF header. Grants never confer roles.
 
-| Route | Body | Response | Errors |
-|---|---|---|---|
-| `POST /admin/systems/:key/read-key` | `{}` | `{ readKey }` (shown once; only its hash is stored, the old key stops working) | 404 unknown system |
-| `GET /admin/systems` | | `[{ key, displayName, breakpoints, allowedOrigins, active }]` incl. disabled | |
-| `POST /admin/systems` | `{ key, displayName (trimmed, 1–128), breakpoints (1–12 of { key ^[A-Za-z0-9_-]{1,32}$, label 1–64, maxWidth positive int or null, size small/medium/large }), allowedOrigins? (≤ 20, `^https?://host[:port]$`, default []), active? (default true) }` | the full list | 400 `invalid_request_<path>` (e.g. `breakpoints.0.key`) |
-| `GET /admin/systems/:key/access` | | `[{ userId, username, email, system, accessLevel, grantedDt }]` | |
-| `POST /admin/systems/:key/access` | `{ username }` (an awense.com `fnd` account) | the grant list | 404 unknown system (checked first), 400 `invalid_request_username`, 404 "No awense.com account with that username" |
-| `POST /admin/systems/:key/access/:userId/revoke` | `{}` | the grant list | 400 `invalid_request_userId` |
+| Route                                            | Body                                                                                                                                                                                                                                                   | Response                                                                       | Errors                                                                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `POST /admin/systems/:key/read-key`              | `{}`                                                                                                                                                                                                                                                   | `{ readKey }` (shown once; only its hash is stored, the old key stops working) | 404 unknown system                                                                                                 |
+| `GET /admin/systems`                             |                                                                                                                                                                                                                                                        | `[{ key, displayName, breakpoints, allowedOrigins, active }]` incl. disabled   |                                                                                                                    |
+| `POST /admin/systems`                            | `{ key, displayName (trimmed, 1–128), breakpoints (1–12 of { key ^[A-Za-z0-9_-]{1,32}$, label 1–64, maxWidth positive int or null, size small/medium/large }), allowedOrigins? (≤ 20, `^https?://host[:port]$`, default []), active? (default true) }` | the full list                                                                  | 400 `invalid_request_<path>` (e.g. `breakpoints.0.key`)                                                            |
+| `GET /admin/systems/:key/access`                 |                                                                                                                                                                                                                                                        | `[{ userId, username, email, system, accessLevel, grantedDt }]`                |                                                                                                                    |
+| `POST /admin/systems/:key/access`                | `{ username }` (an awense.com `fnd` account)                                                                                                                                                                                                           | the grant list                                                                 | 404 unknown system (checked first), 400 `invalid_request_username`, 404 "No awense.com account with that username" |
+| `POST /admin/systems/:key/access/:userId/revoke` | `{}`                                                                                                                                                                                                                                                   | the grant list                                                                 | 400 `invalid_request_userId`                                                                                       |
 
 fndom `/admin/analytics-access` manages viewers and allowed origins; `/analytics` shows the dashboards.
 
@@ -110,8 +110,8 @@ fndom `/admin/analytics-access` manages viewers and allowed origins; `/analytics
 
 Create its row with `POST /analytics/admin/systems`, add its origin to `allowedOrigins` (and to `ALLOWED_ORIGINS` for CORS), then send the collect payload above.
 
-| system | Frontend |
-|---|---|
-| `fndom` | awense.com |
-| `jessikheng` | wedding site |
+| system             | Frontend             |
+| ------------------ | -------------------- |
+| `fndom`            | awense.com           |
+| `jessikheng`       | wedding site         |
 | `dental-directory` | PDCA dental lab site |

@@ -10,10 +10,10 @@ import { IS_PRD } from "../../config/env.js";
 // `logContext` parameter; outside a request (boot, bot polling, WebSockets) every call is a
 // no-op and step callbacks simply run.
 //
-//   await trace.step("SERVICE", "List todos", async (step) => {
+//   await trace.step("SERVICE", "List layouts", async (step) => {
 //     const rows = await this.db.find(...);   // SQL timing lines attach to this step
 //     step.done(`${rows.length} task(s)`);
-//     return rows.map(toTodoDto);
+//     return rows.map(toLayoutDto);
 //   });
 //
 // Every string is sanitised (LogSanitizer.ts) as it is recorded, so the trace never holds a raw value.

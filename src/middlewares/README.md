@@ -4,13 +4,13 @@ The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware sta
 
 Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add per-route `MandatoryTokenFilter` / `OptionalTokenFilter` / limiters only when some of their routes need them.
 
-| Preset           | Chain                                                               | Used by                                            |
-| ---------------- | ------------------------------------------------------------------- | -------------------------------------------------- |
-| `mw.pub`         | RestRequestLogger                                                   | (no route today)                                   |
-| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, itinerary, analytics, …)       |
-| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, todo, applepay, …)            |
-| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v1/ss`, `/v2/ss` (iPhone Shortcuts / Scriptable) |
-| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`                               |
+| Preset           | Chain                                                               | Used by                                      |
+| ---------------- | ------------------------------------------------------------------- | -------------------------------------------- |
+| `mw.pub`         | RestRequestLogger                                                   | (no route today)                             |
+| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, itinerary, analytics, …) |
+| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, applepay, …)            |
+| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)                  |
+| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`                         |
 
 ---
 

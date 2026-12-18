@@ -350,18 +350,18 @@ describe("trace", () => {
 describe("TelegramLogModules", () => {
   test("every Express prefix in the route table (app.ts) maps to a module key", () => {
     const prefixes = createRoutes({} as KnexSqlUtilities, {} as CameraService).map(([prefix]) => prefix);
-    assert.ok(prefixes.length > 20, "route table not found");
+    assert.ok(prefixes.length > 15, "route table not found");
     for (const prefix of prefixes) assert.ok(resolveModuleKey(prefix), `no Telegram log module for ${prefix}`);
   });
 
   test("routes resolve by longest prefix; house covers both house prefixes", () => {
-    assert.equal(resolveModuleKey("/todo/abc/update"), "todo");
+    assert.equal(resolveModuleKey("/budget/abc/update"), "budget");
     assert.equal(resolveModuleKey("/house-layout/1"), "house");
     assert.equal(resolveModuleKey("/house/share"), "house");
     assert.equal(resolveModuleKey("/house/view/tok"), "house");
     assert.equal(resolveModuleKey("/camera/device"), "camera");
     assert.equal(resolveModuleKey("/v2/ss/ap/sms"), "siri-shortcut");
-    assert.equal(resolveModuleKey("/todoX"), null);
+    assert.equal(resolveModuleKey("/budgetX"), null);
     assert.equal(resolveModuleKey("/nope"), null);
   });
 
@@ -370,7 +370,7 @@ describe("TelegramLogModules", () => {
     assert.equal(new Set(keys).size, keys.length);
     assert.equal(new Set(TELEGRAM_LOG_MODULES.map((m) => m.key)).size, keys.length);
     assert.deepEqual(TELEGRAM_LOG_MODULE_KEYS.find((m) => m.key === "house")?.paths, ["/house-layout", "/house"]);
-    assert.deepEqual(TELEGRAM_LOG_MODULE_KEYS.find((m) => m.key === "siri-shortcut")?.paths, ["/v1/ss", "/v2/ss"]);
+    assert.deepEqual(TELEGRAM_LOG_MODULE_KEYS.find((m) => m.key === "siri-shortcut")?.paths, ["/v2/ss"]);
   });
 });
 
@@ -413,7 +413,7 @@ describe("TelegramLogSubscriptionService", () => {
 
   test("matrix: every module defaults to on; active overrides apply per chat", async () => {
     const { db, calls } = fakeDb(chats, [
-      { chat_id: 11, module_key: "todo", is_enabled: 0, record_status: "A" },
+      { chat_id: 11, module_key: "budget", is_enabled: 0, record_status: "A" },
       { chat_id: 22, module_key: "auth", is_enabled: 0, record_status: "D" },
     ]);
     const matrix = await new TelegramLogSubscriptionService(db).listMatrix();
@@ -425,7 +425,7 @@ describe("TelegramLogSubscriptionService", () => {
         [22, "User 2"],
       ],
     );
-    assert.equal(matrix.chats[0].enabled.todo, false);
+    assert.equal(matrix.chats[0].enabled.budget, false);
     assert.equal(matrix.chats[0].enabled.auth, true);
     assert.equal(matrix.chats[1].enabled.auth, true);
     assert.equal(Object.keys(matrix.chats[1].enabled).length, TELEGRAM_LOG_MODULE_KEYS.length);
@@ -448,20 +448,20 @@ describe("TelegramLogSubscriptionService", () => {
     const overrides: Row[] = [];
     const { db, calls } = fakeDb(chats, overrides);
     const svc = new TelegramLogSubscriptionService(db);
-    assert.equal(await svc.isEnabled(11, "todo"), true);
+    assert.equal(await svc.isEnabled(11, "budget"), true);
 
-    await svc.setEnabled(11, "todo", false);
+    await svc.setEnabled(11, "budget", false);
     assert.equal(calls.filter((c) => c.op === "insert").length, 1);
-    assert.equal(await svc.isEnabled(11, "todo"), false);
+    assert.equal(await svc.isEnabled(11, "budget"), false);
 
-    await svc.setEnabled(11, "todo", true);
+    await svc.setEnabled(11, "budget", true);
     const update = calls.find((c) => c.op === "update")!;
     assert.deepEqual(update.args[0], { id: 99 });
     assert.equal((update.args[1] as Row).is_enabled, 1);
-    assert.equal(await svc.isEnabled(11, "todo"), true);
+    assert.equal(await svc.isEnabled(11, "budget"), true);
     // Lookups select only what they need and filter on the active status.
     const lookups = calls.filter((c) => c.op === "findOne");
-    assert.deepEqual(lookups[0].args, [{ chat_id: 11, module_key: "todo", record_status: "A" }, ["is_enabled"]]);
+    assert.deepEqual(lookups[0].args, [{ chat_id: 11, module_key: "budget", record_status: "A" }, ["is_enabled"]]);
     assert.deepEqual(lookups[1].args[1], ["id"]);
   });
 

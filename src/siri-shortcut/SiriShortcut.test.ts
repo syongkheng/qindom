@@ -1,13 +1,8 @@
-import { test, describe, before, after } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import type { AddressInfo } from "node:net";
-import type { Server } from "node:http";
-import express, { NextFunction, Request, Response } from "express";
 import { parseAmount, parseCardLast4, parseMerchant } from "./ApplePaySms.parser.js";
 import { validateSmsBody } from "./SiriShortcut.validator.js";
-import createSsTodoControllerV1 from "./Todo.v1.controller.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // Real alert texts (card digits anonymised), one per bank format.
 const CITI_TIKTOK =
@@ -139,75 +134,5 @@ describe("validateSmsBody (V2)", () => {
     assertInvalid(() => validateSmsBody({ smsBody: "You spent SGD 5.00 today" }), "merchant");
     assertInvalid(() => validateSmsBody({ smsBody: `SGD 5.00 spent at ${"M".repeat(256)}.` }), "merchant");
     assertInvalid(() => validateSmsBody({ smsBody: "SGD 100,000,000.00 spent at Shop." }), "amount");
-  });
-});
-
-// ── HTTP: /v1/ss widget route (the V1 Apple Pay routes were removed in Nov 2026), in-process with a fake DB ──
-
-type Row = Record<string, unknown>;
-
-describe("HTTP /v1/ss", () => {
-  const tasks: Row[] = [
-    { uuid: "a", title: "Old", done: 0, pinned: 0, sort_order: 1 },
-    { uuid: "b", title: "Done", done: 1, pinned: 0, sort_order: 2 },
-    { uuid: "c", title: "Pinned", done: 0, pinned: 1, sort_order: 3 },
-  ];
-  const fakeDb = {
-    async find(table: string) {
-      if (table === "tb_todo_task") return tasks;
-      return [];
-    },
-  };
-
-  let server: Server;
-  let baseUrl: string;
-
-  before(async () => {
-    const app = express();
-    app.use(express.json());
-    app.use((req: Request, _res: Response, next: NextFunction) => {
-      // Mimic RequestApiKeyFilter resolving the key's owner (except under /no-user).
-      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-      if (!req.path.startsWith("/no-user")) req.apiKeyUserId = 42;
-      trace.run(req.trace, next);
-    });
-    for (const prefix of ["/v1/ss", "/no-user"]) {
-      app.use(prefix, createSsTodoControllerV1(fakeDb as never));
-    }
-    await new Promise<void>((resolve) => {
-      server = app.listen(0, "127.0.0.1", () => resolve());
-    });
-    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  });
-
-  after(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
-
-  async function get(path: string) {
-    const res = await fetch(`${baseUrl}${path}`, { headers: { "Content-Type": "application/json" } });
-    return { status: res.status, json: (await res.json()) as { data: Record<string, unknown> & unknown[] } };
-  }
-
-  test("GET /todo returns the widget feed { tasks, openCount }, pinned first", async () => {
-    const { status, json } = await get("/v1/ss/todo");
-    assert.equal(status, 200);
-    assert.deepEqual(json.data, { tasks: ["Pinned", "Old"], openCount: 2 });
-  });
-
-  test("GET /todo → 401 when no API-key user was resolved", async () => {
-    const { status } = await get("/no-user/todo");
-    assert.equal(status, 401);
-  });
-
-  test("the removed V1 Apple Pay routes no longer match (404)", async () => {
-    for (const method of ["POST", "GET"] as const) {
-      const res = await fetch(`${baseUrl}/v1/ss/ap/transaction`, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: method === "POST" ? JSON.stringify({ amount: "1.00", merchant: "m", name: "n" }) : undefined,
-      });
-      assert.equal(res.status, 404, method);
-    }
   });
 });

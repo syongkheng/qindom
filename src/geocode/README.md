@@ -12,9 +12,11 @@
  <summary><code>GET</code> <code>/geocode?q=</code></summary>
 
 ##### Query parameters
+
 - `q`: required, 1–200 characters (code points, so an emoji counts 1) after trimming, checked by `validateGeocodeQuery` (`Geocode.validator.ts`), e.g. `Marina Bay Sands, Singapore`.
 
 ##### Response: `NominatimPlaceDto[]` (`Geocode.types.ts`)
+
 Up to 10 Nominatim results, passed through unchanged. Fields fndom reads:
 
 ```
@@ -37,8 +39,10 @@ Up to 10 Nominatim results, passed through unchanged. Fields fndom reads:
 ```
 
 ##### Errors
-| Status | When | `data.code` |
-|---|---|---|
-| 400 | `q` missing, blank or > 200 chars | `invalid_request_q` |
-| 502 | Nominatim failed, or the queue is full | `external_request_exception` |
+
+| Status | When                                   | `data.code`                  |
+| ------ | -------------------------------------- | ---------------------------- |
+| 400    | `q` missing, blank or > 200 chars      | `invalid_request_q`          |
+| 502    | Nominatim failed, or the queue is full | `external_request_exception` |
+
 </details>

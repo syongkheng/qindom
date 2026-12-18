@@ -57,8 +57,8 @@ describe("models/databases row types", () => {
 
   test("every row type belongs to a table that still exists after all migrations", () => {
     const live = liveTablesFromMigrations();
-    // Sanity: the replay sees creates and drops (mcp key created then dropped; todo created).
-    assert.ok(live.has("tb_todo_task"));
+    // Sanity: the replay sees creates and drops (mcp key created then dropped; ss key created).
+    assert.ok(live.has("tb_ss_api_key"));
     assert.ok(!live.has("tb_mcp_api_key"));
     assert.ok(!live.has("tb_suggestion_activity"));
     assert.ok(!live.has("tb_hdb_pphs"));
