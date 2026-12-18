@@ -20,7 +20,7 @@ const RESOURCE_ACCESS_TABLE = "tb_aa_resource_access";
 
 export const Roles = {
   OWNER: "SYSTEM_R5",
-  /** Legacy literal still used by the suggestion routes. */
+  /** Legacy literal: stored on older rows. */
   LEGACY_ADMIN: "admin",
 } as const;
 

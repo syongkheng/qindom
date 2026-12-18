@@ -17,7 +17,7 @@ Related types that live elsewhere:
 
 ### Row type rules (enforced by `Models.test.ts`)
 
-- File `tb_<table>.ts` named exactly after the table; it exports one interface `ITB_<TABLE>` (e.g. `tb_travel_agenda_item.ts` → `ITB_TRAVEL_AGENDA_ITEM`, `tb_lrt_mrt_station.ts` → `ITB_LRT_MRT_STATION`).
+- File `tb_<table>.ts` named exactly after the table; it exports one interface `ITB_<TABLE>` (e.g. `tb_applepay_transaction.ts` → `ITB_APPLEPAY_TRANSACTION`, `tb_lrt_mrt_station.ts` → `ITB_LRT_MRT_STATION`).
 - Only for tables that exist after replaying the migrations; delete the type when its table is dropped.
 - `record_status: RecordStatus` (`tb_tg_stats_whitelist` also allows its legacy `"I"`, `WHITELIST_REMOVED_STATUS` in `tgbot/TgBot.types.ts`). No `any`.
 - Columns that are `NULL` / `DEFAULT NULL` in the migrations are typed `| null`. `?` marks columns an insert may omit (auto-increment ids, defaults).

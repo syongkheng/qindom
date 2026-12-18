@@ -152,7 +152,6 @@ Each feature folder `src/<module>/` holds:
 - Free-form input parsing (SMS, scraped text) lives in a pure `<Feature>.parser.ts` returning null for missing parts; the validator decides which gaps are 400s.
 - When two modules check the same column, the owning module exports the limit (`MAX_AMOUNT`, `MERCHANT_MAX_LENGTH`).
 - Third-party calls: any failure (network error, non-OK status, unreadable body) → `Exceptions.ExternalRequest` (502); missing server config (API key) → `Unknown` (500) with a server log.
-- Every Nominatim call goes through geocode's `searchNominatim` (one shared 1 req/s queue + UA); no second client.
 - Coordinates in query strings are validated as plain decimals (`/^-?\d+(\.\d+)?$/`) and range-checked (±90 / ±180).
 - Logic duplicated across repos on purpose (e.g. the 3-pin to-do cap in qindom + fndom) carries a comment in both places pointing at the other.
 - Build query strings with `URLSearchParams`, not string concatenation, and name limits like `NOMINATIM_RESULT_LIMIT`.
@@ -267,3 +266,4 @@ Each feature folder `src/<module>/` holds:
 
 ## Open questions
 | 2026-12-19 | User: photo uploads/image CDN and the To-do module (incl. `/v1/ss/todo` widget feed) removed, tables dropped. |
+| 2026-12-19 | User: itinerary, trip suggestions and geocode removed (restore from git if needed). Tables then dropped at the user's request after a backup (migration 20261219000200). |

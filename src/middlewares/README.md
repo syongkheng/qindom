@@ -7,7 +7,7 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 | Preset           | Chain                                                               | Used by                                      |
 | ---------------- | ------------------------------------------------------------------- | -------------------------------------------- |
 | `mw.pub`         | RestRequestLogger                                                   | (no route today)                             |
-| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, itinerary, analytics, …) |
+| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, analytics, …) |
 | `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, applepay, …)            |
 | `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)                  |
 | `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`                         |
@@ -66,7 +66,6 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `verifyEmailLimiter`        | 10 / 15 min    |                                                                                       |
 | `resendVerifyLimiter`       | 3 / 15 min     |                                                                                       |
 | `adminLimiter`              | 60 / 15 min    | auth + analytics admin                                                                |
-| `itineraryChallengeLimiter` | 10 / 15 min    | failures only                                                                         |
 | `weddingRsvpLimiter`        | 10 / 15 min    |                                                                                       |
 | `houseViewLimiter`          | 60 / 1 min     |                                                                                       |
 | `analyticsLimiter`          | 120 / 1 min    |                                                                                       |

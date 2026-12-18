@@ -137,14 +137,6 @@ export const adminLimiter = limiter({
   message: "Too many admin requests. Please slow down.",
 });
 
-/** POST /itinerary/challenge: only failed guesses count toward the limit. */
-export const itineraryChallengeLimiter = limiter({
-  windowMs: 15 * Time.MINUTE_MS,
-  limit: 10,
-  skipSuccessfulRequests: true,
-  message: "Too many access code attempts. Please try again in 15 minutes.",
-});
-
 /** POST /wedding/rsvp: each submission sends up to 11 emails (submitter + 10 guests). */
 export const weddingRsvpLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,

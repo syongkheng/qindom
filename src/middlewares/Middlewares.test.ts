@@ -923,13 +923,6 @@ describe("Rate limiters", () => {
     },
     { name: "adminLimiter", limit: 60, windowSec: 15 * MIN, message: "Too many admin requests. Please slow down." },
     {
-      name: "itineraryChallengeLimiter",
-      limit: 10,
-      windowSec: 15 * MIN,
-      message: "Too many access code attempts. Please try again in 15 minutes.",
-      skipSuccessful: true,
-    },
-    {
       name: "weddingRsvpLimiter",
       limit: 10,
       windowSec: 15 * MIN,
@@ -1053,7 +1046,7 @@ describe("Rate limiters", () => {
 
   test("skipSuccessfulRequests limiters: successes never count", async () => {
     const who = { "X-Real-IP": ip() };
-    for (let i = 0; i < 15; i++) assert.equal((await hit("itineraryChallengeLimiter", who)).status, 200);
+    for (let i = 0; i < 15; i++) assert.equal((await hit("passwordCheckLimiter", who)).status, 200);
   });
 
   test("countAsFailedAttempt: a flagged 200 counts toward a skipSuccessfulRequests limiter", async () => {
