@@ -14,15 +14,15 @@ Accounts, sessions and the OWNER admin pages. Mounted at `/auth` with `mw.std` (
 | `Auth.types.ts`               | `Auth*Body` / `Auth*Dto`, `UserState`                                      |
 | `Permission.ts`               | `Roles`, `parseRoles`, `isValidRole`, `isOwner`, used app-wide             |
 
-DB: `tb_aa_user` (unique `username_system_active` among active rows).
+DB: `tb_aa_auth_user` (unique `username_system_active` among active rows).
 
 ## Security model (do not change without a decision)
 
-- **Sessions:** the JWT is only ever sent as the httpOnly `jwt_token` cookie (+ readable `csrf_token`) via `setAuthCookies`; it is never in a response body. Each new session is stored in `tb_aa_user.token`, and `MandatoryTokenFilter` rejects any cookie that isn't the stored token, so login / verify / password change revoke every other session. Roles are read from the DB row on every request, not from the JWT.
+- **Sessions:** the JWT is only ever sent as the httpOnly `jwt_token` cookie (+ readable `csrf_token`) via `setAuthCookies`; it is never in a response body. Each new session is stored in `tb_aa_auth_user.token`, and `MandatoryTokenFilter` rejects any cookie that isn't the stored token, so login / verify / password change revoke every other session. Roles are read from the DB row on every request, not from the JWT.
 - **Soft-deleted = gone:** every user read and write is scoped to `record_status = 'A'`. `issueSession` stores the token by `{ id, record_status: 'A' }` (never by `username_system`, which a soft-deleted twin row can share), password writes and role updates likewise; a role update for a missing or soft-deleted user is 404.
 - **CSRF:** every non-GET route behind `MandatoryTokenFilter` needs `X-CSRF-Token` = `csrf_token` cookie.
 - **Passwords:** bcrypt, 10 rounds (`BCRYPT_SALT_ROUNDS`). Strength: ≥ 8 chars with lower, upper, digit and symbol (mirrored in fndom `PasswordUtils.ts`). At most 72 UTF-8 bytes (`PASSWORD_MAX_BYTES`, bcrypt ignores the rest) everywhere a password is sent: a new password over it (register, update `newPassword`) → 400 `weak_password`; an existing one (login, verify-email, validate, update `currentPassword`) → 400 `invalid_request_<field>`.
-- **Field caps** (tb_aa_user column widths): `email` 255 chars, `system` 256 (trimmed), `username` 3–64 (trimmed). Over the cap → 400 `invalid_request_<field>` (an oversized email used to reach the insert and answer 500 `registration_failed`).
+- **Field caps** (tb_aa_auth_user column widths): `email` 255 chars, `system` 256 (trimmed), `username` 3–64 (trimmed). Over the cap → 400 `invalid_request_<field>` (an oversized email used to reach the insert and answer 500 `registration_failed`).
 - **Password re-checks:** `/password/validate` and `/password/update` share `passwordCheckLimiter`: 10 failed attempts per user per 15 min (keyed on the session user id, so rotating IPs doesn't help), then 429. A wrong password on validate still answers 200 `{ isValid: false }` but counts (`countAsFailedAttempt`); update's 401 (and any 400) counts by status.
 - **Owner lock-out:** an OWNER can't remove their own `SYSTEM_R5` via `POST /admin/users/:id/roles` (403 `forbidden_access` "You can't remove your own owner role"). Other users' roles, including other owners', can be changed freely.
 - **Logs:** nothing auth logs can identify a user: emails are masked (`maskEmail`, "a****@example.com"), usernames reduced to their first letter, and passwords, OTPs, tokens and cookies are `[Redacted]` by the central sanitiser (`utils/logging/LogSanitizer.ts`), which also runs over every PM2 line (SMTP / driver errors). The log routes below answer with log data and don't re-log it.

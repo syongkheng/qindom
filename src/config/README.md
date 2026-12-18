@@ -57,7 +57,7 @@ Trade-off, chosen deliberately: Node's default (exit, then PM2 restarts) guarant
 
 The request-log alerts can't carry a process-level error (they are rendered from a request log and sent to the chats `RestRequestLogger` resolves per request), so the guard has its own send path:
 
-- **Who:** every subscribed chat (active `tb_tg_stats_whitelist` rows with a `telegram_chat_id`, `TelegramLogSubscriptionService.listSubscribedChatIdsCached`), like request errors, which also ignore the per-module toggles. Sent with `sendTelegramHtml`.
+- **Who:** every subscribed chat (active `tb_telegram_admin` rows with a `telegram_chat_id`, `TelegramLogSubscriptionService.listSubscribedChatIdsCached`), like request errors, which also ignore the per-module toggles. Sent with `sendTelegramHtml`.
 - **When:** only when `IS_PRD` and `AWENSE_CDN_TELEGRAM_BOT_TOKEN` is set (the token is read on every crash; blank = unset), and only after `setupCrashAlerts(db)` ran in the `listen` callback. A crash during boot, before that, is only logged. Dev crashes stay in the console.
 - **What:** `🚨 Process error (kept running)`, the event type, `APP_ENV`, the message (≤ 500 code points) and the stack (≤ 1500 code points) in a `<pre>`. Text goes through the same best-effort scrubbing as the PM2 lines (`redactTextForLog` + emails masked) and is escaped.
 - **How often:** the same event type + message at most once per `CRASH_ALERT_DEDUPE_WINDOW_MS` (5 min), and at most `CRASH_ALERT_MAX_PER_WINDOW` (10) alerts per 5 min in total, so a crash loop (even one whose message carries an id) can't flood the chat. Suppressed repeats are still in the PM2 log, one line each.

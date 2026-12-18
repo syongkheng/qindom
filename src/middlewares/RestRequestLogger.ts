@@ -35,7 +35,7 @@ function isTelegramSilentRoute(req: Request, statusCode: number): boolean {
 }
 
 /**
- * Which subscribed chats (every active `tb_tg_stats_whitelist` chat, see
+ * Which subscribed chats (every active `tb_telegram_admin` chat, see
  * `TelegramLogSubscriptionService`) get this request's Telegram alert. Errors and unmapped
  * routes go to every chat; a chat's per-module toggle only hides that module's successes.
  * Best-effort: a lookup failure sends no alert and never blocks the flush.

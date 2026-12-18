@@ -57,7 +57,7 @@ import { trace } from "../utils/logging/Trace.js";
 
 type Row = Record<string, any>;
 
-const USER_TABLE = "tb_aa_user";
+const USER_TABLE = "tb_aa_auth_user";
 const PASSWORD = "Str0ng!pass";
 const SYSTEM = "fnd";
 const OWNER_ROLE = "SYSTEM_R5";
@@ -1051,7 +1051,7 @@ describe("Auth validators", () => {
     assert.throws(() => validateLoginBody({ email: "a@b.co", password: "x" }), { code: "invalid_request_system" });
   });
 
-  test("caps at the tb_aa_user column widths and bcrypt's 72 bytes (A7)", () => {
+  test("caps at the tb_aa_auth_user column widths and bcrypt's 72 bytes (A7)", () => {
     assert.equal(EMAIL_MAX_LENGTH, 255);
     assert.equal(SYSTEM_MAX_LENGTH, 256);
     assert.equal(PASSWORD_MAX_BYTES, 72);

@@ -5,8 +5,8 @@ Page-view analytics for every frontend (fndom, jessikheng, the PDCA website), a 
 | File                                                | Role                                                                                                                                                                                    |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Analytics.controller.ts`                           | every route: `/collect`, `/report`, `/systems*`, `/admin/*`                                                                                                                             |
-| `AnalyticsSystem.service.ts`                        | registry (`tb_analytic_system`), 60 s in-memory cache, `toRegisteredSystem`                                                                                                             |
-| `AnalyticsDashboard.service.ts`                     | `/collect` ingest + hourly summary (`tb_analytic_event`)                                                                                                                                |
+| `AnalyticsSystem.service.ts`                        | registry (`tb_analytics_system`), 60 s in-memory cache, `toRegisteredSystem`                                                                                                            |
+| `AnalyticsDashboard.service.ts`                     | `/collect` ingest + hourly summary (`tb_analytics_event`)                                                                                                                               |
 | `AnalyticsReport.ts` / `AnalyticsReport.service.ts` | report contract: pure validation/periods/aggregation + queries, viewer-key check                                                                                                        |
 | `AnalyticsAccess.service.ts`                        | who may view which system (the OWNER only)                                                                                                                                              |
 | `AnalyticsContract.ts`                              | ingest contract v1: screen resolution, origin checks (lenient `isOriginAllowed` for `/collect`; strict `isOriginRequiredAndAllowed` for `/report`, also used by contact), normalisation |
@@ -40,7 +40,7 @@ Public (`OptionalTokenFilter`: a logged-in user's username is stored, otherwise 
 | Field              | Rule                                                                                          |
 | ------------------ | --------------------------------------------------------------------------------------------- |
 | `v`                | exactly `1`                                                                                   |
-| `system`           | `^[a-z0-9][a-z0-9-]{0,63}$`, must be an active `tb_analytic_system` row                       |
+| `system`           | `^[a-z0-9][a-z0-9-]{0,63}$`, must be an active `tb_analytics_system` row                      |
 | `event`            | snake_case `^[a-z][a-z0-9_]{0,63}$`; `page_view` drives the dashboard                         |
 | `sessionId`        | 1–64 chars                                                                                    |
 | `timestamp`        | optional whole number ≥ 0 (epoch ms); more than 24 h from server time → server time           |
@@ -61,7 +61,7 @@ Response: `{ "message": "Event recorded successfully." }`.
 
 ### `POST /analytics/report` — `pdca.analytics.report/v1` (PDCA `/insights`)
 
-No login (the PDCA site has no accounts). Header `x-analytics-key: <viewer key>` must match `tb_analytic_system.read_key_hash` (sha256 hex, timing-safe), and the `Origin` header is **required** and must be in the system's `allowed_origins` (`isOriginRequiredAndAllowed`; user decision Y1). `site` → system via `REPORT_SITES` (`pdcadental.com` → `dental-directory`). `analyticsReportLimiter` 30/min/IP.
+No login (the PDCA site has no accounts). Header `x-analytics-key: <viewer key>` must match `tb_analytics_system.read_key_hash` (sha256 hex, timing-safe), and the `Origin` header is **required** and must be in the system's `allowed_origins` (`isOriginRequiredAndAllowed`; user decision Y1). `site` → system via `REPORT_SITES` (`pdcadental.com` → `dental-directory`). `analyticsReportLimiter` 30/min/IP.
 
 Request (exact keys, no others): `{ contract: "pdca.analytics.report/v1", site: "pdcadental.com", timezone: "Asia/Singapore", period: { start, end }, compare: "previous_month", metrics[], breakdowns[], limit (1–20) }`; period ≤ 366 days.
 

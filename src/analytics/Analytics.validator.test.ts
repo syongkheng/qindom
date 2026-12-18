@@ -354,7 +354,7 @@ const SYSTEM_CASES: [string, unknown, Outcome][] = [
   ["allowedOrigins before active", { ...sys, allowedOrigins: ["x"], active: null }, fails("allowedOrigins.0")],
 ];
 
-// ── tb_analytic_system JSON columns ───────────────────────────────────────────
+// ── tb_analytics_system JSON columns ───────────────────────────────────────────
 
 const STORED_BREAKPOINT_CASES: [string, string, unknown][] = [
   ["valid list", JSON.stringify([bp("sm"), bp("xl", null)]), [bp("sm"), bp("xl", null)]],

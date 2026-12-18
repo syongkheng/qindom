@@ -12,7 +12,7 @@ const ADMIN_MENU = "Commands:\n  /help — show this message";
 type CommandHandler = (msg: Message) => Promise<void>;
 
 /**
- * The admin bot (polling). A whitelisted admin's (`tb_tg_stats_whitelist`) `/start` in a private chat
+ * The admin bot (polling). A whitelisted admin's (`tb_telegram_admin`) `/start` in a private chat
  * stores the chat id that log alerts and contact-form messages go to. Not started without a token.
  */
 export async function initTgBot(db: KnexSqlUtilities): Promise<void> {

@@ -2,12 +2,12 @@ import crypto from "crypto";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { ITB_ANALYTIC_SYSTEM } from "../models/databases/tb_analytic_system.js";
+import { ITB_ANALYTICS_SYSTEM } from "../models/databases/tb_analytics_system.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { aggregateReport, comparePeriod, EventRow, periodRangeMs, REPORT_SITES, visitorOf } from "./AnalyticsReport.js";
 import { isOriginRequiredAndAllowed } from "./AnalyticsContract.js";
-import { ANALYTIC_SYSTEM_TABLE, AnalyticsSystemService } from "./AnalyticsSystem.service.js";
-import { ANALYTIC_EVENT_TABLE } from "./AnalyticsDashboard.service.js";
+import { ANALYTICS_SYSTEM_TABLE, AnalyticsSystemService } from "./AnalyticsSystem.service.js";
+import { ANALYTICS_EVENT_TABLE } from "./AnalyticsDashboard.service.js";
 import { AnalyticsReadKeyDto, AnalyticsReportBody, AnalyticsReportDto, RegisteredSystem } from "./Analytics.types.js";
 import { trace } from "../utils/logging/Trace.js";
 
@@ -41,8 +41,8 @@ const ownHosts = (system: RegisteredSystem) =>
   system.allowedOrigins.map((o) => new URL(o).hostname.replace(/^www\./, ""));
 
 /**
- * POST /analytics/report — pdca.analytics.report/v1 from tb_analytic_event.
- * Read access is by a per-system viewer key (tb_analytic_system.read_key_hash), not a user login,
+ * POST /analytics/report — pdca.analytics.report/v1 from tb_analytics_event.
+ * Read access is by a per-system viewer key (tb_analytics_system.read_key_hash), not a user login,
  * because the PDCA site has no accounts.
  */
 export class AnalyticsReportService {
@@ -68,8 +68,8 @@ export class AnalyticsReportService {
     if (!system || !isOriginRequiredAndAllowed(system, origin)) throw new Exceptions.ForbiddenAccess();
 
     return trace.step("SERVICE", "Check report read key", async () => {
-      const row = await this.db.findOne<ITB_ANALYTIC_SYSTEM>(
-        ANALYTIC_SYSTEM_TABLE,
+      const row = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(
+        ANALYTICS_SYSTEM_TABLE,
         { system_key: system.key, record_status: RecordStatus.ACTIVE },
         ["read_key_hash"],
       );
@@ -82,13 +82,13 @@ export class AnalyticsReportService {
   rotateReadKey(systemKey: string): Promise<AnalyticsReadKeyDto> {
     return trace.step("SERVICE", "Rotate report read key", async (step) => {
       step.done(systemKey);
-      const existing = await this.db.findOne<ITB_ANALYTIC_SYSTEM>(ANALYTIC_SYSTEM_TABLE, { system_key: systemKey }, [
+      const existing = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { system_key: systemKey }, [
         "id",
       ]);
       if (!existing?.id) throw new Exceptions.NotFound();
       const readKey = this.generateKey();
-      await this.db.update<ITB_ANALYTIC_SYSTEM>(
-        ANALYTIC_SYSTEM_TABLE,
+      await this.db.update<ITB_ANALYTICS_SYSTEM>(
+        ANALYTICS_SYSTEM_TABLE,
         { id: existing.id },
         { read_key_hash: sha256Hex(readKey), updated_dt: this.now() },
       );
@@ -106,7 +106,7 @@ export class AnalyticsReportService {
 
       const rows = await this.db.raw<EventRow[]>(
         `SELECT event, session_id, properties, page, referrer, screen_size, created_at
-           FROM ${ANALYTIC_EVENT_TABLE}
+           FROM ${ANALYTICS_EVENT_TABLE}
           WHERE \`system\` = ? AND event IN (${placeholders}) AND created_at >= ? AND created_at < ?`,
         [system.key, ...REPORT_EVENTS, from, to],
       );
@@ -118,7 +118,7 @@ export class AnalyticsReportService {
       if (visitors.length) {
         const seen = await this.db.raw<{ vid: string; first_at: number | string }[]>(
           `SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(properties, '$.visitorId')), session_id) AS vid, MIN(created_at) AS first_at
-             FROM ${ANALYTIC_EVENT_TABLE}
+             FROM ${ANALYTICS_EVENT_TABLE}
             WHERE \`system\` = ? AND created_at < ?
             GROUP BY vid`,
           [system.key, to],

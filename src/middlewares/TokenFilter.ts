@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { trace } from "../utils/logging/Trace.js";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
 import { IDecodedTokenUser } from "../token/Token.types.js";
-import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
+import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import db from "../config/db/mysql.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { JWT_COOKIE, CSRF_COOKIE } from "../utils/AuthCookieUtilities.js";
@@ -12,7 +12,7 @@ import { verifyToken } from "../token/Token.service.js";
 import { parseRoles } from "../auth/Permission.js";
 import { handleException } from "../utils/RequestUtilities.js";
 
-const USER_TABLE = "tb_aa_user";
+const USER_TABLE = "tb_aa_auth_user";
 const SESSION_COLUMNS = ["id", "token", "roles"] as const;
 const CSRF_HEADER = "x-csrf-token";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -56,7 +56,7 @@ function isCsrfValid(req: Request): boolean {
  * when the user is gone or the token was rotated; a failed lookup throws the DB's error.
  */
 async function loadSessionUser(decoded: IDecodedTokenUser, token: string): Promise<IDecodedTokenUser | null> {
-  const user = await db.findOne<ITB_AA_USER>(
+  const user = await db.findOne<ITB_AA_AUTH_USER>(
     USER_TABLE,
     { username_system: `${decoded.username}_${decoded.system}`, record_status: RecordStatus.ACTIVE },
     SESSION_COLUMNS,

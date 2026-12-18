@@ -2,7 +2,7 @@
 
 - Manages the user's `ss_` API key, used by Siri Shortcuts (`x-api-key` header on `/v2/ss/*`).
 - **Auth:** JWT (`mw.auth`). Every route acts on the logged-in user's own key.
-- One active key per user. Only `sha256Hex(raw)` + a 5-char hint are stored (`tb_ss_api_key`); the raw key is returned once.
+- One active key per user. Only `sha256Hex(raw)` + a 5-char hint are stored (`tb_siri_api_key`); the raw key is returned once.
 
 ---
 

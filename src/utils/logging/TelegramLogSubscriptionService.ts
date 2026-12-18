@@ -7,14 +7,14 @@ import { TELEGRAM_LOG_MODULE_KEYS, TelegramLogModuleKey } from "./TelegramLogMod
 
 const TELEGRAM_LOG_SUBSCRIPTION_TABLE = "tb_telegram_log_subscription";
 /** Owned by `tgbot` (TgBotService); read here for the list of chats to alert. */
-const TG_STATS_WHITELIST_TABLE = "tb_tg_stats_whitelist";
+const TELEGRAM_ADMIN_TABLE = "tb_telegram_admin";
 
 /** A module with no override row is on (alerts are opt-out per chat). */
 const DEFAULT_ENABLED = true;
 const ENABLED_FLAG = 1;
 const DISABLED_FLAG = 0;
 
-const SUBSCRIBED_CHATS_SQL = `SELECT telegram_user_id, telegram_chat_id FROM ${TG_STATS_WHITELIST_TABLE}
+const SUBSCRIBED_CHATS_SQL = `SELECT telegram_user_id, telegram_chat_id FROM ${TELEGRAM_ADMIN_TABLE}
   WHERE record_status = ? AND telegram_chat_id IS NOT NULL
   ORDER BY added_dt ASC`;
 const OVERRIDES_SQL = `SELECT chat_id, module_key, is_enabled FROM ${TELEGRAM_LOG_SUBSCRIPTION_TABLE} WHERE record_status = ?`;

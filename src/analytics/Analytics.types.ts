@@ -3,7 +3,7 @@ import type { APP_TIMEZONE } from "../constants/Locale.js";
 // Request/response shapes for /analytics. The collect and report contracts are FROZEN: fndom,
 // jessikheng and the PDCA website (dental-directory) send/read them verbatim.
 
-// ── Registry (tb_analytic_system) ─────────────────────────────────────────────
+// ── Registry (tb_analytics_system) ─────────────────────────────────────────────
 
 /** Normalised screen classes every system's breakpoints map to. */
 export const SCREEN_SIZES = ["small", "medium", "large"] as const;

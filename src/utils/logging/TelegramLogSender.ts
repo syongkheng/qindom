@@ -25,7 +25,7 @@ export function buildLogAlertHtml({ html, logSearcherUrl }: TelegramLogMessage):
 /**
  * Registers the trace's Telegram transport (called once at boot, after dotenv). The target
  * chat is passed per call (see `trace.flush`'s `telegramChatIds`, resolved by
- * RestRequestLogger against every subscribed chat in `tb_tg_stats_whitelist`). No token → no alerts.
+ * RestRequestLogger against every subscribed chat in `tb_telegram_admin`). No token → no alerts.
  * Fire-and-forget: a failed send only writes a console warning (never the request log, never a throw).
  */
 export function setupTelegramLogSender(): void {

@@ -6,7 +6,7 @@
  * Request:  { contract, site, timezone, period:{start,end}, compare:"previous_month", metrics[], breakdowns[], limit }
  * Response: { contract, source:"qindom", generatedAt, period, comparePeriod, totals, series, breakdowns }
  *
- * What qindom can measure comes from tb_analytic_event (events sent to POST /analytics/collect):
+ * What qindom can measure comes from tb_analytics_event (events sent to POST /analytics/collect):
  *   visitors = distinct properties.visitorId (falls back to session_id) · newVisitors = first seen in period
  *   pageViews = page_view · whatsappClicks/callClicks/emailClicks/directionsClicks = *_click events
  *   formSubmits = generate_lead · rxDownloads = file_download · enquiries = whatsapp+call+email+form
@@ -28,7 +28,7 @@ import {
   ReportPeriod,
 } from "./Analytics.types.js";
 
-/** Report `site` → analytics system key in tb_analytic_system. */
+/** Report `site` → analytics system key in tb_analytics_system. */
 export const REPORT_SITES: Record<string, string> = { [REPORT_SITE]: "dental-directory" };
 
 const REQUEST_KEYS = ["contract", "site", "timezone", "period", "compare", "metrics", "breakdowns", "limit"];

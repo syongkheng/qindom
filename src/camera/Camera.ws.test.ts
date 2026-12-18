@@ -331,7 +331,7 @@ describe("phone upgrade with the real CameraService (soft-deleted owner = unknow
       { uuid: "dev-deleted", token_hash: sha256Hex(DELETED_OWNER_TOKEN), user_id: 2, name: "D", record_status: "A" },
       { uuid: "dev-free", token_hash: sha256Hex(UNCLAIMED_TOKEN), user_id: null, name: "N", record_status: "A" },
     ],
-    tb_aa_user: [
+    tb_aa_auth_user: [
       { id: 1, record_status: RecordStatus.ACTIVE },
       { id: 2, record_status: RecordStatus.DELETED },
     ],

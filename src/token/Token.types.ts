@@ -7,6 +7,6 @@ export interface IDecodedTokenUser {
   username: string;
   system: string;
   roles: string[];
-  /** `tb_aa_user.last_logged_in_dt` when the session was issued; null on the first login. */
+  /** `tb_aa_auth_user.last_logged_in_dt` when the session was issued; null on the first login. */
   lastLoggedInDt: number | null;
 }

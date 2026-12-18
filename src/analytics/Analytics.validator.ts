@@ -16,21 +16,21 @@ import {
 // measured in Unicode code points (like MySQL VARCHAR), and the error names the FIRST failing field in
 // declaration order as a dotted path (`screen.width`, `breakpoints.0.key`) or `body`.
 
-const SYSTEM_KEY_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/; // tb_analytic_system.system_key VARCHAR(64)
-const EVENT_REGEX = /^[a-z][a-z0-9_]{0,63}$/; // tb_analytic_event.event VARCHAR(64)
-const BREAKPOINT_KEY_REGEX = /^[A-Za-z0-9_-]{1,32}$/; // fits tb_analytic_event.screen_breakpoint VARCHAR(32)
+const SYSTEM_KEY_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/; // tb_analytics_system.system_key VARCHAR(64)
+const EVENT_REGEX = /^[a-z][a-z0-9_]{0,63}$/; // tb_analytics_event.event VARCHAR(64)
+const BREAKPOINT_KEY_REGEX = /^[A-Za-z0-9_-]{1,32}$/; // fits tb_analytics_event.screen_breakpoint VARCHAR(32)
 const ORIGIN_REGEX = /^https?:\/\/[^/\s]+$/;
 
 const COLLECT_VERSION = 1;
-const SESSION_ID_MAX_LENGTH = 64; // tb_analytic_event.session_id VARCHAR(64)
-const PAGE_MAX_LENGTH = 512; // tb_analytic_event.page / referrer VARCHAR(512)
+const SESSION_ID_MAX_LENGTH = 64; // tb_analytics_event.session_id VARCHAR(64)
+const PAGE_MAX_LENGTH = 512; // tb_analytics_event.page / referrer VARCHAR(512)
 const SCREEN_DIMENSION_MAX = 100_000;
-const SCREEN_BREAKPOINT_MAX_LENGTH = 32; // tb_analytic_event.screen_breakpoint VARCHAR(32)
-const SCREEN_SIZE_MAX_LENGTH = 16; // tb_analytic_event.screen_size VARCHAR(16)
+const SCREEN_BREAKPOINT_MAX_LENGTH = 32; // tb_analytics_event.screen_breakpoint VARCHAR(32)
+const SCREEN_SIZE_MAX_LENGTH = 16; // tb_analytics_event.screen_size VARCHAR(16)
 /** `properties` is stored as JSON; its UTF-8 size is capped. */
 const MAX_PROPERTIES_BYTES = 4096;
 
-const DISPLAY_NAME_MAX_LENGTH = 128; // tb_analytic_system.display_name VARCHAR(128)
+const DISPLAY_NAME_MAX_LENGTH = 128; // tb_analytics_system.display_name VARCHAR(128)
 const BREAKPOINT_LABEL_MAX_LENGTH = 64;
 const MIN_BREAKPOINTS = 1;
 const MAX_BREAKPOINTS = 12;
@@ -154,7 +154,7 @@ export function parseSummaryHours(raw: unknown): number {
   return Math.min(Math.max(Math.trunc(Number(raw)) || DEFAULT_SUMMARY_HOURS, 1), MAX_SUMMARY_HOURS);
 }
 
-/** `tb_analytic_system.breakpoints` (parsed JSON). Null unless it is a list of valid breakpoints. */
+/** `tb_analytics_system.breakpoints` (parsed JSON). Null unless it is a list of valid breakpoints. */
 export function parseStoredBreakpoints(value: unknown): AnalyticsBreakpoint[] | null {
   try {
     return list(value, "breakpoints", 0, Infinity, breakpoint);
@@ -163,7 +163,7 @@ export function parseStoredBreakpoints(value: unknown): AnalyticsBreakpoint[] | 
   }
 }
 
-/** `tb_analytic_system.allowed_origins` (parsed JSON). Null unless it is a list of strings. */
+/** `tb_analytics_system.allowed_origins` (parsed JSON). Null unless it is a list of strings. */
 export function parseStoredOrigins(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((v) => typeof v === "string") ? value : null;
 }

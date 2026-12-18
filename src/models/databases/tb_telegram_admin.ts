@@ -1,7 +1,7 @@
 import type { RecordStatus } from "../../constants/RecordStatus.js";
 import type { WhitelistRemovedStatus } from "../../tgbot/TgBot.types.js";
 
-export interface ITB_TG_STATS_WHITELIST {
+export interface ITB_TELEGRAM_ADMIN {
   id?: number;
   telegram_user_id: number;
   telegram_chat_id?: number | null;

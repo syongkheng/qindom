@@ -1,7 +1,7 @@
 ## Profile Controller
 
 - The logged-in user's profile: country, avatar photo, username.
-- **Auth:** JWT cookie on every route (mounted under `mw.auth`). Every route acts on the caller's own `tb_aa_user` row (by id).
+- **Auth:** JWT cookie on every route (mounted under `mw.auth`). Every route acts on the caller's own `tb_aa_auth_user` row (by id).
 - URL prefix stays `/pfp` (fndom contract); files/classes are `Profile.*`.
 
 ---

@@ -5,7 +5,7 @@ import { validateUsername } from "../auth/Auth.validator.js";
 import { ProfileCountryBody, ProfilePhotoBody, ProfileUsernameBody } from "./Profile.types.js";
 import { trace } from "../utils/logging/Trace.js";
 
-// tb_aa_user.country is VARCHAR(256).
+// tb_aa_auth_user.country is VARCHAR(256).
 const COUNTRY_MAX_LENGTH = 256;
 // Size is already capped by express.json (5 MB); this only checks it's an image data URL.
 const IMAGE_DATA_URL_REGEX = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i;

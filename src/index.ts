@@ -47,7 +47,7 @@ async function startServer() {
     // From here on the crash guard also alerts the subscribed chats (prd + bot token only, deduplicated).
     setupCrashAlerts(db);
     // Telegram bot polling is the only place a new admin's chat_id is captured (/start, for
-    // tb_tg_stats_whitelist). The CDN upload/serve path doesn't need it. polling_error is caught and
+    // tb_telegram_admin). The CDN upload/serve path doesn't need it. polling_error is caught and
     // logged in TgBot.bot.ts, and a failed start is logged here, so neither can crash the server.
     initTgBot(db).catch((err) => logger.error("TgBot", toMessage(err)));
   });

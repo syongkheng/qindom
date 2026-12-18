@@ -175,17 +175,17 @@ describe("KnexSqlUtilities.raw / findOne", () => {
 
   test("a driver error's message keeps the code, never the SQL values", async () => {
     const driverError = Object.assign(
-      new Error("insert into `tb_aa_user` (`email`) values ('bob@example.com') - Duplicate"),
+      new Error("insert into `tb_aa_auth_user` (`email`) values ('bob@example.com') - Duplicate"),
       {
         code: "ER_DUP_ENTRY",
-        sqlMessage: "Duplicate entry 'bob@example.com-fnd' for key 'tb_aa_user.username_system_active'",
+        sqlMessage: "Duplicate entry 'bob@example.com-fnd' for key 'tb_aa_auth_user.username_system_active'",
       },
     );
     const db = new KnexSqlUtilities(fakeKnex("root", [], { failRaw: driverError }));
     await assert.rejects(db.raw("SELECT 1", []), (err: Error) => {
       assert.equal(
         err.message,
-        "Raw query failed: ER_DUP_ENTRY: Duplicate entry '[Redacted]' for key 'tb_aa_user.username_system_active'",
+        "Raw query failed: ER_DUP_ENTRY: Duplicate entry '[Redacted]' for key 'tb_aa_auth_user.username_system_active'",
       );
       return true;
     });

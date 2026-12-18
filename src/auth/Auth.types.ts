@@ -1,7 +1,7 @@
 // Request bodies and response DTOs for /auth. Request-log DTOs live in utils/logging/RequestLog.types.ts
 // (owned by the log parser); the Telegram matrix type lives with TelegramLogSubscriptionService.
 
-/** `tb_aa_user.state` values. */
+/** `tb_aa_auth_user.state` values. */
 export const UserState = {
   /** Registered, email not verified yet. */
   REGISTER: "REGISTER",

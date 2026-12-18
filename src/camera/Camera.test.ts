@@ -38,7 +38,7 @@ import { trace } from "../utils/logging/Trace.js";
 type Row = Record<string, any>;
 
 const DEVICE_TABLE = "tb_camera_device";
-const USER_TABLE = "tb_aa_user";
+const USER_TABLE = "tb_aa_auth_user";
 const TOKEN = "t".repeat(43);
 const DEVICE_A = "aaaaaaaa-0000-4000-8000-000000000001";
 

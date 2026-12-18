@@ -25,9 +25,9 @@ import { trace } from "../utils/logging/Trace.js";
 
 type Row = Record<string, any>;
 
-const SYSTEM_TABLE = "tb_analytic_system";
-const EVENT_TABLE = "tb_analytic_event";
-const USER_TABLE = "tb_aa_user";
+const SYSTEM_TABLE = "tb_analytics_system";
+const EVENT_TABLE = "tb_analytics_event";
+const USER_TABLE = "tb_aa_auth_user";
 const PDCA_ORIGIN = "https://pdcadental.com";
 const READ_KEY = "rk_test-viewer-key";
 

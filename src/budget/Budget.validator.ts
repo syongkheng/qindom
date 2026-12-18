@@ -10,13 +10,13 @@ import {
   BudgetTemplate,
 } from "./Budget.types.js";
 
-// tb_budget_table.name / tb_budget_item.name are VARCHAR(255).
+// tb_budget.name / tb_budget_item.name are VARCHAR(255).
 const NAME_MAX_LENGTH = 255;
 // tb_budget_item.category is VARCHAR(64).
 const CATEGORY_MAX_LENGTH = 64;
 // tb_budget_item.notes is VARCHAR(1024).
 const NOTES_MAX_LENGTH = 1024;
-// tb_aa_user.email is VARCHAR(255).
+// tb_aa_auth_user.email is VARCHAR(255).
 const EMAIL_MAX_LENGTH = 255;
 // tb_budget_item.budget_amount / actual_amount are DECIMAL(12,2).
 const AMOUNT_MAX_ABS = 9_999_999_999.99;

@@ -1,7 +1,7 @@
 import type { UserState } from "../../auth/Auth.types.js";
 import type { RecordStatus } from "../../constants/RecordStatus.js";
 
-export interface ITB_AA_USER {
+export interface ITB_AA_AUTH_USER {
   id?: number;
   username: string;
   email?: string | null;

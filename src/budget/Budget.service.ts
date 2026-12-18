@@ -1,9 +1,9 @@
 import crypto from "crypto";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
-import { ITB_BUDGET_TABLE } from "../models/databases/tb_budget_table.js";
+import { ITB_BUDGET } from "../models/databases/tb_budget.js";
 import { ITB_BUDGET_ITEM } from "../models/databases/tb_budget_item.js";
 import { ITB_BUDGET_COLLABORATOR } from "../models/databases/tb_budget_collaborator.js";
-import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
+import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { toDecimalNumber } from "../utils/NumberUtilities.js";
@@ -24,14 +24,14 @@ import {
 } from "./Budget.types.js";
 import { trace } from "../utils/logging/Trace.js";
 
-const BUDGET_TABLE_TABLE = "tb_budget_table";
+const BUDGET_TABLE = "tb_budget";
 const BUDGET_ITEM_TABLE = "tb_budget_item";
 const BUDGET_COLLABORATOR_TABLE = "tb_budget_collaborator";
-const USER_TABLE = "tb_aa_user";
+const USER_TABLE = "tb_aa_auth_user";
 
 const SUMMARY_ITEM_COLUMNS = ["table_id", "budget_amount", "actual_amount"] as const;
 const INVITEE_COLUMNS = ["id", "username", "email"];
-/** `tb_aa_user.email_verified` of an account that confirmed its email. */
+/** `tb_aa_auth_user.email_verified` of an account that confirmed its email. */
 const EMAIL_VERIFIED = 1;
 
 /** One message for every "no usable account" case (unknown, unverified, soft-deleted): no email enumeration. */
@@ -48,7 +48,7 @@ const ACTIVE_COLLABORATORS_SQL = `SELECT c.id, c.table_id, c.user_id, u.username
        WHERE c.record_status = ?`;
 
 type CollaboratorRow = Pick<ITB_BUDGET_COLLABORATOR, "id" | "table_id" | "user_id"> &
-  Pick<ITB_AA_USER, "username" | "email">;
+  Pick<ITB_AA_AUTH_USER, "username" | "email">;
 type SummaryItemRow = Pick<ITB_BUDGET_ITEM, "table_id" | "budget_amount" | "actual_amount">;
 
 /** DECIMAL(12,2) (a string from mysql2) → number; NULL → undefined (the field is omitted, never 0). */
@@ -74,7 +74,7 @@ export function toBudgetCollaboratorDto(
   return { userId: Number(row.user_id), username: row.username, email: row.email };
 }
 
-export function toBudgetTableSummaryDto(table: ITB_BUDGET_TABLE, items: SummaryItemRow[]): BudgetTableSummaryDto {
+export function toBudgetTableSummaryDto(table: ITB_BUDGET, items: SummaryItemRow[]): BudgetTableSummaryDto {
   return {
     sessionId: table.session_id,
     name: table.name,
@@ -103,8 +103,8 @@ export class BudgetService {
 
   listTables(userId: number): Promise<BudgetTableListDto> {
     return trace.step("SERVICE", "List budget tables", async () => {
-      const owned = await this.db.find<ITB_BUDGET_TABLE>(
-        BUDGET_TABLE_TABLE,
+      const owned = await this.db.find<ITB_BUDGET>(
+        BUDGET_TABLE,
         { created_by_id: userId, record_status: RecordStatus.ACTIVE },
         { orderBy: "created_dt", orderDirection: "desc" },
       );
@@ -112,22 +112,22 @@ export class BudgetService {
       const collaborations = await this.activeCollaborators({ userId });
       const sharedTableIds = collaborations.map((c) => c.table_id);
       const shared = sharedTableIds.length
-        ? await this.db.find<ITB_BUDGET_TABLE>(
-            BUDGET_TABLE_TABLE,
+        ? await this.db.find<ITB_BUDGET>(
+            BUDGET_TABLE,
             { record_status: RecordStatus.ACTIVE },
             { extraWhere: (qb) => qb.whereIn("id", sharedTableIds), orderBy: "created_dt", orderDirection: "desc" },
           )
         : [];
 
       const itemsByTable = await this.activeItemsByTable([...owned, ...shared]);
-      const summarise = (t: ITB_BUDGET_TABLE) => toBudgetTableSummaryDto(t, itemsByTable.get(Number(t.id)) ?? []);
+      const summarise = (t: ITB_BUDGET) => toBudgetTableSummaryDto(t, itemsByTable.get(Number(t.id)) ?? []);
       return { myTables: owned.map(summarise), sharedTables: shared.map(summarise) };
     });
   }
 
   createTable(userId: number, name: string, template: BudgetTemplate): Promise<BudgetTableCreatedDto> {
     return trace.step("SERVICE", "Create budget table", async () => {
-      const table = await this.db.insert<ITB_BUDGET_TABLE>(BUDGET_TABLE_TABLE, {
+      const table = await this.db.insert<ITB_BUDGET>(BUDGET_TABLE, {
         session_id: crypto.randomUUID(),
         name,
         template,
@@ -142,7 +142,7 @@ export class BudgetService {
   async renameTable(userId: number, sessionId: string, name: string): Promise<BudgetRenamedDto> {
     return trace.step("SERVICE", "Rename budget table", async () => {
       const table = await this.loadOwnedTable(userId, sessionId);
-      await this.db.update<ITB_BUDGET_TABLE>(BUDGET_TABLE_TABLE, { id: table.id }, { name });
+      await this.db.update<ITB_BUDGET>(BUDGET_TABLE, { id: table.id }, { name });
       return { renamed: true };
     });
   }
@@ -151,11 +151,7 @@ export class BudgetService {
   async deleteTable(userId: number, sessionId: string): Promise<BudgetDeletedDto> {
     return trace.step("SERVICE", "Delete budget table", async () => {
       const table = await this.loadOwnedTable(userId, sessionId);
-      await this.db.update<ITB_BUDGET_TABLE>(
-        BUDGET_TABLE_TABLE,
-        { id: table.id },
-        { record_status: RecordStatus.DELETED },
-      );
+      await this.db.update<ITB_BUDGET>(BUDGET_TABLE, { id: table.id }, { record_status: RecordStatus.DELETED });
       await this.db.update<ITB_BUDGET_ITEM>(
         BUDGET_ITEM_TABLE,
         { table_id: table.id },
@@ -287,7 +283,7 @@ export class BudgetService {
     return trace.step("SERVICE", "Add budget collaborator", async () => {
       const table = await this.loadOwnedTable(userId, sessionId);
 
-      const invitee = await this.db.findOne<ITB_AA_USER>(
+      const invitee = await this.db.findOne<ITB_AA_AUTH_USER>(
         USER_TABLE,
         { email, email_verified: EMAIL_VERIFIED, record_status: RecordStatus.ACTIVE },
         INVITEE_COLUMNS,
@@ -359,9 +355,9 @@ export class BudgetService {
   // ─── Helpers ─────────────────────────────────────────────────────────────────
 
   /** Active table by session id, or 404. */
-  private async loadTable(sessionId: string): Promise<ITB_BUDGET_TABLE> {
-    const table = await this.db.findOne<ITB_BUDGET_TABLE>(
-      BUDGET_TABLE_TABLE,
+  private async loadTable(sessionId: string): Promise<ITB_BUDGET> {
+    const table = await this.db.findOne<ITB_BUDGET>(
+      BUDGET_TABLE,
       { session_id: sessionId, record_status: RecordStatus.ACTIVE },
       ["*"],
     );
@@ -370,14 +366,14 @@ export class BudgetService {
   }
 
   /** Active table the caller owns: 404 if missing, 403 for anyone else (collaborators included). */
-  private async loadOwnedTable(userId: number, sessionId: string): Promise<ITB_BUDGET_TABLE> {
+  private async loadOwnedTable(userId: number, sessionId: string): Promise<ITB_BUDGET> {
     const table = await this.loadTable(sessionId);
     if (table.created_by_id !== userId) throw new Exceptions.ForbiddenAccess();
     return table;
   }
 
   /** Owner or active collaborator (with an active user row), else 403. Returns whether the caller is the owner. */
-  private async assertAccess(userId: number, table: ITB_BUDGET_TABLE): Promise<boolean> {
+  private async assertAccess(userId: number, table: ITB_BUDGET): Promise<boolean> {
     if (table.created_by_id === userId) return true;
     const [collaborator] = await this.activeCollaborators({ tableId: table.id!, userId });
     if (!collaborator) throw new Exceptions.ForbiddenAccess();
@@ -403,7 +399,7 @@ export class BudgetService {
   }
 
   /** Item in this table with the given status, or 404. */
-  private async loadItem(table: ITB_BUDGET_TABLE, itemUuid: string, status: RecordStatus): Promise<void> {
+  private async loadItem(table: ITB_BUDGET, itemUuid: string, status: RecordStatus): Promise<void> {
     const item = await this.db.findOne<ITB_BUDGET_ITEM>(
       BUDGET_ITEM_TABLE,
       { uuid: itemUuid, table_id: table.id, record_status: status },
@@ -413,7 +409,7 @@ export class BudgetService {
   }
 
   /** Active items of the given tables in one query, grouped by table id (for the list sums). */
-  private async activeItemsByTable(tables: ITB_BUDGET_TABLE[]): Promise<Map<number, SummaryItemRow[]>> {
+  private async activeItemsByTable(tables: ITB_BUDGET[]): Promise<Map<number, SummaryItemRow[]>> {
     const byTable = new Map<number, SummaryItemRow[]>();
     if (!tables.length) return byTable;
     const items: SummaryItemRow[] = await this.db.find<ITB_BUDGET_ITEM>(

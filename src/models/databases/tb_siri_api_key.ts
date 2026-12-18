@@ -1,6 +1,6 @@
 import type { RecordStatus } from "../../constants/RecordStatus.js";
 
-export interface ITB_SS_API_KEY {
+export interface ITB_SIRI_API_KEY {
   id?: number;
   user_id: number;
   api_key_prefix: string;

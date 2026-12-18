@@ -1,9 +1,9 @@
 ## LTA Controller
 
 - Public transport data. **Auth:** none (`mw.std`).
-- `LtaService` owns `tb_lta_busstop`, `tb_lta_bus_info` and `tb_lrt_mrt_station` (static LTA data, loaded once; no write routes).
+- `LtaService` owns `tb_lta_bus_stop`, `tb_lta_bus_route` and `tb_lta_mrt_station` (static LTA data, loaded once; no write routes).
 - Env: `LTA_DATAMALL_API_KEY` (read lazily; missing = 500 + server log).
-- `tb_lrt_mrt_station` stores latitude in `lng` and longitude in `lat`; the MRT query's `POINT(e.lat, e.lng)` compensates on purpose. See the comment in `Lta.service.ts`.
+- `tb_lta_mrt_station` stores latitude in `lng` and longitude in `lat`; the MRT query's `POINT(e.lat, e.lng)` compensates on purpose. See the comment in `Lta.service.ts`.
 
 ---
 

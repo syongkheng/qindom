@@ -141,7 +141,8 @@ Each feature folder `src/<module>/` holds:
 ## 5. Constants and magic values
 
 - No magic strings or numbers inside logic. Name them as module-level `const`s at the top of the file.
-- Table-name constants are named after the table, never a bare `TABLE`: `const SS_API_KEY_TABLE = "tb_ss_api_key";`, `const GEOCODE_CACHE_TABLE = "tb_geocode_cache";`.
+- Table names are `tb_<module>_<thing>`: singular, whole words, no redundant `table`. Auth tables are `tb_aa_auth_*`: the `aa` is deliberate, so they sort first.
+- Table-name constants are named after the table, never a bare `TABLE`: `const SIRI_API_KEY_TABLE = "tb_siri_api_key";`, `const GEOCODE_CACHE_TABLE = "tb_geocode_cache";`.
 - Naming: single values are `UPPER_SNAKE_CASE` (`JWT_TTL_MS`); enum-like `as const` objects are `PascalCase` with UPPER keys (`RecordStatus.ACTIVE`, `ResponseStatus.OK`, `Time.DAY_MS`).
 - A value used by more than one module goes in `src/constants/`.
 - Durations use `Time` from `src/constants/Time.ts`, with the unit in the name: `const OTP_TTL_MS = 15 * Time.MINUTE_MS;`.
@@ -181,7 +182,7 @@ Each feature folder `src/<module>/` holds:
 ## 7. Database
 
 - Soft delete via `record_status` `'A'`/`'D'`; timestamps are ms epoch (`Date.now()`).
-- **Soft-deleted = gone.** In code, a row with `record_status = 'D'` (above all a user in `tb_aa_user`) behaves exactly as if it didn't exist: lookups, joins, access checks, counts and lists filter on `RecordStatus.ACTIVE`, and every write targets `{ id, record_status: ACTIVE }`. A deleted user's sessions and API keys stop working.
+- **Soft-deleted = gone.** In code, a row with `record_status = 'D'` (above all a user in `tb_aa_auth_user`) behaves exactly as if it didn't exist: lookups, joins, access checks, counts and lists filter on `RecordStatus.ACTIVE`, and every write targets `{ id, record_status: ACTIVE }`. A deleted user's sessions and API keys stop working.
 - Anti-enumeration: when an action looks up an account by a user-supplied identifier (e.g. inviting by email), every "no usable account" case (unknown, unverified, deleted) returns one identical error.
 - Module SQL never lives in `KnexSqlUtilities`; it goes in the service that owns the table, and other modules call that service (e.g. the `/bus` and `/flat` nearby lookups live in `LtaService`, which owns the tables).
 - Raw SQL goes through `this.db.raw(sql, bindings, event)` so it's timed in the request tree.
@@ -284,3 +285,4 @@ Each feature folder `src/<module>/` holds:
 | 2026-12-19 | User: photo uploads/image CDN and the To-do module (incl. `/v1/ss/todo` widget feed) removed, tables dropped. |
 | 2026-12-19 | User: itinerary, trip suggestions and geocode removed (restore from git if needed). Tables then dropped at the user's request after a backup (migration 20261219000200). |
 | 2026-12-19 | User: analytics dashboard sharing removed (nobody to share with); dashboards are OWNER only, `tb_aa_resource_access` and `PermissionService` dropped. |
+| 2026-12-19 | User: tables renamed to `tb_<module>_<thing>` (e.g. `tb_aa_user` → `tb_aa_auth_user`); the `aa` stays so auth sorts first. |

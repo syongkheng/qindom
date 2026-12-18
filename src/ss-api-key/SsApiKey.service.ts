@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
-import { ITB_SS_API_KEY } from "../models/databases/tb_ss_api_key.js";
+import { ITB_SIRI_API_KEY } from "../models/databases/tb_siri_api_key.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { SsApiKeyGeneratedDto, SsApiKeyRevokedDto, SsApiKeyStatusDto } from "./SsApiKey.types.js";
@@ -10,7 +10,7 @@ import { trace } from "../utils/logging/Trace.js";
 /** Prefix stored in `api_key_prefix` and shown as `ss_<hex>`; `RequestApiKeyFilter("ss")` accepts it. */
 export const SS_KEY_PREFIX = "ss";
 
-const SS_API_KEY_TABLE = "tb_ss_api_key";
+const SIRI_API_KEY_TABLE = "tb_siri_api_key";
 const KEY_RANDOM_BYTES = 32;
 const KEY_HINT_LENGTH = 5;
 const DEFAULT_KEY_NAME = "Siri Shortcuts";
@@ -26,8 +26,8 @@ export class SsApiKeyService {
 
   getKeyStatus(userId: number): Promise<SsApiKeyStatusDto> {
     return trace.step("SERVICE", "Get API key status", async () => {
-      const existing = await this.db.findOne<ITB_SS_API_KEY>(
-        SS_API_KEY_TABLE,
+      const existing = await this.db.findOne<ITB_SIRI_API_KEY>(
+        SIRI_API_KEY_TABLE,
         { user_id: userId, record_status: RecordStatus.ACTIVE },
         ["id", "name", "key_hint", "created_dt"],
       );
@@ -49,7 +49,7 @@ export class SsApiKeyService {
       await this.deactivateActiveKey(userId, now);
 
       const rawValue = crypto.randomBytes(KEY_RANDOM_BYTES).toString("hex");
-      await this.db.insert<ITB_SS_API_KEY>(SS_API_KEY_TABLE, {
+      await this.db.insert<ITB_SIRI_API_KEY>(SIRI_API_KEY_TABLE, {
         user_id: userId,
         api_key_prefix: SS_KEY_PREFIX,
         api_key_hash: sha256Hex(rawValue),
@@ -72,10 +72,10 @@ export class SsApiKeyService {
     return trace.step("SERVICE", "Rename API key", async () => {
       const activeKey = { user_id: userId, record_status: RecordStatus.ACTIVE };
 
-      const existing = await this.db.findOne<ITB_SS_API_KEY>(SS_API_KEY_TABLE, activeKey, ["id"]);
+      const existing = await this.db.findOne<ITB_SIRI_API_KEY>(SIRI_API_KEY_TABLE, activeKey, ["id"]);
       if (!existing) throw new Exceptions.NotFound("No active API key");
 
-      await this.db.update<ITB_SS_API_KEY>(SS_API_KEY_TABLE, activeKey, {
+      await this.db.update<ITB_SIRI_API_KEY>(SIRI_API_KEY_TABLE, activeKey, {
         name,
         updated_dt: Date.now(),
         updated_by_id: userId,
@@ -92,8 +92,8 @@ export class SsApiKeyService {
   }
 
   private async deactivateActiveKey(userId: number, now: number): Promise<void> {
-    await this.db.update<ITB_SS_API_KEY>(
-      SS_API_KEY_TABLE,
+    await this.db.update<ITB_SIRI_API_KEY>(
+      SIRI_API_KEY_TABLE,
       { user_id: userId, record_status: RecordStatus.ACTIVE },
       { record_status: RecordStatus.DELETED, updated_dt: now, updated_by_id: userId },
     );

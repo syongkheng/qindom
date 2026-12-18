@@ -23,7 +23,7 @@ const OTP_REGEX = /^\d{6}$/;
 // rows created before the allowlist existed keep working.
 const REGISTER_SYSTEMS = ["fnd"];
 
-// tb_aa_user column widths (initial schema): username VARCHAR(64), email VARCHAR(255), `system` VARCHAR(256).
+// tb_aa_auth_user column widths (initial schema): username VARCHAR(64), email VARCHAR(255), `system` VARCHAR(256).
 export const USERNAME_MIN_LENGTH = 3;
 export const USERNAME_MAX_LENGTH = 64;
 export const EMAIL_MAX_LENGTH = 255;

@@ -130,7 +130,7 @@ export function resetCrashAlerts(): void {
 export const crashAlertsEnabled = (isPrd: boolean = IS_PRD) => isPrd && !!getTelegramBotToken();
 
 /**
- * Called once at boot after the DB is up (the chats come from `tb_tg_stats_whitelist`, like the
+ * Called once at boot after the DB is up (the chats come from `tb_telegram_admin`, like the
  * request-log error alerts that go to every subscribed chat). Sends only in prd with a bot token.
  */
 export function setupCrashAlerts(db: KnexSqlUtilities, { isPrd = IS_PRD }: { isPrd?: boolean } = {}): void {

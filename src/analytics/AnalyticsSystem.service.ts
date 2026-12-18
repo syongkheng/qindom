@@ -1,6 +1,6 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
-import { ITB_ANALYTIC_SYSTEM } from "../models/databases/tb_analytic_system.js";
+import { ITB_ANALYTICS_SYSTEM } from "../models/databases/tb_analytics_system.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { Time } from "../constants/Time.js";
 import { parseStoredBreakpoints, parseStoredOrigins } from "./Analytics.validator.js";
@@ -13,7 +13,7 @@ import {
 import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
-export const ANALYTIC_SYSTEM_TABLE = "tb_analytic_system";
+export const ANALYTICS_SYSTEM_TABLE = "tb_analytics_system";
 const CACHE_TTL_MS = Time.MINUTE_MS;
 const REGISTRY_COLUMNS = ["system_key", "display_name", "breakpoints", "allowed_origins", "record_status"] as const;
 
@@ -28,7 +28,7 @@ function readJsonColumn(raw: string, column: string): unknown {
 }
 
 /** A malformed JSON column reads as an empty list, so one bad row never breaks ingest. */
-export function toRegisteredSystem(row: ITB_ANALYTIC_SYSTEM): RegisteredSystem {
+export function toRegisteredSystem(row: ITB_ANALYTICS_SYSTEM): RegisteredSystem {
   return {
     key: row.system_key,
     displayName: row.display_name,
@@ -51,7 +51,7 @@ export const toSystemAdminDto = (system: RegisteredSystem): AnalyticsSystemAdmin
 });
 
 /**
- * The analytics whitelist. Active systems = tb_analytic_system rows with record_status 'A'.
+ * The analytics whitelist. Active systems = tb_analytics_system rows with record_status 'A'.
  * Reads go through a 60 s in-memory cache (single PM2 process, shared by every instance);
  * writes here and in AnalyticsReportService invalidate it.
  */
@@ -70,8 +70,8 @@ export class AnalyticsSystemService {
       trace.done("cache hit");
       return cached.systems;
     }
-    const rows = await this.db.find<ITB_ANALYTIC_SYSTEM>(
-      ANALYTIC_SYSTEM_TABLE,
+    const rows = await this.db.find<ITB_ANALYTICS_SYSTEM>(
+      ANALYTICS_SYSTEM_TABLE,
       {},
       { orderBy: "id", columns: REGISTRY_COLUMNS },
     );
@@ -122,13 +122,13 @@ export class AnalyticsSystemService {
         record_status: input.active ? RecordStatus.ACTIVE : RecordStatus.DELETED,
         updated_dt: now,
       };
-      const existing = await this.db.findOne<ITB_ANALYTIC_SYSTEM>(ANALYTIC_SYSTEM_TABLE, { system_key: input.key }, [
+      const existing = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { system_key: input.key }, [
         "id",
       ]);
       if (existing) {
-        await this.db.update<ITB_ANALYTIC_SYSTEM>(ANALYTIC_SYSTEM_TABLE, { id: existing.id }, data);
+        await this.db.update<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { id: existing.id }, data);
       } else {
-        await this.db.insert<ITB_ANALYTIC_SYSTEM>(ANALYTIC_SYSTEM_TABLE, {
+        await this.db.insert<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, {
           ...data,
           system_key: input.key,
           created_dt: now,

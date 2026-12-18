@@ -1,6 +1,6 @@
 import bcrypt from "bcrypt";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
-import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
+import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { MailerUtilities } from "../utils/MailerUtilities.js";
@@ -19,7 +19,7 @@ import {
 import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
-export const AA_USER_TABLE = "tb_aa_user";
+export const AA_AUTH_USER_TABLE = "tb_aa_auth_user";
 export const BCRYPT_SALT_ROUNDS = 10;
 
 /** Columns `issueSession` needs. */
@@ -27,16 +27,16 @@ export const SESSION_COLUMNS = ["id", "username", "system", "roles", "last_logge
 const LOGIN_COLUMNS = [...SESSION_COLUMNS, "password", "email_verified"];
 const PASSWORD_UPDATE_COLUMNS = [...SESSION_COLUMNS, "password", "email"];
 
-type SessionUser = Pick<ITB_AA_USER, (typeof SESSION_COLUMNS)[number]>;
+type SessionUser = Pick<ITB_AA_AUTH_USER, (typeof SESSION_COLUMNS)[number]>;
 
-/** Logins, session tokens and password changes for `tb_aa_user`. */
+/** Logins, session tokens and password changes for `tb_aa_auth_user`. */
 export class AuthSessionService {
   constructor(private db: KnexSqlUtilities) {}
 
   async login({ email, password, system }: AuthLoginBody): Promise<AuthIssuedSession> {
     return trace.step("AUTH", "Authenticating user", async (step) => {
-      const user = await this.db.findOne<ITB_AA_USER>(
-        AA_USER_TABLE,
+      const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+        AA_AUTH_USER_TABLE,
         { email, system, record_status: RecordStatus.ACTIVE },
         LOGIN_COLUMNS,
       );
@@ -60,7 +60,7 @@ export class AuthSessionService {
 
   /**
    * Signs a new JWT and stores it as the user's only valid token (MandatoryTokenFilter rejects any
-   * cookie whose token != tb_aa_user.token), so issuing a session revokes every other one.
+   * cookie whose token != tb_aa_auth_user.token), so issuing a session revokes every other one.
    * Written by `{ id, record_status: ACTIVE }`: soft-deleted rows sharing the `username_system` never get it.
    */
   async issueSession(user: SessionUser): Promise<AuthIssuedSession> {
@@ -72,8 +72,8 @@ export class AuthSessionService {
       roles,
       lastLoggedInDt: user.last_logged_in_dt,
     });
-    await this.db.update<ITB_AA_USER>(
-      AA_USER_TABLE,
+    await this.db.update<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
       { id: user.id, record_status: RecordStatus.ACTIVE },
       { token, last_logged_in_dt: Date.now(), state: UserState.ACTIVE },
     );
@@ -95,8 +95,8 @@ export class AuthSessionService {
         return;
       }
       try {
-        await this.db.update<ITB_AA_USER>(
-          AA_USER_TABLE,
+        await this.db.update<ITB_AA_AUTH_USER>(
+          AA_AUTH_USER_TABLE,
           { username_system: `${decoded.username}_${decoded.system}`, record_status: RecordStatus.ACTIVE },
           { token: "" },
         );
@@ -110,8 +110,8 @@ export class AuthSessionService {
 
   validatePassword(userId: number, password: string): Promise<AuthPasswordValidityDto> {
     return trace.step("SERVICE", "Validating password", async (step) => {
-      const user = await this.db.findOne<ITB_AA_USER>(
-        AA_USER_TABLE,
+      const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+        AA_AUTH_USER_TABLE,
         { id: userId, record_status: RecordStatus.ACTIVE },
         ["id", "password"],
       );
@@ -131,8 +131,8 @@ export class AuthSessionService {
     { currentPassword, newPassword }: AuthPasswordUpdateBody,
   ): Promise<{ token: string }> {
     return trace.step("SERVICE", "Updating password", async (step) => {
-      const user = await this.db.findOne<ITB_AA_USER>(
-        AA_USER_TABLE,
+      const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+        AA_AUTH_USER_TABLE,
         { id: userId, record_status: RecordStatus.ACTIVE },
         PASSWORD_UPDATE_COLUMNS,
       );
@@ -143,8 +143,8 @@ export class AuthSessionService {
       }
 
       const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS);
-      await this.db.update<ITB_AA_USER>(
-        AA_USER_TABLE,
+      await this.db.update<ITB_AA_AUTH_USER>(
+        AA_AUTH_USER_TABLE,
         { id: user.id, record_status: RecordStatus.ACTIVE },
         { password: hashedPassword },
       );

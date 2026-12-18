@@ -1,6 +1,6 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { ITB_ANALYTIC_EVENT } from "../models/databases/tb_analytic_event.js";
+import { ITB_ANALYTICS_EVENT } from "../models/databases/tb_analytics_event.js";
 import { Time } from "../constants/Time.js";
 import { isOriginAllowed, normaliseEvent, PAGE_VIEW_EVENTS, UNKNOWN } from "./AnalyticsContract.js";
 import { AnalyticsSystemService, toSystemDto } from "./AnalyticsSystem.service.js";
@@ -14,7 +14,7 @@ import {
 } from "./Analytics.types.js";
 import { trace } from "../utils/logging/Trace.js";
 
-export const ANALYTIC_EVENT_TABLE = "tb_analytic_event";
+export const ANALYTICS_EVENT_TABLE = "tb_analytics_event";
 const HOUR_MS = Time.HOUR_MS;
 const TOP_PAGES_LIMIT = 10;
 /** Page stored as "" (or NULL) is shown as the root. */
@@ -50,7 +50,7 @@ export function orderBuckets(
   }));
 }
 
-/** Ingest for POST /analytics/collect and the hourly dashboard summary, both on tb_analytic_event. */
+/** Ingest for POST /analytics/collect and the hourly dashboard summary, both on tb_analytics_event. */
 export class AnalyticsDashboardService {
   constructor(
     private db: KnexSqlUtilities,
@@ -67,7 +67,7 @@ export class AnalyticsDashboardService {
     return trace.step("SERVICE", "Record analytics event", async (step) => {
       step.done(body.event);
       const e = normaliseEvent(system, body, this.now());
-      await this.db.insert<ITB_ANALYTIC_EVENT>(ANALYTIC_EVENT_TABLE, {
+      await this.db.insert<ITB_ANALYTICS_EVENT>(ANALYTICS_EVENT_TABLE, {
         event: e.event,
         properties: JSON.stringify(e.properties),
         page: e.page,
@@ -91,7 +91,7 @@ export class AnalyticsDashboardService {
       step.done(`${system.key} ${hours}h`);
       const now = this.now();
       const { from, starts } = hourlyRange(hours, now);
-      const base = `FROM ${ANALYTIC_EVENT_TABLE} WHERE \`system\` = ? AND event IN (?, ?) AND created_at >= ? AND created_at <= ?`;
+      const base = `FROM ${ANALYTICS_EVENT_TABLE} WHERE \`system\` = ? AND event IN (?, ?) AND created_at >= ? AND created_at <= ?`;
       const args = [system.key, ...PAGE_VIEW_EVENTS, from, now];
 
       const [seriesRows, totalRows, viewSplitRows, sessionSplitRows, pageRows] = await Promise.all([
@@ -112,7 +112,7 @@ export class AnalyticsDashboardService {
         // Each session counted once, by its most recent page view in range.
         this.db.raw<{ bp: string; sz: string; sessions: Count }[]>(
           `SELECT COALESCE(e.screen_breakpoint, ?) AS bp, COALESCE(e.screen_size, ?) AS sz, COUNT(*) AS sessions
-             FROM ${ANALYTIC_EVENT_TABLE} e
+             FROM ${ANALYTICS_EVENT_TABLE} e
              JOIN (SELECT MAX(id) AS mid ${base} GROUP BY session_id) latest ON latest.mid = e.id
             GROUP BY bp, sz`,
           [UNKNOWN, UNKNOWN, ...args],

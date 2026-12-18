@@ -1,5 +1,5 @@
 /** Seeded from LTA DataMall; every data column is a nullable VARCHAR. */
-export interface ITB_LTA_BUS_INFO {
+export interface ITB_LTA_BUS_ROUTE {
   id?: number;
   service_no: string | null;
   operator: string | null;

@@ -2,7 +2,7 @@ import type { Request } from "express";
 import { IDecodedTokenUser } from "../token/Token.types.js";
 import { hasRole } from "../utils/RequestUtilities.js";
 
-/** Global roles (tb_aa_user.roles, JSON string[]). SYSTEM_R5 is the OWNER. */
+/** Global roles (tb_aa_auth_user.roles, JSON string[]). SYSTEM_R5 is the OWNER. */
 
 export const Roles = {
   OWNER: "SYSTEM_R5",
@@ -17,7 +17,7 @@ export const Roles = {
 const ROLE_PATTERN = /^(?:[A-Z][A-Z0-9]*_R[1-5]|admin)$/;
 
 /**
- * Parses `tb_aa_user.roles` (a JSON array string). Bad or missing JSON → no roles.
+ * Parses `tb_aa_auth_user.roles` (a JSON array string). Bad or missing JSON → no roles.
  * Always read roles from the DB row, not the JWT: the token's roles are a login-time
  * snapshot, so a demoted admin would otherwise keep access until it expires.
  */

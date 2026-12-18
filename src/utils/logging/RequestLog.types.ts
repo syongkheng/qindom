@@ -8,7 +8,7 @@ export interface RequestLogEventDto {
   type: string;
   message: string;
   isError: boolean;
-  /** Child/detail lines in order, e.g. "tb_aa_user.findOne() - 1ms" */
+  /** Child/detail lines in order, e.g. "tb_aa_auth_user.findOne() - 1ms" */
   lines: string[];
   durationMs: number | null;
   /** Trimmed stack frames — only on unhandled exceptions */

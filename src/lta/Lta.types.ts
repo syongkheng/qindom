@@ -1,5 +1,5 @@
-import { ITB_LTA_BUSSTOP } from "../models/databases/tb_lta_busstop.js";
-import { ITB_LRT_MRT_STATION } from "../models/databases/tb_lrt_mrt_station.js";
+import { ITB_LTA_BUS_STOP } from "../models/databases/tb_lta_bus_stop.js";
+import { ITB_LTA_MRT_STATION } from "../models/databases/tb_lta_mrt_station.js";
 
 // ── GET /lta/timing (LTA DataMall BusArrival v3, passed through) ──
 
@@ -33,7 +33,7 @@ export interface BusArrivalsDto {
   records: BusArrivalServiceDto[];
 }
 
-// ── GET /lta/bus/services (tb_lta_bus_info) ──
+// ── GET /lta/bus/services (tb_lta_bus_route) ──
 
 /** Values are kept as stored (nullable VARCHAR), e.g. `distance: "4.1"`, `weekdayFirstBus: "0553"`, `"-"` = no service. */
 export interface BusServiceDto {
@@ -59,9 +59,9 @@ export interface BusStopCodeQuery {
   busStopCode: string;
 }
 
-// ── GET /lta/bus-stops/nearby and GET /lta/mrt-stations/nearest (tb_lta_busstop, tb_lrt_mrt_station) ──
+// ── GET /lta/bus-stops/nearby and GET /lta/mrt-stations/nearest (tb_lta_bus_stop, tb_lta_mrt_station) ──
 
-/** Text fields come from nullable `tb_lta_busstop` VARCHARs. */
+/** Text fields come from nullable `tb_lta_bus_stop` VARCHARs. */
 export interface NearbyBusStopDto {
   busStopCode: string | null;
   roadName: string | null;
@@ -103,10 +103,10 @@ export interface NearestMrtStationsQuery {
 }
 
 /** Raw proximity rows (snake_case, internal), mapped by `toNearbyBusStopDto` / `toNearestMrtStationDto`. */
-export type NearbyBusStopRow = Pick<ITB_LTA_BUSSTOP, "busstop_code" | "road_name" | "desc"> & {
+export type NearbyBusStopRow = Pick<ITB_LTA_BUS_STOP, "busstop_code" | "road_name" | "desc"> & {
   distance_m: number;
 };
 
-export type NearestMrtStationRow = Pick<ITB_LRT_MRT_STATION, "station" | "type"> & {
+export type NearestMrtStationRow = Pick<ITB_LTA_MRT_STATION, "station" | "type"> & {
   distance_m: number;
 };

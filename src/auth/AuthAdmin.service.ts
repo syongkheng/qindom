@@ -1,5 +1,5 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
-import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
+import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import {
   RecentRequestLogDto,
   RequestLogDaySummaryDto,
@@ -11,7 +11,7 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { RequestLogSearch } from "../utils/logging/RequestLogSearch.js";
 import { Roles, parseRoles } from "./Permission.js";
-import { AA_USER_TABLE } from "./AuthSession.service.js";
+import { AA_AUTH_USER_TABLE } from "./AuthSession.service.js";
 import { AuthAdminUserDto, AuthUpdatedDto } from "./Auth.types.js";
 import { trace } from "../utils/logging/Trace.js";
 
@@ -19,7 +19,7 @@ const USER_NOT_FOUND = "User not found";
 const OWN_OWNER_ROLE_REMOVAL = "You can't remove your own owner role";
 const ADMIN_USER_COLUMNS = ["id", "username", "email", "system", "roles", "state", "last_logged_in_dt", "created_dt"];
 
-export function toAdminUserDto(user: ITB_AA_USER): AuthAdminUserDto {
+export function toAdminUserDto(user: ITB_AA_AUTH_USER): AuthAdminUserDto {
   return {
     id: user.id!,
     username: user.username,
@@ -38,8 +38,8 @@ export class AuthAdminService {
 
   listUsers(): Promise<AuthAdminUserDto[]> {
     return trace.step("SERVICE", "List users", async (step) => {
-      const rows = await this.db.find<ITB_AA_USER>(
-        AA_USER_TABLE,
+      const rows = await this.db.find<ITB_AA_AUTH_USER>(
+        AA_AUTH_USER_TABLE,
         { record_status: RecordStatus.ACTIVE },
         { columns: ADMIN_USER_COLUMNS, orderBy: "created_dt", orderDirection: "asc" },
       );
@@ -59,9 +59,9 @@ export class AuthAdminService {
         throw new Exceptions.ForbiddenAccess(OWN_OWNER_ROLE_REMOVAL);
       }
       const activeUser = { id: userId, record_status: RecordStatus.ACTIVE };
-      const user = await this.db.findOne<ITB_AA_USER>(AA_USER_TABLE, activeUser, ["id"]);
+      const user = await this.db.findOne<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, activeUser, ["id"]);
       if (!user) throw new Exceptions.NotFound(USER_NOT_FOUND);
-      await this.db.update<ITB_AA_USER>(AA_USER_TABLE, activeUser, { roles: JSON.stringify(roles) });
+      await this.db.update<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, activeUser, { roles: JSON.stringify(roles) });
       return { updated: true };
     });
   }

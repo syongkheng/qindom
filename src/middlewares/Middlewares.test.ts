@@ -27,15 +27,15 @@ import { logger } from "../utils/logging/Logger.js";
 
 type Row = Record<string, any>;
 
-const USER_TABLE = "tb_aa_user";
-const SS_KEY_TABLE = "tb_ss_api_key";
+const USER_TABLE = "tb_aa_auth_user";
+const SIRI_KEY_TABLE = "tb_siri_api_key";
 const CSRF = "c".repeat(64);
 const SECRET = "middleware-test-secret";
 const SESSION_CHECK_FAILED = "Failed to check your session. Please try again later.";
 
 // ── Fake DB (honours columns, equality WHERE) ─────────────────────────────────
 
-const tables: Record<string, Row[]> = { [USER_TABLE]: [], [SS_KEY_TABLE]: [] };
+const tables: Record<string, Row[]> = { [USER_TABLE]: [], [SIRI_KEY_TABLE]: [] };
 const findOneCalls: { table: string; where: Row; columns: readonly string[] }[] = [];
 let failDb = false;
 
@@ -130,8 +130,8 @@ function addUser(id: number, username: string, opts: { roles?: string; status?: 
 const authCookie = (token: string, csrf = CSRF) => `jwt_token=${token}; csrf_token=${csrf}`;
 
 function addSsKey(userId: number, rawValue: string, status = "A") {
-  tables[SS_KEY_TABLE].push({
-    id: tables[SS_KEY_TABLE].length + 1,
+  tables[SIRI_KEY_TABLE].push({
+    id: tables[SIRI_KEY_TABLE].length + 1,
     user_id: userId,
     api_key_prefix: "ss",
     api_key_hash: sha256Hex(rawValue),
@@ -214,7 +214,7 @@ after(async () => {
 
 beforeEach(() => {
   tables[USER_TABLE] = [];
-  tables[SS_KEY_TABLE] = [];
+  tables[SIRI_KEY_TABLE] = [];
   findOneCalls.length = 0;
   failDb = false;
   failFlush = false;
@@ -529,7 +529,7 @@ describe("RequestApiKeyFilter", () => {
     const res = await withKey(`ss_${RAW}`);
     assert.equal(res.status, 200);
     assert.deepEqual(res.json, { userId: 9 });
-    const keyLookup = findOneCalls.find((c) => c.table === SS_KEY_TABLE)!;
+    const keyLookup = findOneCalls.find((c) => c.table === SIRI_KEY_TABLE)!;
     assert.deepEqual(keyLookup.where, { api_key_prefix: "ss", api_key_hash: sha256Hex(RAW), record_status: "A" });
     const userLookup = findOneCalls.find((c) => c.table === USER_TABLE)!;
     // Soft-deleted = gone (M1): only an active owner row counts.
@@ -577,7 +577,7 @@ describe("RequestApiKeyFilter", () => {
     assert.deepEqual(
       findOneCalls.map((c) => [c.table, [...c.columns]]),
       [
-        [SS_KEY_TABLE, ["user_id"]],
+        [SIRI_KEY_TABLE, ["user_id"]],
         [USER_TABLE, ["id"]],
       ],
     );

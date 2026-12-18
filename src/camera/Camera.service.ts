@@ -5,7 +5,7 @@ import { RecordStatus } from "../constants/RecordStatus.js";
 import { Time } from "../constants/Time.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { ITB_CAMERA_DEVICE } from "../models/databases/tb_camera_device.js";
-import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
+import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import { CameraRelay } from "./Camera.relay.js";
 import { PairingCodeStore } from "./Camera.pairing.js";
 import { isWellFormedDeviceToken } from "./Camera.validator.js";
@@ -20,7 +20,7 @@ import {
 import { trace } from "../utils/logging/Trace.js";
 
 const CAMERA_DEVICE_TABLE = "tb_camera_device";
-const USER_TABLE = "tb_aa_user";
+const USER_TABLE = "tb_aa_auth_user";
 /** Registered-but-never-claimed devices older than this are retired on the next registration. */
 export const UNCLAIMED_RETENTION_MS = Time.DAY_MS;
 const DEVICE_TOKEN_BYTES = 32;
@@ -75,7 +75,7 @@ export class CameraService {
       );
       if (!row) return null;
       if (row.user_id != null) {
-        const owner = await this.db.findOne<ITB_AA_USER>(
+        const owner = await this.db.findOne<ITB_AA_AUTH_USER>(
           USER_TABLE,
           { id: row.user_id, record_status: RecordStatus.ACTIVE },
           ["id"],

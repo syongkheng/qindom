@@ -8,7 +8,7 @@ import { AnalyticsCollectBody, NormalisedEvent, RegisteredSystem, SCREEN_SIZES }
  *
  * {
  *   "v": 1,
- *   "system": "jessikheng",                 // must be an active row in tb_analytic_system
+ *   "system": "jessikheng",                 // must be an active row in tb_analytics_system
  *   "event": "page_view",                   // snake_case, ≤64 chars
  *   "sessionId": "uuid",                    // ≤64 chars
  *   "timestamp": 1763540000000,             // epoch ms (client clock; server clamps)

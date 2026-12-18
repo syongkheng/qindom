@@ -1,6 +1,6 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
-import { ITB_LTA_BUS_INFO } from "../models/databases/tb_lta_bus_info.js";
+import { ITB_LTA_BUS_ROUTE } from "../models/databases/tb_lta_bus_route.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import {
   BusArrivalServiceDto,
@@ -19,9 +19,9 @@ import {
 import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
-const LTA_BUS_STOP_TABLE = "tb_lta_busstop";
-const LTA_BUS_INFO_TABLE = "tb_lta_bus_info";
-const LRT_MRT_STATION_TABLE = "tb_lrt_mrt_station";
+const LTA_BUS_STOP_TABLE = "tb_lta_bus_stop";
+const LTA_BUS_ROUTE_TABLE = "tb_lta_bus_route";
+const LTA_MRT_STATION_TABLE = "tb_lta_mrt_station";
 
 const DATAMALL_SERVICE_NAME = "LTA DataMall";
 const DATAMALL_BUS_ARRIVAL_URL = "https://datamall2.mytransport.sg/ltaodataservice/v3/BusArrival";
@@ -29,7 +29,7 @@ const DATAMALL_BUS_ARRIVAL_URL = "https://datamall2.mytransport.sg/ltaodataservi
 /** GET /lta/bus-stops/nearby returns at most this many stops (nearest first); `count` is still the full total. */
 export const NEARBY_BUS_STOPS_MAX_ROWS = 10;
 
-type BusInfoRow = Omit<ITB_LTA_BUS_INFO, "id" | "busstop_code" | "created_dt" | "created_by">;
+type BusInfoRow = Omit<ITB_LTA_BUS_ROUTE, "id" | "busstop_code" | "created_dt" | "created_by">;
 
 /** Read lazily, on call (see config/README.md). Missing key = our misconfiguration (500). */
 function getDataMallApiKey(): string {
@@ -70,7 +70,7 @@ export function toNearestMrtStationDto(row: NearestMrtStationRow): NearestMrtSta
   return { station: row.station, type: row.type, distanceM: Math.round(Number(row.distance_m)) };
 }
 
-/** Owns the LTA tables (`tb_lta_busstop`, `tb_lta_bus_info`, `tb_lrt_mrt_station`) and the DataMall call. */
+/** Owns the LTA tables (`tb_lta_bus_stop`, `tb_lta_bus_route`, `tb_lta_mrt_station`) and the DataMall call. */
 export class LtaService {
   constructor(private db: KnexSqlUtilities) {}
 
@@ -105,7 +105,7 @@ export class LtaService {
       const rows = await this.db.raw<BusInfoRow[]>(
         `SELECT service_no, operator, direction, stop_sequence, distance,
                 wd_first_bus, wd_last_bus, sat_first_bus, sat_last_bus, sun_first_bus, sun_last_bus
-         FROM ${LTA_BUS_INFO_TABLE}
+         FROM ${LTA_BUS_ROUTE_TABLE}
          WHERE busstop_code = ?
          ORDER BY CAST(service_no AS UNSIGNED), service_no`,
         [busStopCode],
@@ -134,13 +134,13 @@ export class LtaService {
   /** The `limit` nearest MRT/LRT stations to a point (one row per station, using its closest exit). */
   async findNearestMrtStations({ lat, lng, limit }: NearestMrtStationsQuery): Promise<NearestMrtStationsDto> {
     return trace.step("SERVICE", "LTA nearest MRT stations", async (step) => {
-      // NOT a typo: tb_lrt_mrt_station stores latitude in `lng` and longitude in `lat`
+      // NOT a typo: tb_lta_mrt_station stores latitude in `lng` and longitude in `lat`
       // (swapped at import). POINT(e.lat, e.lng) is therefore POINT(longitude, latitude),
       // matching POINT(b.lng, b.lat) for bus stops. Don't "fix" one without the other.
       const rows = await this.db.raw<NearestMrtStationRow[]>(
         `SELECT e.station, e.type,
                 MIN(ST_Distance_Sphere(POINT(e.lat, e.lng), POINT(?, ?))) AS distance_m
-         FROM ${LRT_MRT_STATION_TABLE} e
+         FROM ${LTA_MRT_STATION_TABLE} e
          GROUP BY e.station, e.type
          ORDER BY distance_m ASC
          LIMIT ?`,

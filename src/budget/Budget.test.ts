@@ -31,10 +31,10 @@ const UNVERIFIED = 7;
  */
 function fakeDb(seed: Record<string, Row[]>) {
   const tables: Record<string, Row[]> = {
-    tb_budget_table: [],
+    tb_budget: [],
     tb_budget_item: [],
     tb_budget_collaborator: [],
-    tb_aa_user: [],
+    tb_aa_auth_user: [],
     ...structuredClone(seed),
   };
   const matches = (row: Row, where: Row) => Object.entries(where).every(([k, v]) => row[k] === v);
@@ -99,7 +99,7 @@ function fakeDb(seed: Record<string, Row[]>) {
             (userId === undefined || c.user_id === userId),
         )
         .flatMap((c) => {
-          const u = tables.tb_aa_user.find((x) => x.id === c.user_id && x.record_status === userStatus);
+          const u = tables.tb_aa_auth_user.find((x) => x.id === c.user_id && x.record_status === userStatus);
           return u
             ? [{ id: c.id, table_id: c.table_id, user_id: c.user_id, username: u.username, email: u.email }]
             : [];
@@ -142,7 +142,7 @@ const item = (uuid: string, tableId: number, extra: Row = {}): Row => ({
  */
 function seed(): Record<string, Row[]> {
   return {
-    tb_aa_user: [
+    tb_aa_auth_user: [
       user(OWNER),
       user(COLLAB),
       user(STRANGER),
@@ -151,7 +151,7 @@ function seed(): Record<string, Row[]> {
       user(UNVERIFIED, { email_verified: 0 }),
       user(9, { record_status: "D" }),
     ],
-    tb_budget_table: [
+    tb_budget: [
       {
         id: 10,
         session_id: "s1",
@@ -233,7 +233,7 @@ describe("mappers", () => {
     assert.strictEqual(fromNumbers.budgetAmount, 7);
     assert.strictEqual(fromNumbers.actualAmount, undefined);
     const summary = toBudgetTableSummaryDto(
-      seed().tb_budget_table[0] as never,
+      seed().tb_budget[0] as never,
       [{ table_id: 10, budget_amount: "10.10", actual_amount: "0.20" }] as never,
     );
     assert.strictEqual(typeof summary.sumBudget, "number");
@@ -242,7 +242,7 @@ describe("mappers", () => {
 
   test("toBudgetTableSummaryDto sums only the given items, treating null as 0", () => {
     const dto = toBudgetTableSummaryDto(
-      seed().tb_budget_table[0] as never,
+      seed().tb_budget[0] as never,
       [
         { table_id: 10, budget_amount: "1.25", actual_amount: null },
         { table_id: 10, budget_amount: null, actual_amount: "3.00" },
@@ -369,10 +369,10 @@ describe("BudgetService access control", () => {
     await rejectsWith(svc.deleteTable(COLLAB, "s1"), "forbidden_access", 403);
 
     assert.deepEqual(await svc.renameTable(OWNER, "s1", "New"), { renamed: true });
-    assert.equal(tables.tb_budget_table[0].name, "New");
+    assert.equal(tables.tb_budget[0].name, "New");
 
     assert.deepEqual(await svc.deleteTable(OWNER, "s1"), { deleted: true });
-    assert.equal(tables.tb_budget_table[0].record_status, "D");
+    assert.equal(tables.tb_budget[0].record_status, "D");
     assert.ok(tables.tb_budget_item.filter((i) => i.table_id === 10).every((i) => i.record_status === "D"));
     assert.equal(tables.tb_budget_item.find((i) => i.uuid === "j1")!.record_status, "A");
   });
@@ -486,7 +486,7 @@ describe("BudgetService: soft-deleted = gone (B4)", () => {
     const raws = calls.filter((c) => c.op === "raw");
     assert.ok(raws.length >= 3);
     for (const call of raws)
-      assert.match(call.sql!, /JOIN tb_aa_user u ON u\.id = c\.user_id AND u\.record_status = \?/);
+      assert.match(call.sql!, /JOIN tb_aa_auth_user u ON u\.id = c\.user_id AND u\.record_status = \?/);
     // No collaborator lookup bypasses the join.
     assert.ok(!calls.some((c) => c.table === "tb_budget_collaborator" && (c.op === "find" || c.op === "findOne")));
   });
@@ -521,15 +521,15 @@ describe("BudgetService.addCollaborator: one answer for every unusable account (
     }
     // One user lookup carrying every condition, so the three cases can't branch apart.
     assert.deepEqual(
-      unknown.path.filter((p) => p.includes("tb_aa_user")),
-      ["findOne tb_aa_user email,email_verified,record_status"],
+      unknown.path.filter((p) => p.includes("tb_aa_auth_user")),
+      ["findOne tb_aa_auth_user email,email_verified,record_status"],
     );
   });
 
   test("the lookup requires a verified, active account", async () => {
     const { db, calls } = fakeDb(seed());
     await new BudgetService(db).addCollaborator(OWNER, "s1", "user3@example.com");
-    const lookup = calls.find((c) => c.table === "tb_aa_user")!;
+    const lookup = calls.find((c) => c.table === "tb_aa_auth_user")!;
     assert.deepEqual(lookup.where, { email: "user3@example.com", email_verified: 1, record_status: "A" });
   });
 
@@ -646,7 +646,7 @@ describe("HTTP /budget", () => {
     const { status, json } = await call("POST", "/", OWNER, { name: " Trip ", template: "travel" });
     assert.equal(status, 200);
     assert.equal(typeof json.data.sessionId, "string");
-    const row = tables.tb_budget_table.find((t) => t.session_id === json.data.sessionId)!;
+    const row = tables.tb_budget.find((t) => t.session_id === json.data.sessionId)!;
     assert.equal(row.name, "Trip");
     assert.equal(row.created_by_id, OWNER);
   });

@@ -6,8 +6,8 @@ import db from "../config/db/mysql.js";
 import { LogEmoji } from "../constants/LogEmoji.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
-import { ITB_SS_API_KEY } from "../models/databases/tb_ss_api_key.js";
-import { ITB_AA_USER } from "../models/databases/tb_aa_user.js";
+import { ITB_SIRI_API_KEY } from "../models/databases/tb_siri_api_key.js";
+import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 
 export type ApiKeyPrefix = "ss";
 
@@ -18,9 +18,9 @@ const API_KEY_HEADER = "x-api-key";
  */
 const KEY_SEPARATOR = "_";
 const KEY_SEGMENTS = 2;
-const USER_TABLE = "tb_aa_user";
+const USER_TABLE = "tb_aa_auth_user";
 /** Where each key type is stored. Every allowed prefix is looked up; there is no unchecked prefix. */
-const API_KEY_TABLES: Record<ApiKeyPrefix, string> = { ss: "tb_ss_api_key" };
+const API_KEY_TABLES: Record<ApiKeyPrefix, string> = { ss: "tb_siri_api_key" };
 /**
  * Shortcuts / Scriptable contract: any failure is this plain-string 401 (`{code:401,status:"Ko",data}`),
  * not the registry error shape.
@@ -57,7 +57,7 @@ async function resolveApiKeyUserId(
     return null;
   }
 
-  const key = await db.findOne<ITB_SS_API_KEY>(
+  const key = await db.findOne<ITB_SIRI_API_KEY>(
     API_KEY_TABLES[prefix as ApiKeyPrefix],
     { api_key_prefix: prefix, api_key_hash: sha256Hex(value), record_status: RecordStatus.ACTIVE },
     ["user_id"],
@@ -68,7 +68,7 @@ async function resolveApiKeyUserId(
   }
   step.line(`Key Validity: ${LogEmoji.success} `);
 
-  const user = await db.findOne<ITB_AA_USER>(USER_TABLE, { id: key.user_id, record_status: RecordStatus.ACTIVE }, [
+  const user = await db.findOne<ITB_AA_AUTH_USER>(USER_TABLE, { id: key.user_id, record_status: RecordStatus.ACTIVE }, [
     "id",
   ]);
   if (!user) {

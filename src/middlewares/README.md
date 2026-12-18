@@ -4,13 +4,13 @@ The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware sta
 
 Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add per-route `MandatoryTokenFilter` / `OptionalTokenFilter` / limiters only when some of their routes need them.
 
-| Preset           | Chain                                                               | Used by                                      |
-| ---------------- | ------------------------------------------------------------------- | -------------------------------------------- |
-| `mw.pub`         | RestRequestLogger                                                   | (no route today)                             |
+| Preset           | Chain                                                               | Used by                           |
+| ---------------- | ------------------------------------------------------------------- | --------------------------------- |
+| `mw.pub`         | RestRequestLogger                                                   | (no route today)                  |
 | `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, analytics, …) |
-| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, applepay, …)            |
-| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)                  |
-| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`                         |
+| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, applepay, …) |
+| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)       |
+| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`              |
 
 ---
 
@@ -29,7 +29,7 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 ### MandatoryTokenFilter / OptionalTokenFilter / resolveSessionUser (`TokenFilter.ts`)
 
-- JWT from the httpOnly `jwt_token` cookie, verified (HS256) and compared with `tb_aa_user.token` for an active user (`username_system`, `record_status = 'A'`): logout / password change revoke it. `req.user` = JWT claims + `id` and `roles` **from the DB row**.
+- JWT from the httpOnly `jwt_token` cookie, verified (HS256) and compared with `tb_aa_auth_user.token` for an active user (`username_system`, `record_status = 'A'`): logout / password change revoke it. `req.user` = JWT claims + `id` and `roles` **from the DB row**.
 - CSRF double-submit on non-GET/HEAD/OPTIONS: `X-CSRF-Token` header must equal the `csrf_token` cookie (UTF-8 byte lengths compared first, then timing-safe; a same-character-count header with more bytes is a mismatch → 403, user decision M3). Checked **after** the session.
 - Mandatory answers (fndom's HttpClient logs out on `401` + `status: "token_invalid"`, so these keep their custom envelope status and string `data`):
 
@@ -47,7 +47,7 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 ### RequestApiKeyFilter (`ApiKeyFilter.ts`)
 
-- `x-api-key: <prefix>_<value>`, exactly one `_` (keys are hex; `ss_<key>_anything` is an invalid key, user decision M4); each mount names its accepted prefixes (only `ss` today). Looks up `sha256Hex(value)` in the prefix's table (`tb_ss_api_key`, active keys) and checks the owner has an active user row (`record_status = 'A'`; a soft-deleted owner counts as gone). The owner's id goes to `req.apiKeyUserId` → read it with `getApiKeyUserId(req)`.
+- `x-api-key: <prefix>_<value>`, exactly one `_` (keys are hex; `ss_<key>_anything` is an invalid key, user decision M4); each mount names its accepted prefixes (only `ss` today). Looks up `sha256Hex(value)` in the prefix's table (`tb_siri_api_key`, active keys) and checks the owner has an active user row (`record_status = 'A'`; a soft-deleted owner counts as gone). The owner's id goes to `req.apiKeyUserId` → read it with `getApiKeyUserId(req)`.
 - Any key failure (missing/empty header, malformed, wrong prefix, unknown or revoked key, owner row missing or soft-deleted) → **401** `{ code: 401, status: "Ko", data: "Unauthorized. Missing or invalid API key." }` (Shortcuts contract, kept as a plain string).
 - A DB failure → **500** `{ code: 500, status: "Ko", data: "Failed to check the API key. Please try again later." }` (generic text in prd; user decision M2), logged to PM2 and the request tree with its cause.
 - The raw key is never stored on the log context.
@@ -56,23 +56,23 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the header is missing), no `RateLimit-*` headers (they reveal the library and the quotas); a 429 is the standard envelope `{ code: 429, status: "TooManyRequestsException", data: { code: "too_many_requests", message } }` plus `Retry-After` (seconds). "Failures only" limiters count responses with status ≥ 400, plus 200s a handler flags with `countAsFailedAttempt(res)` (a wrong password on `/auth/password/validate`).
 
-| Limiter                     | Limit / window | Notes                                                                                 |
-| --------------------------- | -------------- | ------------------------------------------------------------------------------------- |
-| `globalLimiter`             | 100 / 1 min    | every route                                                                           |
-| `loginLimiter`              | 10 / 15 min    |                                                                                       |
-| `preflightLimiter`          | 30 / 15 min    | `/auth/preflight` (account existence)                                                 |
-| `passwordCheckLimiter`      | 10 / 15 min    | failures only, keyed on `req.user.id`; `/auth/password/validate` + `/update` share it |
-| `registerLimiter`           | 5 / 1 h        |                                                                                       |
-| `verifyEmailLimiter`        | 10 / 15 min    |                                                                                       |
-| `resendVerifyLimiter`       | 3 / 15 min     |                                                                                       |
-| `adminLimiter`              | 60 / 15 min    | auth + analytics admin                                                                |
-| `weddingRsvpLimiter`        | 10 / 15 min    |                                                                                       |
-| `houseViewLimiter`          | 60 / 1 min     |                                                                                       |
-| `analyticsLimiter`          | 120 / 1 min    |                                                                                       |
-| `analyticsReportLimiter`    | 30 / 1 min     |                                                                                       |
-| `cameraRegisterLimiter`     | 30 / 1 h       |                                                                                       |
-| `cameraClaimIpLimiter`      | 10 / 15 min    | failures only                                                                         |
-| `cameraClaimUserLimiter`    | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
+| Limiter                  | Limit / window | Notes                                                                                 |
+| ------------------------ | -------------- | ------------------------------------------------------------------------------------- |
+| `globalLimiter`          | 100 / 1 min    | every route                                                                           |
+| `loginLimiter`           | 10 / 15 min    |                                                                                       |
+| `preflightLimiter`       | 30 / 15 min    | `/auth/preflight` (account existence)                                                 |
+| `passwordCheckLimiter`   | 10 / 15 min    | failures only, keyed on `req.user.id`; `/auth/password/validate` + `/update` share it |
+| `registerLimiter`        | 5 / 1 h        |                                                                                       |
+| `verifyEmailLimiter`     | 10 / 15 min    |                                                                                       |
+| `resendVerifyLimiter`    | 3 / 15 min     |                                                                                       |
+| `adminLimiter`           | 60 / 15 min    | auth + analytics admin                                                                |
+| `weddingRsvpLimiter`     | 10 / 15 min    |                                                                                       |
+| `houseViewLimiter`       | 60 / 1 min     |                                                                                       |
+| `analyticsLimiter`       | 120 / 1 min    |                                                                                       |
+| `analyticsReportLimiter` | 30 / 1 min     |                                                                                       |
+| `cameraRegisterLimiter`  | 30 / 1 h       |                                                                                       |
+| `cameraClaimIpLimiter`   | 10 / 15 min    | failures only                                                                         |
+| `cameraClaimUserLimiter` | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
 
 Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs, limit })` is a small synchronous fixed-window counter with the same key (X-Real-IP, IPv6 /56, socket address): `allow(req)` counts the attempt and returns whether it is within the limit. Used for `/camera/ws/phone`: `CAMERA_PHONE_UPGRADE_LIMIT` 60 per `CAMERA_PHONE_UPGRADE_WINDOW_MS` 15 min → 429 on the upgrade before any DB lookup.
 

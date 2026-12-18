@@ -1,4 +1,4 @@
-export interface ITB_ANALYTIC_EVENT {
+export interface ITB_ANALYTICS_EVENT {
   id?: number;
   event: string;
   properties?: string | null; // JSON-encoded Record<string, unknown>

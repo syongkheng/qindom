@@ -313,7 +313,7 @@ describe("trace", () => {
 
   test("error(): the wrapped driver error's code and sanitised message are the cause", () => {
     const t = newTrace();
-    const driver = Object.assign(new Error("insert into `tb_aa_user` …"), {
+    const driver = Object.assign(new Error("insert into `tb_aa_auth_user` …"), {
       code: "ER_DUP_ENTRY",
       sqlMessage: "Duplicate entry 'alice@example.com-fnd' for key 'username_system_active'",
     });
@@ -383,7 +383,7 @@ function fakeDb(chats: Row[], overrides: Row[] = []) {
   const db = {
     async raw(sql: string, bindings: unknown[]) {
       calls.push({ op: "raw", args: [sql, bindings] });
-      return sql.includes("tb_tg_stats_whitelist") ? chats : overrides.filter((o) => o.record_status === "A");
+      return sql.includes("tb_telegram_admin") ? chats : overrides.filter((o) => o.record_status === "A");
     },
     async findOne(_t: string, where: Row, columns: readonly string[]) {
       calls.push({ op: "findOne", args: [where, columns] });

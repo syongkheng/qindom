@@ -1,6 +1,6 @@
 import type { RecordStatus } from "../../constants/RecordStatus.js";
 
-export interface ITB_ANALYTIC_SYSTEM {
+export interface ITB_ANALYTICS_SYSTEM {
   id?: number;
   system_key: string;
   display_name: string;
