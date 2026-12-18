@@ -5,7 +5,6 @@ import {
   AnalyticsBreakpoint,
   AnalyticsCollectBody,
   AnalyticsCollectScreen,
-  AnalyticsGrantBody,
   AnalyticsRequestMeta,
   AnalyticsSystemBody,
   SCREEN_SIZES,
@@ -36,7 +35,6 @@ const BREAKPOINT_LABEL_MAX_LENGTH = 64;
 const MIN_BREAKPOINTS = 1;
 const MAX_BREAKPOINTS = 12;
 const MAX_ALLOWED_ORIGINS = 20;
-const USERNAME_MAX_LENGTH = 128;
 
 const UNKNOWN_CLIENT = "Unknown";
 
@@ -149,21 +147,6 @@ export function validateSystemBody(body: unknown): AnalyticsSystemBody {
         );
   if (body.active !== undefined && typeof body.active !== "boolean") throw invalid("active");
   return { key, displayName, breakpoints, allowedOrigins, active: body.active ?? true };
-}
-
-/** `POST /analytics/admin/systems/:key/access`. Any problem is `invalid_request_username` (no error type). */
-export function validateGrantBody(body: unknown): AnalyticsGrantBody {
-  const raw = isObject(body) ? body.username : undefined;
-  const username = typeof raw === "string" ? raw.trim() : "";
-  if (!lengthWithin(username, 1, USERNAME_MAX_LENGTH)) throw new Exceptions.InvalidRequest("username");
-  return { username };
-}
-
-/** `:userId` in `.../access/:userId/revoke`: a positive whole number. */
-export function validateUserIdParam(raw: unknown): number {
-  const userId = Number(raw);
-  if (!Number.isInteger(userId) || userId <= 0) throw invalid("userId");
-  return userId;
 }
 
 /** `?hours=` of the summary: lenient, never a 400. Missing/0/garbage → 24, then clamped to 1..168. */

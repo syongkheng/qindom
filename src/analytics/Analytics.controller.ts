@@ -9,16 +9,8 @@ import { AnalyticsDashboardService } from "./AnalyticsDashboard.service.js";
 import { AnalyticsReportService } from "./AnalyticsReport.service.js";
 import { AnalyticsAccessService } from "./AnalyticsAccess.service.js";
 import { reportRequestProblems } from "./AnalyticsReport.js";
+import { parseSummaryHours, readRequestMeta, validateCollectBody, validateSystemBody } from "./Analytics.validator.js";
 import {
-  parseSummaryHours,
-  readRequestMeta,
-  validateCollectBody,
-  validateGrantBody,
-  validateSystemBody,
-  validateUserIdParam,
-} from "./Analytics.validator.js";
-import {
-  AnalyticsGrantDto,
   AnalyticsReadKeyDto,
   AnalyticsRecordedDto,
   AnalyticsReportBody,
@@ -36,21 +28,18 @@ const BAD_REQUEST = 400;
  * logged-in routes; public routes have their own limiters. (`POST /heartbeat` was removed 2026-12-02.)
  *  POST /collect                                  public ingest (fixed contract, see AnalyticsContract.ts)
  *  POST /report                                   pdca.analytics.report/v1 (viewer key in x-analytics-key, see AnalyticsReport.ts)
- *  GET  /systems                                  systems the caller may view
- *  GET  /systems/:key/summary?hours=24            dashboard data (OWNER or granted viewer)
+ *  GET  /systems                                  every active system for the OWNER, else []
+ *  GET  /systems/:key/summary?hours=24            dashboard data (OWNER only)
  *  POST /admin/systems/:key/read-key              OWNER: rotate that viewer key (returned once)
  *  GET  /admin/systems                            OWNER: full registry incl. disabled
  *  POST /admin/systems                            OWNER: create/update a system
- *  GET  /admin/systems/:key/access                OWNER: list viewers
- *  POST /admin/systems/:key/access                OWNER: grant by username
- *  POST /admin/systems/:key/access/:userId/revoke OWNER: revoke
  */
 export default function createAnalyticsController(db: KnexSqlUtilities): Router {
   const router = Router();
   const systems = new AnalyticsSystemService(db);
   const dashboard = new AnalyticsDashboardService(db, systems);
   const reports = new AnalyticsReportService(db, systems);
-  const access = new AnalyticsAccessService(db, systems);
+  const access = new AnalyticsAccessService(systems);
 
   router.post(
     "/collect",
@@ -130,44 +119,6 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
       await systems.upsert(validateSystemBody(req.body));
       return cr.ok<AnalyticsSystemAdminDto[]>(await systems.listAdmin());
     }),
-  );
-
-  router.get(
-    "/admin/systems/:key/access",
-    MandatoryTokenFilter,
-    adminLimiter,
-    route("AnalyticsController.GET /admin/systems/:key/access", "Failed to load access list", async (req, cr) => {
-      requireRole(req, Roles.OWNER);
-      return cr.ok<AnalyticsGrantDto[]>(await access.listGrants(String(req.params.key)));
-    }),
-  );
-
-  router.post(
-    "/admin/systems/:key/access",
-    MandatoryTokenFilter,
-    adminLimiter,
-    route("AnalyticsController.POST /admin/systems/:key/access", "Failed to grant access", async (req, cr) => {
-      requireRole(req, Roles.OWNER);
-      const key = String(req.params.key);
-      await access.requireSystem(key); // 404 before the body's 400, as before
-      const { username } = validateGrantBody(req.body);
-      return cr.ok<AnalyticsGrantDto[]>(await access.grant(key, username, getUser(req).id));
-    }),
-  );
-
-  router.post(
-    "/admin/systems/:key/access/:userId/revoke",
-    MandatoryTokenFilter,
-    adminLimiter,
-    route(
-      "AnalyticsController.POST /admin/systems/:key/access/:userId/revoke",
-      "Failed to revoke access",
-      async (req, cr) => {
-        requireRole(req, Roles.OWNER);
-        const userId = validateUserIdParam(req.params.userId);
-        return cr.ok<AnalyticsGrantDto[]>(await access.revoke(String(req.params.key), userId));
-      },
-    ),
   );
 
   return router;

@@ -15,7 +15,7 @@ import { AnalyticsSystemService, toRegisteredSystem } from "./AnalyticsSystem.se
 import { AnalyticsReportService, generateReadKey, readKeyMatches } from "./AnalyticsReport.service.js";
 import { AnalyticsAccessService } from "./AnalyticsAccess.service.js";
 import { AnalyticsDashboardService } from "./AnalyticsDashboard.service.js";
-import { parseSummaryHours, validateUserIdParam } from "./Analytics.validator.js";
+import { parseSummaryHours } from "./Analytics.validator.js";
 import { REPORT_BREAKDOWNS, REPORT_CONTRACT, REPORT_METRICS } from "./Analytics.types.js";
 import { trace } from "../utils/logging/Trace.js";
 
@@ -28,7 +28,6 @@ type Row = Record<string, any>;
 const SYSTEM_TABLE = "tb_analytic_system";
 const EVENT_TABLE = "tb_analytic_event";
 const USER_TABLE = "tb_aa_user";
-const GRANT_TABLE = "tb_aa_resource_access";
 const PDCA_ORIGIN = "https://pdcadental.com";
 const READ_KEY = "rk_test-viewer-key";
 
@@ -43,7 +42,6 @@ function fakeDb() {
     [SYSTEM_TABLE]: [],
     [EVENT_TABLE]: [],
     [USER_TABLE]: [],
-    [GRANT_TABLE]: [],
   };
   const calls: { op: string; table: string }[] = [];
   let nextId = 1;
@@ -84,15 +82,6 @@ function fakeDb() {
     },
     async raw(sql: string, bindings: unknown[]) {
       calls.push({ op: "raw", table: "" });
-      if (sql.includes(`FROM ${GRANT_TABLE} ra`)) {
-        const [userStatus, type, key, status] = bindings;
-        return tables[GRANT_TABLE].flatMap((g) => {
-          if (g.resource_type !== type || g.resource_key !== key || g.record_status !== status) return [];
-          // INNER JOIN on an active user row: a soft-deleted user's grant drops out.
-          const u = tables[USER_TABLE].find((x) => x.id === g.user_id && x.record_status === userStatus);
-          return u ? [{ ...g, username: u.username, email: u.email, system: u.system }] : [];
-        });
-      }
       if (sql.includes("SELECT event, session_id")) {
         const [system, ...rest] = bindings as [string, ...unknown[]];
         const [from, to] = rest.slice(-2) as [number, number];
@@ -134,7 +123,7 @@ const services = (db: FakeDb) => {
   return {
     systems,
     reports: new AnalyticsReportService(asDb(db), systems, { generateKey: () => "rk_fixed", now: () => 5 }),
-    access: new AnalyticsAccessService(asDb(db), systems),
+    access: new AnalyticsAccessService(systems),
     dashboard: new AnalyticsDashboardService(asDb(db), systems, () => 1_700_000_000_000),
   };
 };
@@ -273,69 +262,30 @@ describe("AnalyticsReportService", () => {
   });
 });
 
-// ── Viewer access ─────────────────────────────────────────────────────────────
+// ── Dashboard access ──────────────────────────────────────────────────────────
 
 describe("AnalyticsAccessService", () => {
-  function withViewer() {
+  function seeded() {
     const db = fakeDb();
     seed(db);
-    db.tables[USER_TABLE].push(
-      { id: 7, username: "viewer", email: "v@x", system: "fnd", username_system: "viewer_fnd", record_status: "A" },
-      { id: 8, username: "gone", email: null, system: "fnd", username_system: "gone_fnd", record_status: "D" },
-    );
     return db;
   }
 
-  test("owner sees every active system; a viewer only granted ones", async () => {
-    const db = withViewer();
-    const { access } = services(db);
+  test("owner sees every active system; anyone else none", async () => {
+    const { access } = services(seeded());
     assert.deepEqual(
       (await access.visibleSystems(user(1, ["SYSTEM_R5"]))).map((s) => s.key),
       ["fndom", "dental-directory"],
     );
     assert.deepEqual(await access.visibleSystems(user(7)), []);
-    await access.grant("fndom", "viewer", 1);
-    assert.deepEqual(await access.visibleSystems(user(7)), [{ key: "fndom", displayName: "FNDOM", breakpoints }]);
   });
 
-  test("viewableSystem: 403 for not granted, unknown and disabled alike", async () => {
-    const db = withViewer();
-    const { access } = services(db);
+  test("viewableSystem: 403 for non-owners, unknown and disabled alike", async () => {
+    const { access } = services(seeded());
     await rejects(access.viewableSystem(user(7), "fndom"), "forbidden_access", 403);
     await rejects(access.viewableSystem(user(1, ["SYSTEM_R5"]), "nope"), "forbidden_access", 403);
     await rejects(access.viewableSystem(user(1, ["SYSTEM_R5"]), "retired"), "forbidden_access", 403);
     assert.equal((await access.viewableSystem(user(1, ["SYSTEM_R5"]), "fndom")).key, "fndom");
-  });
-
-  test("grant: unknown system and unknown/deleted account are 404; revoke removes the grant", async () => {
-    const db = withViewer();
-    const { access } = services(db);
-    await rejects(access.requireSystem("nope"), "entity_not_found", 404);
-    await access.requireSystem("retired"); // disabled systems can still be granted
-    await rejects(access.grant("fndom", "nobody", 1), "entity_not_found", 404);
-    await rejects(access.grant("fndom", "gone", 1), "entity_not_found", 404);
-    const grants = await access.grant("fndom", "viewer", 1);
-    assert.deepEqual(
-      grants.map((g) => [g.userId, g.username, g.accessLevel]),
-      [[7, "viewer", "viewer"]],
-    );
-    assert.deepEqual(await access.revoke("fndom", 7), []);
-  });
-
-  test("a grant held by a soft-deleted user isn't listed (soft-deleted = gone)", async () => {
-    const db = withViewer();
-    const { access } = services(db);
-    await access.grant("fndom", "viewer", 1);
-    // Granted while active, then the account was soft-deleted.
-    db.tables[GRANT_TABLE].push({
-      ...db.tables[GRANT_TABLE][0],
-      id: 99,
-      user_id: 8,
-    });
-    assert.deepEqual(
-      (await access.listGrants("fndom")).map((g) => g.userId),
-      [7],
-    );
   });
 });
 
@@ -435,16 +385,6 @@ test("summary hours: lenient clamp, never a 400", () => {
   }
 });
 
-test("revoke :userId must be a positive whole number", () => {
-  assert.equal(validateUserIdParam("7"), 7);
-  for (const raw of ["0", "-1", "1.5", "abc", ""]) {
-    assert.throws(
-      () => validateUserIdParam(raw),
-      (err: BaseException) => err.code === "invalid_request_userId",
-    );
-  }
-});
-
 // ── HTTP: every /analytics route in-process ───────────────────────────────────
 
 describe("HTTP /analytics", () => {
@@ -519,7 +459,6 @@ describe("HTTP /analytics", () => {
     seed(db);
     ownerSession = session(100, "owner", ["SYSTEM_R5"]);
     viewerSession = session(101, "viewer", []);
-    session(102, "friend", []);
     mock.method(tokenFilterDb, "findOne", (table: string, where: Row, columns?: readonly string[]) =>
       db.findOne(table, where, columns),
     );
@@ -641,7 +580,7 @@ describe("HTTP /analytics", () => {
     assert.equal((await call("GET", "/systems/fndom/summary")).status, 401);
   });
 
-  test("systems: owner sees every active system, a viewer nothing until granted", async () => {
+  test("systems: owner sees every active system, anyone else nothing", async () => {
     const owner = await call("GET", "/systems", { session: ownerSession });
     assert.equal(owner.status, 200);
     assert.deepEqual(
@@ -652,7 +591,7 @@ describe("HTTP /analytics", () => {
     assert.deepEqual((await call("GET", "/systems", { session: viewerSession })).json.data, []);
   });
 
-  test("summary: 403 for a viewer without a grant and for unknown keys; owner gets the dashboard (hours ≤ 168)", async () => {
+  test("summary: 403 for a non-owner and for unknown keys; owner gets the dashboard (hours ≤ 168)", async () => {
     assert.equal((await call("GET", "/systems/fndom/summary", { session: viewerSession })).status, 403);
     assert.equal((await call("GET", "/systems/nope/summary", { session: ownerSession })).status, 403);
     const { status, json } = await call("GET", "/systems/fndom/summary?hours=999", { session: ownerSession });
@@ -668,9 +607,6 @@ describe("HTTP /analytics", () => {
     ["POST", "/admin/systems/fndom/read-key"],
     ["GET", "/admin/systems"],
     ["POST", "/admin/systems"],
-    ["GET", "/admin/systems/fndom/access"],
-    ["POST", "/admin/systems/fndom/access"],
-    ["POST", "/admin/systems/fndom/access/101/revoke"],
   ];
 
   test("admin: 401 without a session, 403 forbidden_access for non-owners, 403 csrf_invalid without CSRF", async () => {
@@ -710,41 +646,6 @@ describe("HTTP /analytics", () => {
     });
     assert.equal(saved.status, 200);
     assert.deepEqual(saved.json.data.find((s: Row) => s.key === "fndom").allowedOrigins, ["https://awense.com"]);
-  });
-
-  test("admin access: grant (404 unknown system, 400 username, 404 no account), list and revoke", async () => {
-    const path = "/admin/systems/fndom/access";
-    const unknown = await call("POST", "/admin/systems/nope/access", { session: ownerSession, body: {} });
-    assert.equal(unknown.status, 404); // the system is checked before the body
-    const noName = await call("POST", path, { session: ownerSession, body: { username: " " } });
-    assert.equal(noName.status, 400);
-    assert.equal(noName.json.data.code, "invalid_request_username");
-    const noAccount = await call("POST", path, { session: ownerSession, body: { username: "ghost" } });
-    assert.equal(noAccount.status, 404);
-    assert.equal(noAccount.json.data.message, "No awense.com account with that username");
-
-    const granted = await call("POST", path, { session: ownerSession, body: { username: " friend " } });
-    assert.equal(granted.status, 200);
-    assert.deepEqual(
-      granted.json.data.map((g: Row) => [g.userId, g.username]),
-      [[102, "friend"]],
-    );
-    assert.deepEqual(Object.keys(granted.json.data[0]).sort(), [
-      "accessLevel",
-      "email",
-      "grantedDt",
-      "system",
-      "userId",
-      "username",
-    ]);
-    assert.equal((await call("GET", path, { session: ownerSession })).json.data.length, 1);
-
-    const badId = await call("POST", `${path}/abc/revoke`, { session: ownerSession });
-    assert.equal(badId.status, 400);
-    assert.equal(badId.json.data.code, "invalid_request_userId");
-    const revoked = await call("POST", `${path}/102/revoke`, { session: ownerSession });
-    assert.equal(revoked.status, 200);
-    assert.deepEqual(revoked.json.data, []);
   });
 
   test("admin read-key: returns the new key once (404 for unknown systems)", async () => {

@@ -1,14 +1,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { BaseException } from "../exceptions/AppExceptions.js";
-import { validateCollectBody, validateGrantBody, validateSystemBody } from "./Analytics.validator.js";
+import { validateCollectBody, validateSystemBody } from "./Analytics.validator.js";
 import { toRegisteredSystem } from "./AnalyticsSystem.service.js";
 
 const storedRow = { system_key: "s", display_name: "S", breakpoints: "[]", allowed_origins: "[]", record_status: "A" };
 const subject = {
   collect: validateCollectBody,
   system: validateSystemBody,
-  grant: validateGrantBody,
   storedBreakpoints: (raw: string) => toRegisteredSystem({ ...storedRow, breakpoints: raw } as never).breakpoints,
   storedOrigins: (raw: string) => toRegisteredSystem({ ...storedRow, allowed_origins: raw } as never).allowedOrigins,
 };
@@ -355,24 +354,6 @@ const SYSTEM_CASES: [string, unknown, Outcome][] = [
   ["allowedOrigins before active", { ...sys, allowedOrigins: ["x"], active: null }, fails("allowedOrigins.0")],
 ];
 
-// ── POST /analytics/admin/systems/:key/access ─────────────────────────────────
-
-const noUsername: Outcome = { field: "username", type: undefined };
-const GRANT_CASES: [string, unknown, Outcome][] = [
-  ["username", { username: "bob" }, { value: { username: "bob" } }],
-  ["username is trimmed", { username: "  bob \t" }, { value: { username: "bob" } }],
-  ["unknown keys dropped", { username: "bob", role: "SYSTEM_R5" }, { value: { username: "bob" } }],
-  ["username 128", { username: "u".repeat(128) }, { value: { username: "u".repeat(128) } }],
-  ["username 129", { username: "u".repeat(129) }, noUsername],
-  ["username 128 emoji", { username: emoji(128) }, { value: { username: emoji(128) } }],
-  ["username blank", { username: "   " }, noUsername],
-  ["username empty", { username: "" }, noUsername],
-  ["username number", { username: 5 }, noUsername],
-  ["username missing", {}, noUsername],
-  ["body null", null, noUsername],
-  ["body array", [], noUsername],
-];
-
 // ── tb_analytic_system JSON columns ───────────────────────────────────────────
 
 const STORED_BREAKPOINT_CASES: [string, string, unknown][] = [
@@ -401,9 +382,6 @@ describe("analytics request validation (characterised from the old zod schemas)"
   }
   for (const [label, input, expected] of SYSTEM_CASES) {
     test(`system: ${label}`, () => assert.deepEqual(outcome(subject.system, input), expected));
-  }
-  for (const [label, input, expected] of GRANT_CASES) {
-    test(`grant: ${label}`, () => assert.deepEqual(outcome(subject.grant, input), expected));
   }
   for (const [label, raw, expected] of STORED_BREAKPOINT_CASES) {
     test(`stored breakpoints: ${label}`, () => assert.deepEqual(subject.storedBreakpoints(raw), expected));

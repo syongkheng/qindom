@@ -1,5 +1,4 @@
 import type { APP_TIMEZONE } from "../constants/Locale.js";
-import type { ResourceGrant } from "../auth/Permission.js";
 
 // Request/response shapes for /analytics. The collect and report contracts are FROZEN: fndom,
 // jessikheng and the PDCA website (dental-directory) send/read them verbatim.
@@ -28,7 +27,7 @@ export interface RegisteredSystem {
   active: boolean;
 }
 
-/** `GET /analytics/systems`: systems the caller may view. */
+/** `GET /analytics/systems`: the dashboards the caller may view. */
 export interface AnalyticsSystemDto {
   key: string;
   displayName: string;
@@ -48,15 +47,6 @@ export interface AnalyticsSystemBody {
   breakpoints: AnalyticsBreakpoint[];
   allowedOrigins: string[];
   active: boolean;
-}
-
-/** `GET|POST /analytics/admin/systems/:key/access` and `.../revoke`: the active viewer grants. */
-export type AnalyticsGrantDto = ResourceGrant;
-
-/** `POST /analytics/admin/systems/:key/access`. */
-export interface AnalyticsGrantBody {
-  /** An awense.com (`fnd`) account's username. */
-  username: string;
 }
 
 /** `POST /analytics/admin/systems/:key/read-key`: the new viewer key, shown once. */

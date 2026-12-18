@@ -29,8 +29,7 @@ import { trace } from "../utils/logging/Trace.js";
 const ADMIN_MIDDLEWARE = [MandatoryTokenFilter, adminLimiter];
 
 /**
- * `/auth/admin/*`, OWNER (SYSTEM_R5) only. Mounted by `createAuthController`. Resource grants
- * (tb_aa_resource_access) never confer roles, so they never open these routes.
+ * `/auth/admin/*`, OWNER (SYSTEM_R5) only. Mounted by `createAuthController`.
  */
 export default function createAuthAdminController(db: KnexSqlUtilities): Router {
   const router = Router();

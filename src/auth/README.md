@@ -2,24 +2,24 @@
 
 Accounts, sessions and the OWNER admin pages. Mounted at `/auth` with `mw.std` (no token filter on the mount; routes that need a session add `MandatoryTokenFilter` themselves).
 
-| File                          | Role                                                                                                                              |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `Auth.controller.ts`          | Public + session routes; mounts the admin router at `/admin`                                                                      |
-| `AuthAdmin.controller.ts`     | `/auth/admin/*` (OWNER only)                                                                                                      |
-| `AuthRegistration.service.ts` | preflight, register, verify-email (OTP), resend                                                                                   |
-| `AuthSession.service.ts`      | login, `issueSession`, logout revocation, password validate/update                                                                |
-| `AuthAdmin.service.ts`        | user list, role updates, request-log search                                                                                       |
-| `Auth.validator.ts`           | Body/param validators; `validateUsername` is shared with `profile`                                                                |
-| `Auth.emailTemplate.ts`       | Pure builders for the OTP and password-changed emails (escape their input)                                                        |
-| `Auth.types.ts`               | `Auth*Body` / `Auth*Dto`, `UserState`                                                                                             |
-| `Permission.ts`               | `Roles`, `parseRoles`, `isValidRole`, `PermissionService` (resource grants; every method records one SERVICE step), used app-wide |
+| File                          | Role                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `Auth.controller.ts`          | Public + session routes; mounts the admin router at `/admin`               |
+| `AuthAdmin.controller.ts`     | `/auth/admin/*` (OWNER only)                                               |
+| `AuthRegistration.service.ts` | preflight, register, verify-email (OTP), resend                            |
+| `AuthSession.service.ts`      | login, `issueSession`, logout revocation, password validate/update         |
+| `AuthAdmin.service.ts`        | user list, role updates, request-log search                                |
+| `Auth.validator.ts`           | Body/param validators; `validateUsername` is shared with `profile`         |
+| `Auth.emailTemplate.ts`       | Pure builders for the OTP and password-changed emails (escape their input) |
+| `Auth.types.ts`               | `Auth*Body` / `Auth*Dto`, `UserState`                                      |
+| `Permission.ts`               | `Roles`, `parseRoles`, `isValidRole`, `isOwner`, used app-wide             |
 
-DB: `tb_aa_user` (unique `username_system_active` among active rows), `tb_aa_resource_access` (Permission).
+DB: `tb_aa_user` (unique `username_system_active` among active rows).
 
 ## Security model (do not change without a decision)
 
 - **Sessions:** the JWT is only ever sent as the httpOnly `jwt_token` cookie (+ readable `csrf_token`) via `setAuthCookies`; it is never in a response body. Each new session is stored in `tb_aa_user.token`, and `MandatoryTokenFilter` rejects any cookie that isn't the stored token, so login / verify / password change revoke every other session. Roles are read from the DB row on every request, not from the JWT.
-- **Soft-deleted = gone:** every user read and write is scoped to `record_status = 'A'`. `issueSession` stores the token by `{ id, record_status: 'A' }` (never by `username_system`, which a soft-deleted twin row can share), password writes and role updates likewise; a role update for a missing or soft-deleted user is 404. `PermissionService.listGrants` skips grants held by soft-deleted users.
+- **Soft-deleted = gone:** every user read and write is scoped to `record_status = 'A'`. `issueSession` stores the token by `{ id, record_status: 'A' }` (never by `username_system`, which a soft-deleted twin row can share), password writes and role updates likewise; a role update for a missing or soft-deleted user is 404.
 - **CSRF:** every non-GET route behind `MandatoryTokenFilter` needs `X-CSRF-Token` = `csrf_token` cookie.
 - **Passwords:** bcrypt, 10 rounds (`BCRYPT_SALT_ROUNDS`). Strength: ≥ 8 chars with lower, upper, digit and symbol (mirrored in fndom `PasswordUtils.ts`). At most 72 UTF-8 bytes (`PASSWORD_MAX_BYTES`, bcrypt ignores the rest) everywhere a password is sent: a new password over it (register, update `newPassword`) → 400 `weak_password`; an existing one (login, verify-email, validate, update `currentPassword`) → 400 `invalid_request_<field>`.
 - **Field caps** (tb_aa_user column widths): `email` 255 chars, `system` 256 (trimmed), `username` 3–64 (trimmed). Over the cap → 400 `invalid_request_<field>` (an oversized email used to reach the insert and answer 500 `registration_failed`).
@@ -53,7 +53,7 @@ Emails are lowercased and trimmed after the format check. Usernames are HTML-esc
 
 ### Admin (`/auth/admin/*`)
 
-Every route: `MandatoryTokenFilter` → `adminLimiter` → `requireRole(OWNER)` (`SYSTEM_R5`, read from the DB row). No cookie → 401 `token_invalid`; other roles → 403 `forbidden_access`. Resource grants never open these routes.
+Every route: `MandatoryTokenFilter` → `adminLimiter` → `requireRole(OWNER)` (`SYSTEM_R5`, read from the DB row). No cookie → 401 `token_invalid`; other roles → 403 `forbidden_access`.
 
 | Method | Path                                                             | Body / query                                                                                                                                                   | `data` on 200                                                                                                       | Errors                                                                                                                                                           |
 | ------ | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,4 +68,4 @@ Every route: `MandatoryTokenFilter` → `adminLimiter` → `requireRole(OWNER)` 
 
 ## Tests
 
-`Auth.test.ts`: in-process HTTP for every route (real controller, limiters and `MandatoryTokenFilter`; fake DB, stubbed mail, log search and Telegram service) pinning the security behaviour above, plus validator, helper, mapper, mail-builder and service unit tests (dev bypass on/off via the injected `devOtpBypass`), the `PermissionService` step wiring, and the pure `stripRoles` of migration `20261126000300_strip_pphs_roles` (P1).
+`Auth.test.ts`: in-process HTTP for every route (real controller, limiters and `MandatoryTokenFilter`; fake DB, stubbed mail, log search and Telegram service) pinning the security behaviour above, plus validator, helper, mapper, mail-builder and service unit tests (dev bypass on/off via the injected `devOtpBypass`), and the pure `stripRoles` of migration `20261126000300_strip_pphs_roles` (P1).

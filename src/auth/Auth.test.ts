@@ -26,7 +26,7 @@ import {
 import { AuthSessionService, BCRYPT_SALT_ROUNDS } from "./AuthSession.service.js";
 import { toAdminUserDto } from "./AuthAdmin.service.js";
 import { passwordChangedMail, verificationCodeMail } from "./Auth.emailTemplate.js";
-import { PermissionService, ResourceType, isValidRole, parseRoles } from "./Permission.js";
+import { isValidRole, parseRoles } from "./Permission.js";
 import { PPHS_ROLES, stripRoles } from "../migrations/20261126000300_strip_pphs_roles.js";
 import {
   EMAIL_MAX_LENGTH,
@@ -1201,73 +1201,6 @@ describe("Auth helpers and mappers", () => {
     assert.equal(isValidRole("TRAVEL_R4"), true);
     assert.equal(isValidRole("admin"), true);
     for (const bad of ["SYSTEM_r5", "SYSTEM_R0", "_R1", "ADMIN", 5]) assert.equal(isValidRole(bad), false);
-  });
-
-  test("PermissionService.listGrants binds the active status instead of an inline 'A'", async () => {
-    const calls: unknown[][] = [];
-    const svc = new PermissionService({
-      raw: async (sql: string, bindings: unknown[]) => {
-        calls.push([sql, bindings]);
-        return [];
-      },
-    } as never);
-    await svc.listGrants(ResourceType.ANALYTICS_SYSTEM, "fndom");
-    assert.ok(!String(calls[0][0]).includes("'A'"));
-    // The user join filters on the active status too: a soft-deleted user's grant isn't listed.
-    assert.match(String(calls[0][0]), /JOIN tb_aa_user u ON u\.id = ra\.user_id AND u\.record_status = \?/);
-    assert.deepEqual(calls[0][1], ["A", "analytics_system", "fndom", "A"]);
-  });
-
-  test("PermissionService: every method adds one SERVICE step and each DB call lands in it (Y3)", async () => {
-    const seen: { method: string }[] = [];
-    let existing: Row | undefined;
-    // Like KnexSqlUtilities: each statement reports its timing to the active trace step
-    const record = (method: string, result: () => unknown) => async () => {
-      seen.push({ method });
-      trace.sql(`fake.${method}()`, 0);
-      return result();
-    };
-    const svc = new PermissionService({
-      findOne: record("findOne", () => existing),
-      find: record("find", () => [{ resource_key: "fndom" }]),
-      raw: record("raw", () => []),
-      update: record("update", () => []),
-      insert: record("insert", () => ({})),
-    } as never);
-    const user = { id: 3, username: "v", system: SYSTEM, roles: [], lastLoggedInDt: 0 };
-    const type = ResourceType.ANALYTICS_SYSTEM;
-    const calls: [string, () => Promise<unknown>, string[]][] = [
-      ["Check resource access", () => svc.canAccessResource(user, type, "fndom"), ["findOne"]],
-      ["List granted resource keys", () => svc.grantedKeys(3, type), ["find"]],
-      ["List resource grants", () => svc.listGrants(type, "fndom"), ["raw"]],
-      ["Grant resource access", () => svc.grant(type, "fndom", 3, 1), ["findOne", "insert"]],
-      ["Revoke resource access", () => svc.revoke(type, "fndom", 3), ["update"]],
-    ];
-    for (const [label, run, methods] of calls) {
-      seen.length = 0;
-      const ctx = trace.create({ requestId: "t", method: "POST", url: "/", ip: "" });
-      ctx.stage = "controller";
-      await trace.run(ctx, run);
-      assert.equal(ctx.events.length, 1, label);
-      assert.equal(ctx.events[0].message, label);
-      assert.deepEqual(
-        seen.map((c) => c.method),
-        methods,
-        label,
-      );
-      assert.deepEqual(
-        ctx.events[0].children.filter((line) => line.startsWith("fake.")),
-        methods.map((m) => `fake.${m}() - 0ms`),
-        label,
-      );
-    }
-    existing = { id: 9 };
-    seen.length = 0;
-    await svc.grant(type, "fndom", 3, 1);
-    assert.deepEqual(
-      seen.map((c) => c.method),
-      ["findOne", "update"],
-    );
   });
 
   test("P1 migration: stripRoles removes PPHS_R4 / PPHS_R5 and leaves everything else alone", () => {
