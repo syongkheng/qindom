@@ -17,7 +17,6 @@ import {
   WeddingRsvpStatusQuery,
   WeddingRsvpSubmittedDto,
 } from "./Wedding.types.js";
-import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
 const WEDDING_RSVP_TABLE = "tb_wedding_rsvp";
@@ -107,57 +106,51 @@ export class WeddingService {
    * someone's additional guest? Booleans only. `hasEmail` always equals `exists` (the lookup is by email);
    * it stays for the jessikheng contract.
    */
-  checkRsvpExistsByEmail(email: string): Promise<WeddingRsvpPreflightDto> {
-    return trace.step("SERVICE", "RSVP preflight", async (step) => {
-      const [rsvp] = await this.db.find<ITB_WEDDING_RSVP>(
-        WEDDING_RSVP_TABLE,
-        { record_status: RecordStatus.ACTIVE },
-        { limit: 1, columns: ["id"], extraWhere: emailEquals(email) },
-      );
-      const [guest] = rsvp
-        ? []
-        : await this.db.find<ITB_WEDDING_RSVP_GUEST>(
-            WEDDING_RSVP_GUEST_TABLE,
-            { record_status: RecordStatus.ACTIVE },
-            { limit: 1, columns: ["id"], extraWhere: emailEquals(email) },
-          );
-      const exists = Boolean(rsvp ?? guest);
-      step.done(rsvp ? "registrant" : guest ? "guest" : "none");
-      return { exists, hasEmail: exists };
-    });
+  async checkRsvpExistsByEmail(email: string): Promise<WeddingRsvpPreflightDto> {
+    const [rsvp] = await this.db.find<ITB_WEDDING_RSVP>(
+      WEDDING_RSVP_TABLE,
+      { record_status: RecordStatus.ACTIVE },
+      { limit: 1, columns: ["id"], extraWhere: emailEquals(email) },
+    );
+    const [guest] = rsvp
+      ? []
+      : await this.db.find<ITB_WEDDING_RSVP_GUEST>(
+          WEDDING_RSVP_GUEST_TABLE,
+          { record_status: RecordStatus.ACTIVE },
+          { limit: 1, columns: ["id"], extraWhere: emailEquals(email) },
+        );
+    const exists = Boolean(rsvp ?? guest);
+
+    return { exists, hasEmail: exists };
   }
 
   /**
    * Status lookup: BOTH the pin and a name on that pin's RSVP (registrant or listed guest) are required.
    * A wrong pin or a name that isn't on it → null. Names in the result are masked.
    */
-  findRsvpStatus(query: WeddingRsvpStatusQuery): Promise<WeddingRsvpStatusMatchDto | null> {
-    return trace.step("SERVICE", "RSVP status lookup", async (step) => {
-      const rsvp = await this.db.findOne<ITB_WEDDING_RSVP>(
-        WEDDING_RSVP_TABLE,
-        { pin: query.pin, record_status: RecordStatus.ACTIVE },
-        STATUS_COLUMNS,
-      );
-      if (!rsvp) {
-        step.done("no match");
-        return null;
-      }
-      const guestNames = (
-        await this.db.find<ITB_WEDDING_RSVP_GUEST>(
-          WEDDING_RSVP_GUEST_TABLE,
-          { rsvp_id: rsvp.id, record_status: RecordStatus.ACTIVE },
-          { columns: ["name"] },
-        )
-      ).map((g) => g.name);
+  async findRsvpStatus(query: WeddingRsvpStatusQuery): Promise<WeddingRsvpStatusMatchDto | null> {
+    const rsvp = await this.db.findOne<ITB_WEDDING_RSVP>(
+      WEDDING_RSVP_TABLE,
+      { pin: query.pin, record_status: RecordStatus.ACTIVE },
+      STATUS_COLUMNS,
+    );
+    if (!rsvp) {
+      return null;
+    }
+    const guestNames = (
+      await this.db.find<ITB_WEDDING_RSVP_GUEST>(
+        WEDDING_RSVP_GUEST_TABLE,
+        { rsvp_id: rsvp.id, record_status: RecordStatus.ACTIVE },
+        { columns: ["name"] },
+      )
+    ).map((g) => g.name);
 
-      if (sameName(rsvp.name, query.name)) {
-        step.done("registrant");
-        return toStatusMatchDto(rsvp, guestNames);
-      }
-      const matchedGuest = guestNames.find((name) => sameName(name, query.name));
-      step.done(matchedGuest !== undefined ? "guest" : "no match");
-      return matchedGuest !== undefined ? toStatusMatchDto(rsvp, guestNames, matchedGuest) : null;
-    });
+    if (sameName(rsvp.name, query.name)) {
+      return toStatusMatchDto(rsvp, guestNames);
+    }
+    const matchedGuest = guestNames.find((name) => sameName(name, query.name));
+
+    return matchedGuest !== undefined ? toStatusMatchDto(rsvp, guestNames, matchedGuest) : null;
   }
 
   /**
@@ -165,81 +158,76 @@ export class WeddingService {
    * and any guest entry for it on someone else's RSVP, then inserts a new row with a new pin. No pin is needed to
    * overwrite (deliberate: every RSVP is emailed, and the confirmation carries a tamper alert when it replaced one).
    */
-  submitRsvp(rsvp: WeddingRsvpBody): Promise<WeddingRsvpSubmittedDto> {
-    return trace.step("SERVICE", "Submit RSVP", async (step) => {
-      const now = Date.now();
+  async submitRsvp(rsvp: WeddingRsvpBody): Promise<WeddingRsvpSubmittedDto> {
+    const now = Date.now();
 
-      const previous = await this.db.find<ITB_WEDDING_RSVP>(
+    const previous = await this.db.find<ITB_WEDDING_RSVP>(
+      WEDDING_RSVP_TABLE,
+      { record_status: RecordStatus.ACTIVE },
+      { columns: ["id", "created_dt", "updated_dt"], extraWhere: emailEquals(rsvp.email) },
+    );
+    for (const { id } of previous) {
+      await this.db.update<Partial<ITB_WEDDING_RSVP>>(
         WEDDING_RSVP_TABLE,
-        { record_status: RecordStatus.ACTIVE },
-        { columns: ["id", "created_dt", "updated_dt"], extraWhere: emailEquals(rsvp.email) },
+        { id },
+        { record_status: RecordStatus.DELETED, updated_dt: now },
       );
-      for (const { id } of previous) {
-        await this.db.update<Partial<ITB_WEDDING_RSVP>>(
-          WEDDING_RSVP_TABLE,
-          { id },
-          { record_status: RecordStatus.DELETED, updated_dt: now },
-        );
-        await this.db.update<Partial<ITB_WEDDING_RSVP_GUEST>>(
-          WEDDING_RSVP_GUEST_TABLE,
-          { rsvp_id: id, record_status: RecordStatus.ACTIVE },
-          { record_status: RecordStatus.DELETED },
-        );
-      }
-
-      // They're now answering for themselves, so a guest entry for this email on someone else's RSVP goes too.
-      const guestEntries = await this.db.find<ITB_WEDDING_RSVP_GUEST>(
+      await this.db.update<Partial<ITB_WEDDING_RSVP_GUEST>>(
         WEDDING_RSVP_GUEST_TABLE,
-        { record_status: RecordStatus.ACTIVE },
-        { columns: ["id"], extraWhere: emailEquals(rsvp.email) },
+        { rsvp_id: id, record_status: RecordStatus.ACTIVE },
+        { record_status: RecordStatus.DELETED },
       );
-      for (const { id } of guestEntries) {
-        await this.db.update<Partial<ITB_WEDDING_RSVP_GUEST>>(
-          WEDDING_RSVP_GUEST_TABLE,
-          { id },
-          { record_status: RecordStatus.DELETED },
-        );
-      }
+    }
 
-      const pin = await this.generateUniquePin();
-      const saved = await this.db.insert<Partial<ITB_WEDDING_RSVP>, ITB_WEDDING_RSVP>(WEDDING_RSVP_TABLE, {
-        pin,
-        name: rsvp.name,
-        email: rsvp.email,
-        contact_number: rsvp.contactNumber,
-        attending: rsvp.attending ? 1 : 0,
-        dietary_restrictions: rsvp.dietaryRestrictions,
-        meal_preference: rsvp.mealPreference,
-        message: rsvp.message,
+    // They're now answering for themselves, so a guest entry for this email on someone else's RSVP goes too.
+    const guestEntries = await this.db.find<ITB_WEDDING_RSVP_GUEST>(
+      WEDDING_RSVP_GUEST_TABLE,
+      { record_status: RecordStatus.ACTIVE },
+      { columns: ["id"], extraWhere: emailEquals(rsvp.email) },
+    );
+    for (const { id } of guestEntries) {
+      await this.db.update<Partial<ITB_WEDDING_RSVP_GUEST>>(
+        WEDDING_RSVP_GUEST_TABLE,
+        { id },
+        { record_status: RecordStatus.DELETED },
+      );
+    }
+
+    const pin = await this.generateUniquePin();
+    const saved = await this.db.insert<Partial<ITB_WEDDING_RSVP>, ITB_WEDDING_RSVP>(WEDDING_RSVP_TABLE, {
+      pin,
+      name: rsvp.name,
+      email: rsvp.email,
+      contact_number: rsvp.contactNumber,
+      attending: rsvp.attending ? 1 : 0,
+      dietary_restrictions: rsvp.dietaryRestrictions,
+      meal_preference: rsvp.mealPreference,
+      message: rsvp.message,
+      record_status: RecordStatus.ACTIVE,
+      created_dt: now,
+      updated_dt: now,
+    });
+    for (const guest of rsvp.additionalGuestContact) {
+      await this.db.insert<Partial<ITB_WEDDING_RSVP_GUEST>>(WEDDING_RSVP_GUEST_TABLE, {
+        rsvp_id: saved.id,
+        name: guest.name,
+        email: guest.email,
+        contact_number: guest.contactNumber,
+        dietary_restrictions: guest.dietaryRestrictions,
+        meal_preference: guest.mealPreference,
         record_status: RecordStatus.ACTIVE,
         created_dt: now,
-        updated_dt: now,
       });
-      for (const guest of rsvp.additionalGuestContact) {
-        await this.db.insert<Partial<ITB_WEDDING_RSVP_GUEST>>(WEDDING_RSVP_GUEST_TABLE, {
-          rsvp_id: saved.id,
-          name: guest.name,
-          email: guest.email,
-          contact_number: guest.contactNumber,
-          dietary_restrictions: guest.dietaryRestrictions,
-          meal_preference: guest.mealPreference,
-          record_status: RecordStatus.ACTIVE,
-          created_dt: now,
-        });
-      }
+    }
 
-      const replaced = replacedRsvp(previous, guestEntries.length);
-      const recipients = guestMailRecipients(rsvp);
-      this.sendInBackground(rsvpConfirmationMail(rsvp, replaced), `confirmation for RSVP #${saved.id}`);
-      for (const { guest, to } of recipients) {
-        this.sendInBackground(rsvpGuestMail(rsvp, guest, to), `guest email for RSVP #${saved.id}`);
-      }
+    const replaced = replacedRsvp(previous, guestEntries.length);
+    const recipients = guestMailRecipients(rsvp);
+    this.sendInBackground(rsvpConfirmationMail(rsvp, replaced), `confirmation for RSVP #${saved.id}`);
+    for (const { guest, to } of recipients) {
+      this.sendInBackground(rsvpGuestMail(rsvp, guest, to), `guest email for RSVP #${saved.id}`);
+    }
 
-      step.done(
-        `replaced ${replaced?.kind ?? "nothing"}; ${rsvp.additionalGuestContact.length} guests; ${1 + recipients.length} emails`,
-      );
-      return { pin, notice: WEDDING_PDPA_NOTICE };
-    });
+    return { pin, notice: WEDDING_PDPA_NOTICE };
   }
 
   /** Mail failures (SMTP down, bad address) must never fail or delay an RSVP that's already saved. */

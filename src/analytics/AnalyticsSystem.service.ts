@@ -10,7 +10,6 @@ import {
   AnalyticsSystemDto,
   RegisteredSystem,
 } from "./Analytics.types.js";
-import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
 export const ANALYTICS_SYSTEM_TABLE = "tb_analytics_system";
@@ -67,7 +66,6 @@ export class AnalyticsSystemService {
   private async registry(): Promise<Map<string, RegisteredSystem>> {
     const cached = AnalyticsSystemService.cache;
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
-      trace.done("cache hit");
       return cached.systems;
     }
     const rows = await this.db.find<ITB_ANALYTICS_SYSTEM>(
@@ -77,64 +75,53 @@ export class AnalyticsSystemService {
     );
     const systems = new Map(rows.map((r) => [r.system_key, toRegisteredSystem(r)]));
     AnalyticsSystemService.cache = { at: Date.now(), systems };
-    trace.done("cache miss");
+
     return systems;
   }
 
   /** Active system by key, or undefined if unknown/disabled. */
-  getActive(key: string): Promise<RegisteredSystem | undefined> {
-    return trace.step("SERVICE", "Analytics system lookup", async () => {
-      const system = (await this.registry()).get(key);
-      return system?.active ? system : undefined;
-    });
+  async getActive(key: string): Promise<RegisteredSystem | undefined> {
+    const system = (await this.registry()).get(key);
+    return system?.active ? system : undefined;
   }
 
   /** Whether a system with this key exists (active or disabled). */
-  exists(key: string): Promise<boolean> {
-    return trace.step("SERVICE", "Analytics system exists", async () => {
-      return (await this.registry()).has(key);
-    });
+  async exists(key: string): Promise<boolean> {
+    return (await this.registry()).has(key);
   }
 
   /** Active systems in registry (id) order. */
-  listActive(): Promise<RegisteredSystem[]> {
-    return trace.step("SERVICE", "List active analytics systems", async () => {
-      return [...(await this.registry()).values()].filter((s) => s.active);
-    });
+  async listActive(): Promise<RegisteredSystem[]> {
+    return [...(await this.registry()).values()].filter((s) => s.active);
   }
 
   /** Every system incl. disabled ones, for the owner's admin page. */
-  listAdmin(): Promise<AnalyticsSystemAdminDto[]> {
-    return trace.step("SERVICE", "List analytics systems", async () => {
-      return [...(await this.registry()).values()].map(toSystemAdminDto);
-    });
+  async listAdmin(): Promise<AnalyticsSystemAdminDto[]> {
+    return [...(await this.registry()).values()].map(toSystemAdminDto);
   }
 
   /** Creates or updates the system by key; `active: false` disables it (record_status 'D'). */
-  upsert(input: AnalyticsSystemBody): Promise<void> {
-    return trace.step("SERVICE", "Save analytics system", async (step) => {
-      step.done(input.key);
-      const now = Date.now();
-      const data = {
-        display_name: input.displayName,
-        breakpoints: JSON.stringify(input.breakpoints),
-        allowed_origins: JSON.stringify(input.allowedOrigins),
-        record_status: input.active ? RecordStatus.ACTIVE : RecordStatus.DELETED,
-        updated_dt: now,
-      };
-      const existing = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { system_key: input.key }, [
-        "id",
-      ]);
-      if (existing) {
-        await this.db.update<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { id: existing.id }, data);
-      } else {
-        await this.db.insert<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, {
-          ...data,
-          system_key: input.key,
-          created_dt: now,
-        });
-      }
-      AnalyticsSystemService.invalidate();
-    });
+  async upsert(input: AnalyticsSystemBody): Promise<void> {
+    const now = Date.now();
+    const data = {
+      display_name: input.displayName,
+      breakpoints: JSON.stringify(input.breakpoints),
+      allowed_origins: JSON.stringify(input.allowedOrigins),
+      record_status: input.active ? RecordStatus.ACTIVE : RecordStatus.DELETED,
+      updated_dt: now,
+    };
+    const existing = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { system_key: input.key }, [
+      "id",
+    ]);
+    if (existing) {
+      await this.db.update<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { id: existing.id }, data);
+    } else {
+      await this.db.insert<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, {
+        ...data,
+        system_key: input.key,
+        created_dt: now,
+      });
+    }
+    AnalyticsSystemService.invalidate();
   }
 }

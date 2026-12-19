@@ -18,7 +18,6 @@ test("statuses match their meaning", () => {
   assert.equal(new Exceptions.VerifyCodeExpired().httpStatus, 400);
   assert.equal(new Exceptions.ExternalRequest("x").httpStatus, 502);
   assert.equal(new Exceptions.EntityCreation().httpStatus, 500);
-  assert.equal(new Exceptions.EntityUpdate().httpStatus, 500);
 });
 
 test("NotFound / Forbidden / Unauthorized accept a custom message", () => {

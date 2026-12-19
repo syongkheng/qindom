@@ -1,10 +1,8 @@
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { LogEmoji } from "../constants/LogEmoji.js";
 import { MAX_AMOUNT, MERCHANT_MAX_LENGTH } from "../applepay/ApplePay.validator.js";
 import { ApplePaySmsInput } from "../applepay/ApplePay.types.js";
 import { parseAmount, parseCardLast4, parseMerchant } from "./ApplePaySms.parser.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // Bank alerts are ~250 chars and a 10-part concatenated SMS is ~1,530. The cap (express.json allows
 // 5 MB) keeps the merchant regexes' backtracking to well under a millisecond.
@@ -13,7 +11,6 @@ const SMS_BODY_MAX_LENGTH = 2000;
 /** DECIMAL(10,2) range; NaN/Infinity are format errors too. Negative amounts are stored as sent. */
 function checkAmount(amount: number): number {
   if (!Number.isFinite(amount) || Math.abs(amount) > MAX_AMOUNT) {
-    trace.line(`'amount' |x| ≤ ${MAX_AMOUNT} ${LogEmoji.error} `);
     throw new Exceptions.InvalidRequest("amount", "format");
   }
   return amount;

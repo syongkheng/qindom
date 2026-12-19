@@ -1,3 +1,4 @@
+import { route } from "../utils/RequestUtilities.js";
 import { after, before, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -17,12 +18,12 @@ import { RequestHeaderFilter } from "./RequestHeaderFilter.js";
 import { MandatoryTokenFilter, OptionalTokenFilter, resolveSessionUser } from "./TokenFilter.js";
 import { ErrorHandler } from "./ErrorHandler.js";
 import * as Limiters from "./RateLimiter.js";
-import { trace } from "../utils/logging/Trace.js";
+import { TelegramLogSender } from "../utils/logging/TelegramLogSender.js";
 import { logger } from "../utils/logging/Logger.js";
 
 // Pins the request pipeline's behaviour (who gets through, CSRF, limiter windows/limits/keys,
 // Telegram alert targets, error shapes). Everything runs in-process: the shared MySQL handle's
-// findOne is mocked onto in-memory tables, the request-tree flush is captured instead of written,
+// findOne is mocked onto in-memory tables, log lines and Telegram alerts are captured,
 // and the Telegram subscription lookups are stubbed. Nothing leaves the machine.
 
 type Row = Record<string, any>;
@@ -47,22 +48,23 @@ function fakeFindOne(table: string, where: Row = {}, columns: readonly string[] 
   return Promise.resolve(columns.includes("*") ? { ...row } : Object.fromEntries(columns.map((c) => [c, row[c]])));
 }
 
-// ── Captured request-tree flushes / Telegram targets ─────────────────────────
+// ── Captured request log lines / Telegram targets ─────────────────────────────
 
-interface Flushed {
-  context: RequestTrace;
-  telegramChatIds?: number[];
+interface Logged {
+  line: string;
+  telegramChatIds: number[];
 }
-let flushed: Flushed[] = [];
-let flushWaiters: (() => void)[] = [];
-let failFlush = false;
+let logged: Logged[] = [];
+let logWaiters: (() => void)[] = [];
+let errors: string[] = [];
+let failSend = false;
 let subscribedChats: number[] = [];
 let failSubscriptions = false;
 let disabled = new Set<string>(); // "chatId:moduleKey"
 
-/** Resolves with the next request-tree flush (it runs in `res.on("finish")`, after the response). */
-function nextFlush(): Promise<Flushed> {
-  return new Promise((resolve) => flushWaiters.push(() => resolve(flushed[flushed.length - 1])));
+/** Resolves with the next request log line (written in `res.on("finish")`, after the response). */
+function nextLog(): Promise<Logged> {
+  return new Promise((resolve) => logWaiters.push(() => resolve(logged[logged.length - 1])));
 }
 
 // ── HTTP helper (node:http so headers like User-Agent are fully controlled) ──
@@ -161,14 +163,17 @@ function buildApp() {
     res.status(200).json({ userId: getApiKeyUserId(req) });
   });
   app.use("/sskey", json, mw.ssKey, ssRouter);
-  app.use("/json", json, RestRequestLogger, (req, res) => {
-    res.status(200).json({ payload: req.trace.payload });
-  });
+  app.use(
+    "/typed",
+    RestRequestLogger,
+    route("Test.GET /typed", "fallback", () => {
+      throw new Exceptions.NotFound("Nope");
+    }),
+  );
 
   // Everything else: RestRequestLogger alone, no body parser (req.body stays undefined).
   app.all("/{*path}", RestRequestLogger, (req, res) => {
-    const status = Number(req.query.status ?? 200);
-    res.status(status).json({ ip: req.trace.ip, payload: req.trace.payload });
+    res.status(Number(req.query.status ?? 200)).json({});
   });
 
   app.use(ErrorHandler);
@@ -184,10 +189,10 @@ before(async () => {
   process.env.JWT_SECRET = SECRET;
   process.on("unhandledRejection", onUnhandled);
   mock.method(mysqlDb, "findOne", fakeFindOne);
-  mock.method(trace, "flush", (context: RequestTrace, options: { telegramChatIds?: number[] } = {}) => {
-    if (failFlush) throw new Error("flush failed");
-    flushed.push({ context, telegramChatIds: options?.telegramChatIds });
-    flushWaiters.splice(0).forEach((resolve) => resolve());
+  mock.method(TelegramLogSender, "send", (telegramChatIds: number[], line: string) => {
+    if (failSend) throw new Error("send failed");
+    logged.push({ line, telegramChatIds });
+    logWaiters.splice(0).forEach((resolve) => resolve());
   });
   mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => {
     if (failSubscriptions) throw new Error("whitelist down");
@@ -196,8 +201,9 @@ before(async () => {
   mock.method(TelegramLogSubscriptionService.prototype, "isEnabled", async (chatId: number, moduleKey: string) => {
     return !disabled.has(`${chatId}:${moduleKey}`);
   });
+  mock.method(logger, "info", () => {});
   mock.method(logger, "warn", () => {});
-  mock.method(logger, "error", () => {});
+  mock.method(logger, "error", (_tag: string, message: string) => errors.push(message));
 
   server = buildApp().listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -217,20 +223,21 @@ beforeEach(() => {
   tables[SIRI_KEY_TABLE] = [];
   findOneCalls.length = 0;
   failDb = false;
-  failFlush = false;
+  failSend = false;
   failSubscriptions = false;
   subscribedChats = [];
   disabled = new Set();
-  flushed = [];
-  flushWaiters = [];
+  logged = [];
+  logWaiters = [];
+  errors = [];
 });
 
-/** Runs a request and waits for its request-tree flush (fired after the response). */
-async function withFlush(run: () => Promise<Res>): Promise<{ res: Res; flush: Flushed }> {
-  const flushPromise = nextFlush();
+/** Runs a request and waits for its log line and Telegram send. */
+async function withLog(run: () => Promise<Res>): Promise<{ res: Res; log: Logged }> {
+  const logPromise = nextLog();
   const res = await run();
-  const flush = await flushPromise;
-  return { res, flush };
+  const log = await logPromise;
+  return { res, log };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -302,11 +309,11 @@ describe("MandatoryTokenFilter", () => {
   test("DB failure during the revocation lookup → 500 (M2), not 401, recorded with its cause", async () => {
     const token = addUser(1, "amy");
     failDb = true;
-    const { res, flush } = await withFlush(() => request("GET", "/auth", { headers: { Cookie: authCookie(token) } }));
+    const res = await request("GET", "/auth", { headers: { Cookie: authCookie(token) } });
     assert.equal(res.status, 500);
     assert.deepEqual(res.json, { code: 500, status: "Ko", data: SESSION_CHECK_FAILED });
     assert.notEqual(res.json.status, "token_invalid"); // fndom only logs out on 401 + token_invalid
-    assert.ok(flush.context.events.some((e) => e.type === "ERROR" && e.detail === "Error: db down"));
+    assert.ok(errors.some((e) => e.includes("db down")));
   });
 
   test("GET with a valid session needs no CSRF header; id and roles come from the DB row, not the JWT", async () => {
@@ -363,13 +370,6 @@ describe("MandatoryTokenFilter", () => {
     const res = await postJson("/auth", {}, { Cookie: authCookie(token, "e"), "X-CSRF-Token": "\u00e9" });
     assert.equal(res.status, 403);
     assert.deepEqual(res.json, { code: 403, status: "csrf_invalid", data: "Invalid or missing CSRF token." });
-  });
-
-  test("failures are recorded on the request tree's JWT event", async () => {
-    const { flush } = await withFlush(() => request("GET", "/auth"));
-    const jwtEvent = flush.context.events.find((e) => e.message === "JWT");
-    assert.equal(jwtEvent?.stage, "middleware");
-    assert.deepEqual(jwtEvent?.children, ["missing jwt cookie"]);
   });
 
   test("token is checked before CSRF: revoked token without CSRF → 401, not 403", async () => {
@@ -554,20 +554,20 @@ describe("RequestApiKeyFilter", () => {
     assert.equal((await withKey(`ss_${RAW}`)).status, 200);
   });
 
-  test("the raw key never reaches the request tree", async () => {
+  test("the raw key never reaches the log line", async () => {
     tables[USER_TABLE].push({ id: 9, username: "amy", record_status: "A" });
     addSsKey(9, RAW);
-    const { res, flush } = await withFlush(() => withKey(`ss_${RAW}`));
+    const { res, log } = await withLog(() => withKey(`ss_${RAW}`));
     assert.equal(res.status, 200);
-    assert.ok(!JSON.stringify(flush.context).includes(RAW));
+    assert.ok(!log.line.includes(RAW));
   });
 
-  test("a failed lookup is answered 500 and recorded as an exception in the request tree", async () => {
+  test("a failed lookup is answered 500 and logged as an error", async () => {
     addSsKey(1, RAW);
     failDb = true;
-    const { res, flush } = await withFlush(() => withKey(`ss_${RAW}`));
+    const res = await withKey(`ss_${RAW}`);
     assert.equal(res.status, 500);
-    assert.ok(flush.context.events.some((e) => e.type === "ERROR" && e.detail === "Error: db down"));
+    assert.ok(errors.some((e) => e.includes("db down")));
   });
 
   test("selects only the columns it needs", async () => {
@@ -632,99 +632,86 @@ describe("RequestHeaderFilter", () => {
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe("RestRequestLogger", () => {
-  test("POST with no body and no body parser does not crash (payload {})", async () => {
-    const { res, flush } = await withFlush(() => request("POST", "/raw/anything"));
-    assert.equal(res.status, 200);
-    assert.deepEqual(res.json.payload, {});
-    assert.deepEqual(flush.context.payload, {});
-  });
-
-  test("GET logs the redacted query; POST the redacted body", async () => {
-    const get = await withFlush(() => request("GET", "/raw/x?password=hunter2&page=2"));
-    assert.deepEqual(get.res.json.payload, { password: "[Redacted]", page: "2" });
-    assert.equal(get.flush.context.path, "/raw/x?password=%5BRedacted%5D&page=2");
-
-    const post = await withFlush(() => postJson("/json", { apiKey: "ss_secret", label: "x" }));
-    assert.deepEqual(post.res.json.payload, { apiKey: "[Redacted]", label: "x" });
-  });
-
-  test("request id, method, status and IP (X-Real-IP, else socket address)", async () => {
-    const { res, flush } = await withFlush(() =>
-      request("GET", "/raw/x?status=418", { headers: { "X-Real-IP": "203.0.113.9" } }),
+  test("one line per request: id, method, path, status, IP; never the query string or body", async () => {
+    const { res, log } = await withLog(() =>
+      request("GET", "/raw/x?status=418&password=hunter2", { headers: { "X-Real-IP": "203.0.113.9" } }),
     );
     assert.equal(res.status, 418);
-    assert.equal(res.json.ip, "203.0.113.9");
-    assert.match(flush.context.requestId, /^req_[0-9a-f]{12}$/);
-    assert.equal(flush.context.method, "GET");
-    assert.equal(flush.context.statusCode, 418);
-    assert.equal(flush.context.stage, "middleware");
-    assert.equal(res.headers["x-request-id"], flush.context.requestId);
+    const requestId = String(res.headers["x-request-id"]);
+    assert.match(requestId, /^req_[0-9a-f]{12}$/);
+    assert.match(log.line, /^req_[0-9a-f]{12} GET \/raw\/x 418 \d+ms 203\.0\.113\.9$/);
+    assert.ok(log.line.startsWith(requestId));
 
-    const noHeader = await request("GET", "/raw/x");
-    assert.equal(typeof noHeader.json.ip, "string");
-    assert.match(noHeader.json.ip, /127\.0\.0\.1$/);
+    const post = await withLog(() => postJson("/raw/anything", { apiKey: "ss_secret" }));
+    assert.ok(!post.log.line.includes("ss_secret"));
+    assert.ok(!post.log.line.includes("apiKey"));
+  });
+
+  test("a registry error code is part of the line", async () => {
+    const { log } = await withLog(() => request("GET", "/typed"));
+    assert.match(log.line, / GET \/typed 404 entity_not_found \d+ms /);
   });
 
   describe("Telegram targets", () => {
     test("no subscribed chats → none", async () => {
-      const { flush } = await withFlush(() => request("GET", "/raw/x"));
-      assert.deepEqual(flush.telegramChatIds, []);
+      const { log } = await withLog(() => request("GET", "/raw/x"));
+      assert.deepEqual(log.telegramChatIds, []);
     });
 
     test("unmapped route → every subscribed chat", async () => {
       subscribedChats = [1, 2];
-      const { flush } = await withFlush(() => request("GET", "/raw/x"));
-      assert.deepEqual(flush.telegramChatIds, [1, 2]);
+      const { log } = await withLog(() => request("GET", "/raw/x"));
+      assert.deepEqual(log.telegramChatIds, [1, 2]);
     });
 
     test("silent routes: successes go nowhere, errors still alert everyone; query string ignored", async () => {
       subscribedChats = [1, 2];
       for (const path of ["/analytics/collect?x=1", "/camera/device/register"]) {
-        const ok = await withFlush(() => request("POST", path));
-        assert.deepEqual(ok.flush.telegramChatIds, [], path);
-        const failed = await withFlush(() => request("POST", `${path}${path.includes("?") ? "&" : "?"}status=400`));
-        assert.deepEqual(failed.flush.telegramChatIds, [1, 2], path);
+        const ok = await withLog(() => request("POST", path));
+        assert.deepEqual(ok.log.telegramChatIds, [], path);
+        const failed = await withLog(() => request("POST", `${path}${path.includes("?") ? "&" : "?"}status=400`));
+        assert.deepEqual(failed.log.telegramChatIds, [1, 2], path);
       }
     });
 
     test("silent routes are per method: GET /analytics/collect is not silenced", async () => {
       subscribedChats = [1, 2];
-      const { flush } = await withFlush(() => request("GET", "/analytics/collect"));
-      assert.deepEqual(flush.telegramChatIds, [1, 2]);
+      const { log } = await withLog(() => request("GET", "/analytics/collect"));
+      assert.deepEqual(log.telegramChatIds, [1, 2]);
     });
 
     test("mapped module: successes go to chats that haven't muted it; errors (4xx/5xx) to every chat", async () => {
       subscribedChats = [1, 2, 3];
-      disabled = new Set(["2:budget", "3:analytics"]);
-      const ok = await withFlush(() => request("GET", "/budget/list"));
-      assert.deepEqual(ok.flush.telegramChatIds, [1, 3]);
-      const exact = await withFlush(() => request("GET", "/budget"));
-      assert.deepEqual(exact.flush.telegramChatIds, [1, 3]);
-      const notFound = await withFlush(() => request("GET", "/budget/list?status=404"));
-      assert.deepEqual(notFound.flush.telegramChatIds, [1, 2, 3]);
-      const crashed = await withFlush(() => request("GET", "/budget/list?status=500"));
-      assert.deepEqual(crashed.flush.telegramChatIds, [1, 2, 3]);
-      // a prefix match needs a "/" boundary: /budgets is not the budget module
-      const other = await withFlush(() => request("GET", "/budgets"));
-      assert.deepEqual(other.flush.telegramChatIds, [1, 2, 3]);
+      disabled = new Set(["2:contact", "3:analytics"]);
+      const ok = await withLog(() => request("GET", "/contact/list"));
+      assert.deepEqual(ok.log.telegramChatIds, [1, 3]);
+      const exact = await withLog(() => request("GET", "/contact"));
+      assert.deepEqual(exact.log.telegramChatIds, [1, 3]);
+      const notFound = await withLog(() => request("GET", "/contact/list?status=404"));
+      assert.deepEqual(notFound.log.telegramChatIds, [1, 2, 3]);
+      const crashed = await withLog(() => request("GET", "/contact/list?status=500"));
+      assert.deepEqual(crashed.log.telegramChatIds, [1, 2, 3]);
+      // a prefix match needs a "/" boundary: /contacts is not the contact module
+      const other = await withLog(() => request("GET", "/contacts"));
+      assert.deepEqual(other.log.telegramChatIds, [1, 2, 3]);
     });
 
-    test("subscription lookup failure → no Telegram targets, but the tree is still flushed", async () => {
+    test("subscription lookup failure → no Telegram targets, but the request is still logged", async () => {
       subscribedChats = [1];
       failSubscriptions = true;
-      const { res, flush } = await withFlush(() => request("GET", "/raw/x?status=500"));
+      const { res, log } = await withLog(() => request("GET", "/raw/x?status=500"));
       assert.equal(res.status, 500);
-      assert.deepEqual(flush.telegramChatIds, []);
+      assert.deepEqual(log.telegramChatIds, []);
     });
 
-    test("a throwing flush is caught: no unhandled rejection, the server keeps answering", async () => {
-      failFlush = true;
+    test("a throwing Telegram send is caught: no unhandled rejection, the server keeps answering", async () => {
+      failSend = true;
       const before = unhandled.length;
       const res = await request("GET", "/raw/x");
       assert.equal(res.status, 200);
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.equal(unhandled.length, before);
-      failFlush = false;
+      failSend = false;
       assert.equal((await request("GET", "/raw/x")).status, 200);
     });
   });
@@ -739,10 +726,6 @@ describe("ErrorHandler", () => {
   let errBase = "";
   const GENERIC_500 = "An internal error occurred. Please try again later.";
 
-  const fakeLogContext: RequestHandler = (req, _res, next) => {
-    req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-    trace.run(req.trace, next);
-  };
   const throwing =
     (err: unknown): RequestHandler =>
     () => {
@@ -760,16 +743,12 @@ describe("ErrorHandler", () => {
       plain: new Error("boom at /home/ubuntu/qindom/src/x.ts"),
     };
     for (const [name, err] of Object.entries(cases)) {
-      app.get(`/ctx/${name}`, fakeLogContext, throwing(err));
-      app.get(`/bare/${name}`, throwing(err));
+      app.get(`/${name}`, throwing(err));
     }
-    app.post("/ctx/json", fakeLogContext, express.json(), (_req, res) => {
+    app.post("/json", express.json(), (_req, res) => {
       res.json({});
     });
-    app.post("/bare/json", express.json(), (_req, res) => {
-      res.json({});
-    });
-    app.get("/ctx/after-headers", fakeLogContext, (_req, res, next) => {
+    app.get("/after-headers", (_req, res, next) => {
       res.status(200).write("partial");
       next(new Error("mid-stream"));
     });
@@ -794,25 +773,25 @@ describe("ErrorHandler", () => {
       json: (await r.json().catch(() => null)) as any,
     }));
 
-  for (const prefix of ["ctx", "bare"]) {
-    test(`${prefix}: typed exception → its status + registry body`, async () => {
-      const res = await get(`/${prefix}/typed`);
+  describe("status mapping", () => {
+    test(`typed exception → its status + registry body`, async () => {
+      const res = await get(`/typed`);
       assert.equal(res.status, 404);
       assert.equal(res.json.status, "Not Found");
       assert.equal(res.json.data.code, "entity_not_found");
       assert.equal(res.json.data.message, "Nope");
     });
 
-    test(`${prefix}: http-errors 4xx → our fixed message per status, never the library's text`, async () => {
-      const exposed = await get(`/${prefix}/exposed`);
+    test(`http-errors 4xx → our fixed message per status, never the library's text`, async () => {
+      const exposed = await get(`/exposed`);
       assert.deepEqual(exposed.json, { code: 403, status: "Forbidden", data: "Invalid request." });
-      const hidden = await get(`/${prefix}/hidden`);
+      const hidden = await get(`/hidden`);
       assert.deepEqual(hidden.json, { code: 413, status: "Payload Too Large", data: "Request body is too large." });
     });
 
-    test(`${prefix}: anything else (incl. 5xx http-errors) → generic 500, no internals`, async () => {
+    test(`anything else (incl. 5xx http-errors) → generic 500, no internals`, async () => {
       for (const name of ["plain", "serverHttpError"]) {
-        const res = await get(`/${prefix}/${name}`);
+        const res = await get(`/${name}`);
         assert.equal(res.status, 500);
         assert.equal(res.json.code, 500);
         assert.equal(res.json.status, "Ko");
@@ -820,8 +799,8 @@ describe("ErrorHandler", () => {
       }
     });
 
-    test(`${prefix}: malformed JSON → 400 'Invalid request body.'`, async () => {
-      const r = await fetch(`${errBase}/${prefix}/json`, {
+    test(`malformed JSON → 400 'Invalid request body.'`, async () => {
+      const r = await fetch(`${errBase}/json`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{bad",
@@ -829,15 +808,15 @@ describe("ErrorHandler", () => {
       assert.equal(r.status, 400);
       assert.deepEqual(await r.json(), { code: 400, status: "Bad Request", data: "Invalid request body." });
     });
-  }
+  });
 
-  for (const prefix of ["ctx", "bare"]) {
-    test(`${prefix}: unsupported charset / encoding → 415 in our words, never echoing the client's value`, async () => {
+  describe("body parser errors", () => {
+    test(`unsupported charset / encoding → 415 in our words, never echoing the client's value`, async () => {
       for (const headers of [
         { "Content-Type": "application/json; charset=x-evil-charset" },
         { "Content-Type": "application/json", "Content-Encoding": "x-evil-encoding" },
       ]) {
-        const r = await fetch(`${errBase}/${prefix}/json`, { method: "POST", headers, body: "{}" });
+        const r = await fetch(`${errBase}/json`, { method: "POST", headers, body: "{}" });
         const text = await r.text();
         assert.equal(r.status, 415, JSON.stringify(headers));
         assert.deepEqual(JSON.parse(text), {
@@ -849,8 +828,8 @@ describe("ErrorHandler", () => {
       }
     });
 
-    test(`${prefix}: body over express.json's limit → 413 'Request body is too large.'`, async () => {
-      const r = await fetch(`${errBase}/${prefix}/json`, {
+    test(`body over express.json's limit → 413 'Request body is too large.'`, async () => {
+      const r = await fetch(`${errBase}/json`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ x: "a".repeat(200 * 1024) }),
@@ -858,10 +837,10 @@ describe("ErrorHandler", () => {
       assert.equal(r.status, 413);
       assert.deepEqual(await r.json(), { code: 413, status: "Payload Too Large", data: "Request body is too large." });
     });
-  }
+  });
 
   test("headers already sent → delegated to the next handler (connection closed, no JSON)", async () => {
-    const r = await fetch(`${errBase}/ctx/after-headers`);
+    const r = await fetch(`${errBase}/after-headers`);
     assert.equal(r.status, 200);
     assert.equal(await r.text(), "partial");
   });
@@ -1156,6 +1135,6 @@ describe("presets", () => {
     assert.equal(mw.ssKey.length, 3);
     assert.equal(mw.ssKey[1], RequestHeaderFilter);
     assert.equal(mw.housePublic[1], Limiters.houseViewLimiter);
-    assert.equal(mw.contactPublic[2], RequestHeaderFilter);
+    assert.equal(mw.contactPublic[1], RequestHeaderFilter);
   });
 });

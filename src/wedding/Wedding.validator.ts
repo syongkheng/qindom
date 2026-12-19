@@ -1,5 +1,4 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { LogEmoji } from "../constants/LogEmoji.js";
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import {
   WeddingRsvpBody,
@@ -8,7 +7,6 @@ import {
   WeddingRsvpStatusQuery,
   WeddingVisitBody,
 } from "./Wedding.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // Each guest email gets its own confirmation, so the cap also bounds how many
 // emails one submission can send (submitter + guests).
@@ -22,7 +20,6 @@ const DIETARY_MAX_LENGTH = 100; // dietary_restrictions VARCHAR(100)
 const MEAL_MAX_LENGTH = 100; // meal_preference VARCHAR(100)
 const MESSAGE_MAX_LENGTH = 1000; // message VARCHAR(1000)
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CONTACT_NUMBER_REGEX = /^\+?[\d\s\-().]{7,20}$/;
 const PIN_REGEX = /^\d{4}$/;
 
@@ -45,20 +42,19 @@ function requiredEmail(value: unknown, field: string): string {
 
 function optionalEmail(value: unknown, field: string): string | null {
   const email = V.optionalText(value, field, EMAIL_MAX_LENGTH);
-  if (email !== null) V.email(email, field, "(O)");
+  if (email !== null) V.email(email, field);
   return email;
 }
 
 function optionalContactNumber(value: unknown, field: string): string | null {
   const contact = V.optionalText(value, field, CONTACT_NUMBER_MAX_LENGTH);
-  if (contact !== null) V.regex(contact, CONTACT_NUMBER_REGEX, field, "(O)");
+  if (contact !== null) V.regex(contact, CONTACT_NUMBER_REGEX, field);
   return contact;
 }
 
 function validateGuest(contact: unknown, index: number): WeddingRsvpGuestBody {
   const prefix = `${GUESTS_FIELD}[${index}]`;
   if (typeof contact !== "object" || contact === null || Array.isArray(contact)) {
-    trace.line(`${prefix} object ${LogEmoji.error}`);
     throw new Exceptions.InvalidRequest(prefix, "format");
   }
   const guest = contact as Record<string, unknown>;
@@ -74,7 +70,6 @@ function validateGuest(contact: unknown, index: number): WeddingRsvpGuestBody {
 function validateGuests(value: unknown): WeddingRsvpGuestBody[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.length > MAX_ADDITIONAL_GUESTS) {
-    trace.line(`${GUESTS_FIELD} array of ≤${MAX_ADDITIONAL_GUESTS} ${LogEmoji.error}`);
     throw new Exceptions.InvalidRequest(GUESTS_FIELD, "format");
   }
   return value.map((contact, index) => validateGuest(contact, index));

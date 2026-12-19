@@ -7,7 +7,6 @@ import createTgBotController from "./TgBot.controller.js";
 import { validateAdminBody } from "./TgBot.validator.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
 import { Roles } from "../auth/Permission.js";
-import { trace } from "../utils/logging/Trace.js";
 
 type Row = Record<string, any>;
 
@@ -142,16 +141,11 @@ async function startApp(roles: string[], rows: Row[] = []) {
   const { db } = fakeDb(rows);
   const app = express();
   app.use(express.json());
-  // What RestRequestLogger (every mount) and MandatoryTokenFilter (JWT mount) would set.
-  const fakeLogContext: RequestHandler = (req, _res, next) => {
-    req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-    trace.run(req.trace, next);
-  };
+  // What MandatoryTokenFilter (JWT mount) would set.
   const fakeAuth: RequestHandler = (req, _res, next) => {
     (req as unknown as { user: unknown }).user = { id: 7, username: "u", roles };
     next();
   };
-  app.use(fakeLogContext);
   app.use("/img/admin", express.json(), fakeAuth, createTgBotController(db));
   const server = app.listen(0);
   await new Promise((resolve) => server.once("listening", resolve));

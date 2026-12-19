@@ -20,7 +20,6 @@ import {
   validateNearestMrtStationsQuery,
 } from "./Lta.validator.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { trace } from "../utils/logging/Trace.js";
 
 /** Stand-in for KnexSqlUtilities.raw: records each call and returns the given rows. */
 function fakeDb(rows: unknown[] = []) {
@@ -239,11 +238,6 @@ describe("HTTP /lta proximity", () => {
 
   before(async () => {
     const app = express();
-    const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-      trace.run(req.trace, next);
-    };
-    app.use(fakeLogContext);
     app.use("/lta", createLtaController(db));
     server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));

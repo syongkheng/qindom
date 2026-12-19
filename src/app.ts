@@ -9,7 +9,6 @@ import { mw } from "./middlewares/presets.js";
 import { ErrorHandler } from "./middlewares/ErrorHandler.js";
 import { Exceptions } from "./exceptions/AppExceptions.js";
 import { ControllerResponse } from "./models/responses/ControllerResponse.js";
-import { trace } from "./utils/logging/Trace.js";
 import { CameraService } from "./camera/Camera.service.js";
 
 // Controllers
@@ -18,7 +17,6 @@ import createAnalyticsController from "./analytics/Analytics.controller.js";
 import createLtaController from "./lta/Lta.controller.js";
 import createAuthController from "./auth/Auth.controller.js";
 import createProfileController from "./profile/Profile.controller.js";
-import createBudgetController from "./budget/Budget.controller.js";
 import createHouseLayoutController from "./house/HouseLayout.controller.js";
 import { createHouseShareController, createHouseShareViewController } from "./house/HouseShare.controller.js";
 import createApplePayController from "./applepay/ApplePay.controller.js";
@@ -57,7 +55,6 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/lta", mw.std, createLtaController(db)],
     ["/auth", mw.std, createAuthController(db)],
     ["/pfp", mw.auth, createProfileController(db)],
-    ["/budget", mw.auth, createBudgetController(db)],
     ["/house-layout", mw.auth, createHouseLayoutController(db)],
     ["/house/share", mw.auth, createHouseShareController(db)],
     ["/house/view", mw.housePublic, createHouseShareViewController(db)],
@@ -67,8 +64,7 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/ss-key", mw.auth, createSsApiKeyController(db)],
     ["/wedding", mw.std, createWeddingController(db)],
     ["/camera", mw.std, createCameraController(cameraService)], // auth per route
-    // Public contact form; body logged as field lengths only (personal data)
-    // fndom contact form (relayed to Telegram); body logged as field lengths only
+    // fndom contact form (relayed to Telegram)
     ["/contact", mw.contactPublic, createContactController(db)],
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)
     ["/debug", isPrd ? mw.auth : mw.std, createDebugController()],
@@ -85,29 +81,13 @@ function securityHeaders(isPrd: boolean): RequestHandler {
   };
 }
 
-// Marks the request log's pipeline stage: events after the route's middlewares belong to the
-// controller (or the service layer, by event type). Every preset starts with RestRequestLogger.
-const enterController: RequestHandler = (req, _res, next) => {
-  trace.within(req.trace, () => {
-    trace.enterController();
-    next();
-  });
-};
-
 /**
  * Unmatched routes (user decision G2): the registry `NotFound` body like every other 404
  * (`status` "EntityNotFoundException", `data.code` "entity_not_found") instead of Express's HTML page.
- * Paths under a mounted prefix have a request log (recorded through ControllerResponse); unknown
- * prefixes never ran RestRequestLogger, so they are answered directly.
  */
 const notFound: RequestHandler = (req, res) => {
   const err = new Exceptions.NotFound(ROUTE_NOT_FOUND_MESSAGE);
-  if (req.trace) {
-    return trace.within(req.trace, () =>
-      new ControllerResponse(req, res).result(err.httpStatus, err.name, err.toResponseMessage()),
-    );
-  }
-  res.status(err.httpStatus).json({ code: err.httpStatus, status: err.name, data: err.toResponseMessage() });
+  new ControllerResponse(req, res).result(err.httpStatus, err.name, err.toResponseMessage());
 };
 
 /**
@@ -129,7 +109,7 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   app.use(express.urlencoded({ limit: BODY_LIMIT, extended: true, parameterLimit: URLENCODED_PARAMETER_LIMIT }));
 
   for (const [prefix, preset, router] of createRoutes(deps.db, deps.cameraService, isPrd)) {
-    app.use(prefix, [...preset, enterController], router);
+    app.use(prefix, preset, router);
   }
 
   app.use(notFound);

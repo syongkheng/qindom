@@ -4,7 +4,6 @@ import { getUser, route } from "../utils/RequestUtilities.js";
 import { SsApiKeyService } from "./SsApiKey.service.js";
 import { validateRenameBody } from "./SsApiKey.validator.js";
 import { SsApiKeyGeneratedDto, SsApiKeyRevokedDto, SsApiKeyStatusDto } from "./SsApiKey.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 export default function createSsApiKeyController(db: KnexSqlUtilities): Router {
   const router = Router();
@@ -27,7 +26,7 @@ export default function createSsApiKeyController(db: KnexSqlUtilities): Router {
   router.post(
     "/api-key/name",
     route("SsApiKeyController.POST /api-key/name", "Failed to rename API key", async (req, cr) => {
-      const { name } = trace.step("VALIDATION", "Request body", () => validateRenameBody(req.body));
+      const { name } = validateRenameBody(req.body);
       return cr.ok<SsApiKeyStatusDto>(await svc.renameKey(getUser(req).id, name));
     }),
   );

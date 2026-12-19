@@ -4,7 +4,6 @@ import { getUser, route } from "../utils/RequestUtilities.js";
 import { HouseLayoutService } from "./HouseLayout.service.js";
 import { validateLayoutBody, validateLayoutUpdateBody } from "./House.validator.js";
 import { HouseDeletedDto, HouseLayoutDto, HouseLayoutListDto, HouseLayoutSummaryDto } from "./House.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 /** Saved house-planner layouts (mounted under `mw.auth`). */
 export default function createHouseLayoutController(db: KnexSqlUtilities): Router {
@@ -21,7 +20,7 @@ export default function createHouseLayoutController(db: KnexSqlUtilities): Route
   router.post(
     "/",
     route("HouseLayoutController.POST /", "Failed to save layout", async (req, cr) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateLayoutBody(req.body));
+      const body = validateLayoutBody(req.body);
       return cr.ok<HouseLayoutSummaryDto>(await svc.create(getUser(req).id, body));
     }),
   );
@@ -36,7 +35,7 @@ export default function createHouseLayoutController(db: KnexSqlUtilities): Route
   router.post(
     "/:layoutId/update",
     route("HouseLayoutController.POST /:layoutId/update", "Failed to update layout", async (req, cr) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateLayoutUpdateBody(req.body));
+      const body = validateLayoutUpdateBody(req.body);
       return cr.ok<HouseLayoutSummaryDto>(await svc.update(getUser(req).id, req.params.layoutId, body));
     }),
   );

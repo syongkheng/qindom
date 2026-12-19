@@ -16,7 +16,6 @@ import {
   NearestMrtStationsDto,
   NearestMrtStationsQuery,
 } from "./Lta.types.js";
-import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
 const LTA_BUS_STOP_TABLE = "tb_lta_bus_stop";
@@ -78,76 +77,67 @@ export class LtaService {
    * Live arrivals at a stop, straight from LTA DataMall. A network error, non-OK
    * status or unreadable body is a 502 (`ExternalRequest`).
    */
-  getBusArrivals(busStopCode: string): Promise<BusArrivalsDto> {
-    return trace.step("SERVICE", "LTA bus arrivals", async (step) => {
-      const apiKey = getDataMallApiKey();
-      const url = `${DATAMALL_BUS_ARRIVAL_URL}?${new URLSearchParams({ BusStopCode: busStopCode })}`;
+  async getBusArrivals(busStopCode: string): Promise<BusArrivalsDto> {
+    const apiKey = getDataMallApiKey();
+    const url = `${DATAMALL_BUS_ARRIVAL_URL}?${new URLSearchParams({ BusStopCode: busStopCode })}`;
 
-      let services: BusArrivalServiceDto[];
-      try {
-        const response = await fetch(url, { headers: { AccountKey: apiKey, Accept: "application/json" } });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as { Services?: BusArrivalServiceDto[] };
-        services = data.Services ?? [];
-      } catch (error) {
-        logger.error("LtaService.getBusArrivals", `${DATAMALL_SERVICE_NAME} failed: ${toMessage(error)}`);
-        throw new Exceptions.ExternalRequest(DATAMALL_SERVICE_NAME);
-      }
+    let services: BusArrivalServiceDto[];
+    try {
+      const response = await fetch(url, { headers: { AccountKey: apiKey, Accept: "application/json" } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = (await response.json()) as { Services?: BusArrivalServiceDto[] };
+      services = data.Services ?? [];
+    } catch (error) {
+      logger.error("LtaService.getBusArrivals", `${DATAMALL_SERVICE_NAME} failed: ${toMessage(error)}`);
+      throw new Exceptions.ExternalRequest(DATAMALL_SERVICE_NAME);
+    }
 
-      step.done(`${services.length} service(s) at ${busStopCode}`);
-      return { records: services };
-    });
+    return { records: services };
   }
 
   /** Bus services that call at a stop, ordered by service number (numeric first, then suffix: 13, 13A, 50). */
-  listBusServices(busStopCode: string): Promise<BusServicesDto> {
-    return trace.step("SERVICE", "LTA bus services", async (step) => {
-      const rows = await this.db.raw<BusInfoRow[]>(
-        `SELECT service_no, operator, direction, stop_sequence, distance,
+  async listBusServices(busStopCode: string): Promise<BusServicesDto> {
+    const rows = await this.db.raw<BusInfoRow[]>(
+      `SELECT service_no, operator, direction, stop_sequence, distance,
                 wd_first_bus, wd_last_bus, sat_first_bus, sat_last_bus, sun_first_bus, sun_last_bus
          FROM ${LTA_BUS_ROUTE_TABLE}
          WHERE busstop_code = ?
          ORDER BY CAST(service_no AS UNSIGNED), service_no`,
-        [busStopCode],
-      );
-      step.done(`${rows.length} service(s)`);
-      return { services: rows.map(toBusServiceDto), count: rows.length };
-    });
+      [busStopCode],
+    );
+
+    return { services: rows.map(toBusServiceDto), count: rows.length };
   }
 
   /** Bus stops within `radiusM` metres of a point, nearest first (capped at `NEARBY_BUS_STOPS_MAX_ROWS`). */
   async findBusStopsNear({ lat, lng, radiusM }: NearbyBusStopsQuery): Promise<NearbyBusStopsDto> {
-    return trace.step("SERVICE", "LTA bus stops near point", async (step) => {
-      const rows = await this.db.raw<NearbyBusStopRow[]>(
-        `SELECT b.busstop_code, b.road_name, b.desc,
+    const rows = await this.db.raw<NearbyBusStopRow[]>(
+      `SELECT b.busstop_code, b.road_name, b.desc,
                 ST_Distance_Sphere(POINT(b.lng, b.lat), POINT(?, ?)) AS distance_m
          FROM ${LTA_BUS_STOP_TABLE} b
          WHERE ST_Distance_Sphere(POINT(b.lng, b.lat), POINT(?, ?)) <= ?
          ORDER BY distance_m ASC`,
-        [lng, lat, lng, lat, radiusM],
-      );
-      step.done(`${rows.length} stop(s) within ${radiusM} m`);
-      return { busStops: rows.slice(0, NEARBY_BUS_STOPS_MAX_ROWS).map(toNearbyBusStopDto), count: rows.length };
-    });
+      [lng, lat, lng, lat, radiusM],
+    );
+
+    return { busStops: rows.slice(0, NEARBY_BUS_STOPS_MAX_ROWS).map(toNearbyBusStopDto), count: rows.length };
   }
 
   /** The `limit` nearest MRT/LRT stations to a point (one row per station, using its closest exit). */
   async findNearestMrtStations({ lat, lng, limit }: NearestMrtStationsQuery): Promise<NearestMrtStationsDto> {
-    return trace.step("SERVICE", "LTA nearest MRT stations", async (step) => {
-      // NOT a typo: tb_lta_mrt_station stores latitude in `lng` and longitude in `lat`
-      // (swapped at import). POINT(e.lat, e.lng) is therefore POINT(longitude, latitude),
-      // matching POINT(b.lng, b.lat) for bus stops. Don't "fix" one without the other.
-      const rows = await this.db.raw<NearestMrtStationRow[]>(
-        `SELECT e.station, e.type,
+    // NOT a typo: tb_lta_mrt_station stores latitude in `lng` and longitude in `lat`
+    // (swapped at import). POINT(e.lat, e.lng) is therefore POINT(longitude, latitude),
+    // matching POINT(b.lng, b.lat) for bus stops. Don't "fix" one without the other.
+    const rows = await this.db.raw<NearestMrtStationRow[]>(
+      `SELECT e.station, e.type,
                 MIN(ST_Distance_Sphere(POINT(e.lat, e.lng), POINT(?, ?))) AS distance_m
          FROM ${LTA_MRT_STATION_TABLE} e
          GROUP BY e.station, e.type
          ORDER BY distance_m ASC
          LIMIT ?`,
-        [lng, lat, limit],
-      );
-      step.done(`${rows.length} station(s)`);
-      return { stations: rows.map(toNearestMrtStationDto), count: rows.length };
-    });
+      [lng, lat, limit],
+    );
+
+    return { stations: rows.map(toNearestMrtStationDto), count: rows.length };
   }
 }

@@ -5,7 +5,6 @@ import { cameraClaimIpLimiter, cameraClaimUserLimiter, cameraRegisterLimiter } f
 import { CameraService } from "./Camera.service.js";
 import { validateClaimBody, validateDeviceIdParam, validateRegisterBody } from "./Camera.validator.js";
 import { CameraDeviceDto, CameraDeviceRemovedDto, CameraRegisterDto } from "./Camera.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 /**
  * Mounted at /camera with `mw.std`. Phone registration is unauthenticated (the phone has no
@@ -18,7 +17,7 @@ export default function createCameraController(service: CameraService): Router {
     "/device/register",
     cameraRegisterLimiter,
     route("CameraController.POST /device/register", "Failed to register device", async (req, cr) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateRegisterBody(req.body ?? {}));
+      const body = validateRegisterBody(req.body ?? {});
       return cr.ok<CameraRegisterDto>(await service.register(body));
     }),
   );
@@ -30,7 +29,7 @@ export default function createCameraController(service: CameraService): Router {
     MandatoryTokenFilter,
     cameraClaimUserLimiter,
     route("CameraController.POST /device/claim", "Failed to add phone", async (req, cr) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateClaimBody(req.body ?? {}));
+      const body = validateClaimBody(req.body ?? {});
       return cr.ok<CameraDeviceDto>(await service.claim(getUser(req).id, body));
     }),
   );

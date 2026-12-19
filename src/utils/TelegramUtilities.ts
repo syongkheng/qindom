@@ -18,11 +18,6 @@ export function escapeTelegramHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Text placed inside an HTML attribute (`<a href="…">`) also needs `"` escaped. */
-export function escapeTelegramHtmlAttribute(text: string): string {
-  return escapeTelegramHtml(text).replace(/"/g, "&quot;");
-}
-
 /**
  * `sendMessage` with `parse_mode: "HTML"` and link previews off. `html` must already be escaped.
  * Throws when the token is missing, on network errors and on a non-OK answer; callers that are

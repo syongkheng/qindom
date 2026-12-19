@@ -1,8 +1,6 @@
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { LogEmoji } from "../constants/LogEmoji.js";
 import { CameraClaimBody, CameraRegisterBody } from "./Camera.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // tb_camera_device.name is VARCHAR(60).
 export const DEVICE_NAME_MAX_LENGTH = 60;
@@ -32,7 +30,7 @@ export function validateRegisterBody(body: Record<string, unknown>): CameraRegis
     out.deviceId = body.deviceId;
     out.token = body.token;
   }
-  trace.line(`(O) 'deviceId' + 'token' ${out.token ? LogEmoji.success : LogEmoji.warning} `);
+
   return out;
 }
 
@@ -40,7 +38,7 @@ export function validateClaimBody(body: Record<string, unknown>): CameraClaimBod
   // The phone shows the code as "123 456"; spaces are allowed.
   const code = typeof body.code === "string" ? body.code.replace(WHITESPACE_RE, "") : "";
   const isValid = PAIRING_CODE_RE.test(code);
-  trace.line(`(M) 'code' 6 digits ${isValid ? LogEmoji.success : LogEmoji.error} `);
+
   if (!isValid) throw new Exceptions.InvalidRequest("code", "format");
   const name = V.optionalText(stripControlChars(body.name), "name", DEVICE_NAME_MAX_LENGTH);
   return name ? { code, name } : { code };

@@ -1,8 +1,6 @@
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { LogEmoji } from "../constants/LogEmoji.js";
 import { HouseLayoutBody, HouseLayoutData, HouseLayoutUpdateBody } from "./House.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // tb_house_layout.name / tb_house_share.name are VARCHAR(100).
 const NAME_MAX_LENGTH = 100;
@@ -26,7 +24,7 @@ function serialiseData(data: unknown): { dataJson: string; itemCount: number } {
     isArrayOfAtMost(d.items, MAX_ITEMS) &&
     (d.custom === undefined || isArrayOfAtMost(d.custom, MAX_CUSTOM)) &&
     (d.walls === undefined || isArrayOfAtMost(d.walls, MAX_WALLS));
-  trace.line(`'data' envelope ${isValid ? LogEmoji.success : LogEmoji.error} `);
+
   if (!isValid) throw new Exceptions.InvalidRequest("data", "format");
 
   const items = d.items as unknown[];

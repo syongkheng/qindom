@@ -1,5 +1,4 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { LogEmoji } from "../constants/LogEmoji.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
 import { TELEGRAM_LOG_MODULE_KEYS } from "../utils/logging/TelegramLogModules.js";
 import { isValidRole } from "./Permission.js";
@@ -13,9 +12,6 @@ import {
   AuthUserRolesBody,
   AuthVerifyEmailBody,
 } from "./Auth.types.js";
-import { trace } from "../utils/logging/Trace.js";
-import { RequestLogListQuery, RequestLogStatusFilter } from "../utils/logging/RequestLog.types.js";
-import { MAX_LIST_LIMIT } from "../utils/logging/RequestLogSearch.js";
 
 const OTP_REGEX = /^\d{6}$/;
 
@@ -34,18 +30,11 @@ const PASSWORD_MIN_LENGTH = 8;
 /** bcrypt only hashes the first 72 bytes, so a longer password would match on any shared 72-byte prefix. */
 export const PASSWORD_MAX_BYTES = 72;
 
-// Request ids are "req_" + 12 hex (RestRequestLogger); 5 hex = ids already in older log files.
-const REQUEST_ID_REGEX = /^req_([0-9a-f]{12}|[0-9a-f]{5})$/i;
-
-const RECENT_LOGS_DEFAULT_LIMIT = 3;
-const RECENT_LOGS_MIN_LIMIT = 1;
-const RECENT_LOGS_MAX_LIMIT = 20;
-
 /** Shared by register and profile username change. Returns the trimmed username. */
 export function validateUsername(value: unknown, fieldName: string): string {
   const username = V.requiredText(value, fieldName, USERNAME_MAX_LENGTH);
   const isLongEnough = charLength(username) >= USERNAME_MIN_LENGTH;
-  trace.line(`'${fieldName}' ≥${USERNAME_MIN_LENGTH} chars ${isLongEnough ? LogEmoji.success : LogEmoji.error} `);
+
   if (!isLongEnough) throw new Exceptions.InvalidRequest(fieldName, "format");
   return username;
 }
@@ -61,17 +50,13 @@ export function isStrongPassword(password: string): boolean {
   );
 }
 
-function fitsBcrypt(password: string, fieldName: string): boolean {
-  const fits = Buffer.byteLength(password, "utf8") <= PASSWORD_MAX_BYTES;
-  trace.line(`'${fieldName}' ≤${PASSWORD_MAX_BYTES} bytes ${fits ? LogEmoji.success : LogEmoji.error} `);
-  return fits;
-}
+const fitsBcrypt = (password: string) => Buffer.byteLength(password, "utf8") <= PASSWORD_MAX_BYTES;
 
 /** An existing password (login, verify, re-check), kept as sent. Over 72 bytes → 400 `invalid_request_<field>`. */
 function validatePassword(value: unknown, fieldName: string): string {
   V.requiredString(value, fieldName);
   const password = value as string;
-  if (!fitsBcrypt(password, fieldName)) throw new Exceptions.InvalidRequest(fieldName, "format");
+  if (!fitsBcrypt(password)) throw new Exceptions.InvalidRequest(fieldName, "format");
   return password;
 }
 
@@ -79,8 +64,8 @@ function validatePassword(value: unknown, fieldName: string): string {
 function validateNewPassword(value: unknown, fieldName: string): string {
   V.requiredString(value, fieldName);
   const password = value as string;
-  const isStrong = fitsBcrypt(password, fieldName) && isStrongPassword(password);
-  trace.line(`'${fieldName}' strength ${isStrong ? LogEmoji.success : LogEmoji.error} `);
+  const isStrong = fitsBcrypt(password) && isStrongPassword(password);
+
   if (!isStrong) throw new Exceptions.WeakPassword();
   return password;
 }
@@ -115,7 +100,7 @@ export function validateRegisterBody(body: Record<string, unknown>): AuthRegiste
   const password = validateNewPassword(body.password, "password");
   const system = validateSystem(body.system);
   const isAllowedSystem = REGISTER_SYSTEMS.includes(system);
-  trace.line(`'system' allowlist ${isAllowedSystem ? LogEmoji.success : LogEmoji.error} `);
+
   if (!isAllowedSystem) throw new Exceptions.InvalidRequest("system", "format");
   return { username, email, password, system };
 }
@@ -163,7 +148,7 @@ export function validateTelegramModuleKeyParam(raw: string): string {
 export function validateUserRolesBody(body: Record<string, unknown>): AuthUserRolesBody {
   const { roles } = body;
   const isValid = Array.isArray(roles) && roles.every(isValidRole);
-  trace.line(`'roles' role format ${isValid ? LogEmoji.success : LogEmoji.error} `);
+
   if (!isValid) throw new Exceptions.InvalidRequest("roles", "format");
   return { roles: roles as string[] };
 }
@@ -171,57 +156,4 @@ export function validateUserRolesBody(body: Record<string, unknown>): AuthUserRo
 export function validateTelegramLogToggleBody(body: Record<string, unknown>): AuthTelegramLogToggleBody {
   V.requiredBoolean(body.enabled, "enabled");
   return { enabled: body.enabled as boolean };
-}
-
-export function validateRequestIdParam(raw: string): string {
-  if (!REQUEST_ID_REGEX.test(raw)) throw new Exceptions.InvalidRequest("requestId", "format");
-  return raw;
-}
-
-const REQUEST_LOG_STATUS_FILTERS: readonly RequestLogStatusFilter[] = ["all", "4xx", "5xx", "errors"];
-const REQUEST_LOG_METHODS = ["GET", "POST", "OPTIONS", "HEAD", "PUT", "PATCH", "DELETE"];
-const LOG_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const LOG_CURSOR_REGEX = /^\d{4}-\d{2}-\d{2}:\d+$/;
-const LOG_PATH_FILTER_MAX_LENGTH = 200;
-const LOG_LIST_MIN_LIMIT = 1;
-
-/**
- * `GET /admin/request-logs?status=&date=&method=&path=&limit=&before=`. Every field optional; a
- * present but malformed one → 400 `invalid_request_<field>`; `limit` is clamped to 1..MAX_LIST_LIMIT.
- */
-export function validateRequestLogListQuery(query: Record<string, unknown>): RequestLogListQuery {
-  const text = (field: string): string | undefined => {
-    const value = query[field];
-    if (value === undefined || value === "") return undefined;
-    if (typeof value !== "string") throw new Exceptions.InvalidRequest(field, "format");
-    return value;
-  };
-  const status = text("status") ?? "all";
-  if (!(REQUEST_LOG_STATUS_FILTERS as readonly string[]).includes(status)) {
-    throw new Exceptions.InvalidRequest("status", "format");
-  }
-  const date = text("date");
-  if (date !== undefined && !LOG_DATE_REGEX.test(date)) throw new Exceptions.InvalidRequest("date", "format");
-  const method = text("method")?.toUpperCase();
-  if (method !== undefined && !REQUEST_LOG_METHODS.includes(method)) {
-    throw new Exceptions.InvalidRequest("method", "format");
-  }
-  const path = text("path");
-  if (path !== undefined && charLength(path) > LOG_PATH_FILTER_MAX_LENGTH) {
-    throw new Exceptions.InvalidRequest("path", "limit");
-  }
-  const before = text("before");
-  if (before !== undefined && !LOG_CURSOR_REGEX.test(before)) throw new Exceptions.InvalidRequest("before", "format");
-  const rawLimit = text("limit");
-  const limit =
-    rawLimit === undefined
-      ? undefined
-      : Math.min(Math.max(Number(rawLimit) || MAX_LIST_LIMIT, LOG_LIST_MIN_LIMIT), MAX_LIST_LIMIT);
-
-  return { status: status as RequestLogStatusFilter, date, method, pathContains: path, limit, before };
-}
-
-/** Lenient: anything unparseable falls back to the default; numbers are clamped to 1..20. */
-export function parseRecentLogsLimit(raw: unknown): number {
-  return Math.min(Math.max(Number(raw) || RECENT_LOGS_DEFAULT_LIMIT, RECENT_LOGS_MIN_LIMIT), RECENT_LOGS_MAX_LIMIT);
 }

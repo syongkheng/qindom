@@ -1,8 +1,6 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
-import { LogEmoji } from "../constants/LogEmoji.js";
 import { BusStopCodeQuery, NearbyBusStopsQuery, NearestMrtStationsQuery } from "./Lta.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // LTA bus stop codes are always 5 digits (e.g. "53231").
 const BUS_STOP_CODE_REGEX = /^\d{5}$/;
@@ -34,7 +32,6 @@ function requiredCoordinate(value: unknown, field: string, limit: number): numbe
   if (isBlank(value)) throw new Exceptions.InvalidRequest(field, "mandatory");
   const parsed = typeof value === "string" && DECIMAL_REGEX.test(value.trim()) ? Number(value) : NaN;
   if (!Number.isFinite(parsed) || Math.abs(parsed) > limit) {
-    trace.line(`(M) '${field}' within ±${limit} ${LogEmoji.error} `);
     throw new Exceptions.InvalidRequest(field, "format");
   }
   return parsed;

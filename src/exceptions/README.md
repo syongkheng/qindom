@@ -24,7 +24,7 @@ throw new Exceptions.NotFound("No log entries found for that Request ID");
 | `MaxVerifyAttempts`                                          | 429  | `max_verify_attempts`                                 |                    |
 | `Unknown`                                                    | 500  | `unknown`                                             |                    |
 | `Registration`                                               | 500  | `registration_failed`                                 |                    |
-| `EntityCreation(entity?)` / `EntityUpdate(entity?)`          | 500  | `entity_creation_failed` / `entity_update_failed`     | built from entity  |
+| `EntityCreation(entity?)`                                    | 500  | `entity_creation_failed`                              | built from entity  |
 | `ExternalRequest(service)`                                   | 502  | `external_request_exception`                          | built from service |
 
 **Contract:** fndom reads `data.code` to choose a translated message, and the class name is the envelope `status`. Changing either is a frontend change.

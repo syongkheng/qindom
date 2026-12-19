@@ -1,3 +1,4 @@
+import { logger } from "../utils/logging/Logger.js";
 import { Router } from "express";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MandatoryTokenFilter } from "../middlewares/TokenFilter.js";
@@ -34,7 +35,6 @@ import {
   AuthVerificationDto,
   AuthVerifyCodeSentDto,
 } from "./Auth.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 /**
  * `/auth` (mounted with `mw.std`): registration, login, session and password routes; the
@@ -53,7 +53,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/preflight",
     preflightLimiter,
     route("AuthController.POST /preflight", "Failed to check email", async (req, cr) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateEmailBody(req.body));
+      const body = validateEmailBody(req.body);
       return cr.ok<AuthPreflightDto>(await registration.preflight(body));
     }),
   );
@@ -62,7 +62,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/login",
     loginLimiter,
     route("AuthController.POST /login", "Failed to login", async (req, cr, res) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateLoginBody(req.body));
+      const body = validateLoginBody(req.body);
       const { token, session } = await sessions.login(body);
       setAuthCookies(res, token);
       return cr.ok<AuthSessionDto>(session);
@@ -74,7 +74,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/register",
     registerLimiter,
     route("AuthController.POST /register", "Failed to register", async (req, cr) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateRegisterBody(req.body));
+      const body = validateRegisterBody(req.body);
       return cr.ok<AuthRegisteredDto>(await registration.register(body));
     }),
   );
@@ -84,7 +84,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     "/verify-email",
     verifyEmailLimiter,
     route("AuthController.POST /verify-email", "Failed to verify email", async (req, cr, res) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateVerifyEmailBody(req.body));
+      const body = validateVerifyEmailBody(req.body);
       const { token, session } = await registration.verifyEmail(body);
       setAuthCookies(res, token);
       return cr.ok<AuthSessionDto>(session);
@@ -92,16 +92,16 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
   );
 
   // Always answers 200 { sent: true }, whatever happened (bad body, unknown email, mail failure),
-  // so the response never reveals whether an email is registered. Failures go to the request tree.
+  // so the response never reveals whether an email is registered. Failures are logged.
   router.post(
     "/resend-verify",
     resendVerifyLimiter,
     route("AuthController.POST /resend-verify", "Failed to resend code", async (req, cr) => {
       try {
-        const body = trace.step("VALIDATION", "Request body", () => validateEmailBody(req.body));
+        const body = validateEmailBody(req.body);
         await registration.resendVerifyCode(body);
       } catch (err) {
-        trace.note("WARN", "Resend failed (hidden from the client)", toMessage(err));
+        logger.warn("AuthController", `Resend failed (hidden from the client): ${toMessage(err)}`);
       }
       return cr.ok<AuthVerifyCodeSentDto>({ sent: true });
     }),
@@ -138,7 +138,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     MandatoryTokenFilter,
     passwordCheckLimiter,
     route("AuthController.POST /password/validate", "Failed to validate password", async (req, cr, res) => {
-      const { password } = trace.step("VALIDATION", "Request body", () => validatePasswordValidateBody(req.body));
+      const { password } = validatePasswordValidateBody(req.body);
       const validity = await sessions.validatePassword(getUser(req).id, password);
       if (!validity.isValid) countAsFailedAttempt(res);
       return cr.ok<AuthPasswordValidityDto>(validity);
@@ -151,7 +151,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
     MandatoryTokenFilter,
     passwordCheckLimiter,
     route("AuthController.POST /password/update", "Failed to update password", async (req, cr, res) => {
-      const body = trace.step("VALIDATION", "Request body", () => validatePasswordUpdateBody(req.body));
+      const body = validatePasswordUpdateBody(req.body);
       const { token } = await sessions.updatePassword(getUser(req).id, body);
       // The change rotated the token: refresh this session's cookie so the user who just changed
       // it stays logged in while every other session drops.

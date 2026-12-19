@@ -5,7 +5,6 @@ import { Roles } from "../auth/Permission.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { IS_PRD } from "../config/env.js";
 import { DebugStatusDto } from "./Debug.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 const MIN_STATUS = 200;
 const MAX_STATUS = 599;
@@ -19,8 +18,8 @@ function simulateUnhandledFailure(): never {
 }
 
 /**
- * Test-only endpoint for exercising the response/logging pipeline (request tree,
- * Telegram compact alerts, Log Searcher). Open in dev; in prd it's mounted behind
+ * Test-only endpoint for exercising the response/logging pipeline (log line,
+ * Telegram alert). Open in dev; in prd it's mounted behind
  * MandatoryTokenFilter (see app.ts) and limited to OWNER.
  */
 export default function createDebugController(): Router {
@@ -37,8 +36,6 @@ export default function createDebugController(): Router {
       if (!Number.isInteger(code) || code < MIN_STATUS || code > MAX_STATUS) {
         throw new Exceptions.InvalidRequest("code", "format");
       }
-
-      trace.note("SERVICE", `Simulating HTTP ${code}`);
 
       if (code === INTERNAL_SERVER_ERROR) simulateUnhandledFailure();
       if (code < FIRST_NON_SUCCESS_STATUS) {

@@ -1,9 +1,7 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { LogEmoji } from "../constants/LogEmoji.js";
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
 import { validateUsername } from "../auth/Auth.validator.js";
 import { ProfileCountryBody, ProfilePhotoBody, ProfileUsernameBody } from "./Profile.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // tb_aa_auth_user.country is VARCHAR(256).
 const COUNTRY_MAX_LENGTH = 256;
@@ -18,7 +16,7 @@ export function validateCountryBody(body: Record<string, unknown>): ProfileCount
 export function validatePhotoBody(body: Record<string, unknown>): ProfilePhotoBody {
   V.requiredString(body.blobString, "blobString");
   const isImageDataUrl = IMAGE_DATA_URL_REGEX.test(body.blobString as string);
-  trace.line(`'blobString' image data URL ${isImageDataUrl ? LogEmoji.success : LogEmoji.error} `);
+
   if (!isImageDataUrl) throw new Exceptions.InvalidRequest("blobString", "format");
   return { blobString: body.blobString as string };
 }

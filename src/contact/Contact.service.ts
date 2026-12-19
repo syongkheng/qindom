@@ -5,7 +5,6 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { APP_TIMEZONE } from "../constants/Locale.js";
 import { ContactMessageBody } from "./Contact.types.js";
-import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
 /**
@@ -45,30 +44,27 @@ export class ContactService {
    * Honeypot hits are dropped silently. No bot token or no chat → 500 (server config); a send that
    * fails for every chat → 502. One chat failing while another succeeds still counts as delivered.
    */
-  submit(body: ContactMessageBody): Promise<void> {
-    return trace.step("SERVICE", "Relay contact message", async (step) => {
-      if (isSpam(body)) {
-        step.done("honeypot filled, dropped");
-        return;
-      }
-      if (!getTelegramBotToken()) {
-        logger.error(LOG_LABEL, "Telegram bot token is not set");
-        throw new Exceptions.Unknown();
-      }
-      const chatIds = await this.subscriptions.listSubscribedChatIdsCached();
-      if (chatIds.length === 0) {
-        logger.error(LOG_LABEL, "No subscribed Telegram chat to deliver to");
-        throw new Exceptions.Unknown();
-      }
+  async submit(body: ContactMessageBody): Promise<void> {
+    if (isSpam(body)) {
+      return;
+    }
+    if (!getTelegramBotToken()) {
+      logger.error(LOG_LABEL, "Telegram bot token is not set");
+      throw new Exceptions.Unknown();
+    }
+    const chatIds = await this.subscriptions.listSubscribedChatIdsCached();
+    if (chatIds.length === 0) {
+      logger.error(LOG_LABEL, "No subscribed Telegram chat to deliver to");
+      throw new Exceptions.Unknown();
+    }
 
-      const text = renderContactMessage(body);
-      const results = await Promise.allSettled(chatIds.map((chatId) => sendTelegramHtml(chatId, text)));
-      const delivered = results.filter((r) => r.status === "fulfilled").length;
-      for (const r of results) {
-        if (r.status === "rejected") logger.warn(LOG_LABEL, `Send failed: ${toMessage(r.reason)}`);
-      }
-      step.done(`delivered to ${delivered}/${chatIds.length} chat(s)`);
-      if (delivered === 0) throw new Exceptions.ExternalRequest(TELEGRAM_SERVICE);
-    });
+    const text = renderContactMessage(body);
+    const results = await Promise.allSettled(chatIds.map((chatId) => sendTelegramHtml(chatId, text)));
+    const delivered = results.filter((r) => r.status === "fulfilled").length;
+    for (const r of results) {
+      if (r.status === "rejected") logger.warn(LOG_LABEL, `Send failed: ${toMessage(r.reason)}`);
+    }
+
+    if (delivered === 0) throw new Exceptions.ExternalRequest(TELEGRAM_SERVICE);
   }
 }

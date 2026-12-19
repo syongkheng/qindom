@@ -1,13 +1,9 @@
-import type { Request } from "express";
 import { IDecodedTokenUser } from "../token/Token.types.js";
-import { hasRole } from "../utils/RequestUtilities.js";
 
 /** Global roles (tb_aa_auth_user.roles, JSON string[]). SYSTEM_R5 is the OWNER. */
 
 export const Roles = {
   OWNER: "SYSTEM_R5",
-  /** Legacy literal: stored on older rows. */
-  LEGACY_ADMIN: "admin",
 } as const;
 
 /**
@@ -32,10 +28,6 @@ export function parseRoles(raw: string | null | undefined): string[] {
 
 export function isValidRole(role: unknown): role is string {
   return typeof role === "string" && ROLE_PATTERN.test(role);
-}
-
-export function isOwner(req: Request): boolean {
-  return hasRole(req, Roles.OWNER);
 }
 
 export function userIsOwner(user: Pick<IDecodedTokenUser, "roles"> | undefined): boolean {

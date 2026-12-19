@@ -2,7 +2,6 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { StructuralValidationUtilities as V, charLength } from "./StructuralValidationUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { trace } from "./logging/Trace.js";
 
 const code = (fn: () => unknown) => {
   try {
@@ -53,12 +52,6 @@ describe("V.requiredText", () => {
   test("the cap applies after trimming", () => {
     assert.equal(V.requiredText("  abcde  ", "title", 5), "abcde");
   });
-
-  test("records the failed check on the open validation step", () => {
-    const t = trace.create({ requestId: "t", method: "POST", url: "/", ip: "" });
-    trace.run(t, () => code(() => trace.step("VALIDATION", "body", () => V.requiredText("abcdef", "title", 5))));
-    assert.ok(t.events[0].children.some((c) => c.includes("'title' 1–5 chars")));
-  });
 });
 
 describe("V.optionalText", () => {
@@ -96,27 +89,14 @@ describe("charLength / primitives", () => {
   });
 
   test("required / string / number / oneOf / email keep their field-name codes", () => {
-    assert.equal(
-      code(() => V.required(undefined, "x")),
-      "invalid_request_x",
-    );
-    assert.equal(
-      code(() => V.string(1, "x")),
-      "invalid_request_x",
-    );
-    assert.equal(
-      code(() => V.number(Number.NaN, "x")),
-      "invalid_request_x",
-    );
-    assert.equal(
-      code(() => V.oneOf("c", ["a", "b"], "x")),
-      "invalid_request_x",
-    );
-    assert.equal(
-      code(() => V.email("nope", "x")),
-      "invalid_request_x",
-    );
+    const checks = [
+      () => V.required(undefined, "x"),
+      () => V.string(1, "x"),
+      () => V.number(Number.NaN, "x"),
+      () => V.oneOf("c", ["a", "b"], "x"),
+      () => V.email("nope", "x"),
+    ];
+    for (const check of checks) assert.equal(code(check), "invalid_request_x");
     assert.doesNotThrow(() => V.email("a@b.co", "x"));
-    assert.doesNotThrow(() => V.requiredOneOfWhen(false, undefined, ["a"], "x"));
   });
 });

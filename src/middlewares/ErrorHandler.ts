@@ -3,7 +3,6 @@ import { BaseException } from "../exceptions/AppExceptions.js";
 import { ErrorRequestHandler } from "express";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
 import { logger } from "../utils/logging/Logger.js";
-import { trace } from "../utils/logging/Trace.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 
 const GENERIC_500 = "An internal error occurred. Please try again later.";
@@ -41,10 +40,7 @@ function toClientError(err: unknown): { status: number; message: unknown } | nul
  * answers with an HTML page containing err.stack whenever NODE_ENV isn't
  * "production" — and prod runs as "prd" — so every uncaught error leaked
  * absolute paths and library versions. Responds with the usual JSON envelope.
- *
- * Errors raised before RestRequestLogger (CORS → ForbiddenAccess, express.json) have no
- * trace, so those are answered directly instead of through ControllerResponse (the one
- * deliberate `req.trace` check). Client bodies never carry library or internal messages.
+ * Client bodies never carry library or internal messages.
  */
 export const ErrorHandler: ErrorRequestHandler = (err, req, res, next) => {
   // Mid-stream failure: too late for a body — let Express
@@ -56,24 +52,10 @@ export const ErrorHandler: ErrorRequestHandler = (err, req, res, next) => {
     const status = clientError?.status ?? INTERNAL_ERROR;
     const statusText = STATUS_CODES[status] ?? KO;
 
-    if (req.trace) {
-      return trace.within(req.trace, () => {
-        const cr = new ControllerResponse(req, res);
-        if (!clientError) return cr.ko(GENERIC_500, { source: LOG_TAG, error: err });
-        if (err instanceof BaseException) trace.rejected(err, LOG_TAG);
-        // Any status by design: this handler answers for every error kind above.
-        return cr.result(status, statusText, clientError.message);
-      });
-    }
-
-    if (!clientError) {
-      logger.error(LOG_TAG, `${req.method} ${req.path} ${toMessage(err)}`);
-    }
-    return res.status(status).json({
-      code: status,
-      status: clientError ? statusText : KO,
-      data: clientError ? clientError.message : GENERIC_500,
-    });
+    const cr = new ControllerResponse(req, res);
+    if (!clientError) return cr.ko(GENERIC_500, { source: LOG_TAG, error: err });
+    // Any status by design: this handler answers for every error kind above.
+    return cr.result(status, statusText, clientError.message);
   } catch (handlerError) {
     logger.error(LOG_TAG, `Failed to handle error: ${toMessage(handlerError)}`);
     return res.status(INTERNAL_ERROR).json({ code: INTERNAL_ERROR, status: KO, data: GENERIC_500 });

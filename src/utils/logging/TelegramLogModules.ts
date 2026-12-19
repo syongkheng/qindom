@@ -22,7 +22,6 @@ export const TELEGRAM_LOG_MODULES: TelegramLogModule[] = [
   { key: "lta", label: "LTA Bus Timing", prefix: "/lta" },
   { key: "auth", label: "Auth", prefix: "/auth" },
   { key: "profile", label: "Profile", prefix: "/pfp" },
-  { key: "budget", label: "Budget", prefix: "/budget" },
   { key: "house", label: "House Planner", prefix: "/house-layout" },
   { key: "house", label: "House Planner", prefix: "/house" },
   { key: "applepay", label: "Apple Pay", prefix: "/applepay" },

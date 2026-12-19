@@ -15,7 +15,6 @@ import {
   ApplePayTransactionDto,
   TransactionSource,
 } from "./ApplePay.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 const APPLEPAY_TRANSACTION_TABLE = "tb_applepay_transaction";
 const APPLEPAY_CARD_LABEL_TABLE = "tb_applepay_card_label";
@@ -60,82 +59,70 @@ export class ApplePayService {
    * so there's no Apple Pay device `name`. occurred_dt = receipt time (server clock), which
    * avoids parsing whatever date format/locale the SMS or Shortcut uses.
    */
-  recordSmsTransaction(userId: number, input: ApplePaySmsInput): Promise<ApplePayTransactionDto> {
-    return trace.step("SERVICE", "Insert transaction from bank SMS", async () => {
-      const now = Date.now();
-      const row = await this.db.insert<ITB_APPLEPAY_TRANSACTION>(APPLEPAY_TRANSACTION_TABLE, {
-        uuid: crypto.randomUUID(),
-        amount: input.amount,
-        currency: input.currency,
-        merchant: input.merchant,
-        card_last4: input.cardLast4,
-        source: TransactionSource.V2,
-        occurred_dt: now,
-        created_dt: now,
-        created_by_id: userId,
-      });
-      return toTransactionDto(row);
+  async recordSmsTransaction(userId: number, input: ApplePaySmsInput): Promise<ApplePayTransactionDto> {
+    const now = Date.now();
+    const row = await this.db.insert<ITB_APPLEPAY_TRANSACTION>(APPLEPAY_TRANSACTION_TABLE, {
+      uuid: crypto.randomUUID(),
+      amount: input.amount,
+      currency: input.currency,
+      merchant: input.merchant,
+      card_last4: input.cardLast4,
+      source: TransactionSource.V2,
+      occurred_dt: now,
+      created_dt: now,
+      created_by_id: userId,
     });
+    return toTransactionDto(row);
   }
 
   // ── Dashboard (/applepay, JWT) ──
 
-  getTransactions(userId: number): Promise<ApplePayTransactionDto[]> {
-    return trace.step("SERVICE", "List Apple Pay transactions", async () => {
-      const rows = await this.db.find<ITB_APPLEPAY_TRANSACTION>(
-        APPLEPAY_TRANSACTION_TABLE,
-        { created_by_id: userId, record_status: RecordStatus.ACTIVE },
-        { orderBy: "occurred_dt", orderDirection: "desc" },
-      );
-      const cardLabels = await this.getCardLabels(userId);
-      return rows.map((row) => toTransactionDto(row, cardLabels));
-    });
+  async getTransactions(userId: number): Promise<ApplePayTransactionDto[]> {
+    const rows = await this.db.find<ITB_APPLEPAY_TRANSACTION>(
+      APPLEPAY_TRANSACTION_TABLE,
+      { created_by_id: userId, record_status: RecordStatus.ACTIVE },
+      { orderBy: "occurred_dt", orderDirection: "desc" },
+    );
+    const cardLabels = await this.getCardLabels(userId);
+    return rows.map((row) => toTransactionDto(row, cardLabels));
   }
 
   /** Cash or missed alerts. Unlike V1/V2 the user supplies occurred_dt (usually logged after the fact). */
-  recordManualTransaction(userId: number, body: ApplePayManualTransactionBody): Promise<ApplePayTransactionDto> {
-    return trace.step("SERVICE", "Insert manual transaction", async () => {
-      const row = await this.db.insert<ITB_APPLEPAY_TRANSACTION>(APPLEPAY_TRANSACTION_TABLE, {
-        uuid: crypto.randomUUID(),
-        amount: body.amount,
-        currency: body.currency,
-        merchant: body.merchant,
-        category: body.category,
-        source: TransactionSource.MANUAL,
-        occurred_dt: body.occurredDt,
-        created_dt: Date.now(),
-        created_by_id: userId,
-      });
-      return toTransactionDto(row);
+  async recordManualTransaction(userId: number, body: ApplePayManualTransactionBody): Promise<ApplePayTransactionDto> {
+    const row = await this.db.insert<ITB_APPLEPAY_TRANSACTION>(APPLEPAY_TRANSACTION_TABLE, {
+      uuid: crypto.randomUUID(),
+      amount: body.amount,
+      currency: body.currency,
+      merchant: body.merchant,
+      category: body.category,
+      source: TransactionSource.MANUAL,
+      occurred_dt: body.occurredDt,
+      created_dt: Date.now(),
+      created_by_id: userId,
     });
+    return toTransactionDto(row);
   }
 
   /** Soft delete, for duplicates, refunds or mis-parsed SMS rows. */
   async deleteTransaction(userId: number, uuid: string): Promise<ApplePayDeletedDto> {
-    return trace.step("SERVICE", "Delete Apple Pay transaction", async () => {
-      await this.setRecordStatus(userId, uuid, RecordStatus.ACTIVE, RecordStatus.DELETED);
-      return { id: uuid, deleted: true };
-    });
+    await this.setRecordStatus(userId, uuid, RecordStatus.ACTIVE, RecordStatus.DELETED);
+    return { id: uuid, deleted: true };
   }
 
   /** Undo for delete. The dashboard re-inserts its own snapshot, so only an ack is returned. */
   async restoreTransaction(userId: number, uuid: string): Promise<ApplePayRestoredDto> {
-    return trace.step("SERVICE", "Restore Apple Pay transaction", async () => {
-      await this.setRecordStatus(userId, uuid, RecordStatus.DELETED, RecordStatus.ACTIVE);
-      return { id: uuid, restored: true };
-    });
+    await this.setRecordStatus(userId, uuid, RecordStatus.DELETED, RecordStatus.ACTIVE);
+    return { id: uuid, restored: true };
   }
 
-  updateCategory(userId: number, uuid: string, category: string | null): Promise<ApplePayTransactionDto> {
-    return trace.step("SERVICE", "Update transaction category", async () => {
-      await this.loadOrThrow(userId, uuid, RecordStatus.ACTIVE);
-      const [updated] = await this.db.update<ITB_APPLEPAY_TRANSACTION>(
-        APPLEPAY_TRANSACTION_TABLE,
-        { uuid, created_by_id: userId },
-        { category, updated_dt: Date.now(), updated_by_id: userId },
-      );
-      return toTransactionDto(updated, await this.getCardLabels(userId));
-    });
+  async updateCategory(userId: number, uuid: string, category: string | null): Promise<ApplePayTransactionDto> {
+    await this.loadOrThrow(userId, uuid, RecordStatus.ACTIVE);
+    const [updated] = await this.db.update<ITB_APPLEPAY_TRANSACTION>(
+      APPLEPAY_TRANSACTION_TABLE,
+      { uuid, created_by_id: userId },
+      { category, updated_dt: Date.now(), updated_by_id: userId },
+    );
+    return toTransactionDto(updated, await this.getCardLabels(userId));
   }
 
   /**
@@ -143,28 +130,26 @@ export class ApplePayService {
    * (user, card_last4) because the bank alert only reports the last digits, so the
    * label applies to every transaction on that card.
    */
-  setCardLabel(userId: number, cardLast4: string, label: string | null): Promise<ApplePayCardLabelDto> {
-    return trace.step("SERVICE", "Set card label", async () => {
-      const key = { created_by_id: userId, card_last4: cardLast4 };
-      const existing = await this.db.findOne<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, key, ["id"]);
+  async setCardLabel(userId: number, cardLast4: string, label: string | null): Promise<ApplePayCardLabelDto> {
+    const key = { created_by_id: userId, card_last4: cardLast4 };
+    const existing = await this.db.findOne<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, key, ["id"]);
 
-      if (!label) {
-        if (existing) await this.db.delete<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, key);
-      } else if (existing) {
-        await this.db.update<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, key, {
-          label,
-          updated_dt: Date.now(),
-          updated_by_id: userId,
-        });
-      } else {
-        await this.db.insert<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, {
-          ...key,
-          label,
-          created_dt: Date.now(),
-        });
-      }
-      return { cardLast4, label };
-    });
+    if (!label) {
+      if (existing) await this.db.delete<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, key);
+    } else if (existing) {
+      await this.db.update<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, key, {
+        label,
+        updated_dt: Date.now(),
+        updated_by_id: userId,
+      });
+    } else {
+      await this.db.insert<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, {
+        ...key,
+        label,
+        created_dt: Date.now(),
+      });
+    }
+    return { cardLast4, label };
   }
 
   // ── Helpers ──

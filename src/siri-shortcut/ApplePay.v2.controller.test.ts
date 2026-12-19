@@ -4,7 +4,6 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import express from "express";
 import createSsApplePayControllerV2 from "./ApplePay.v2.controller.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // Real alert texts (card digits anonymised). The parser's own cases are in SiriShortcut.test.ts.
 const CITI_TIKTOK =
@@ -41,9 +40,8 @@ describe("POST /ap/sms", () => {
     app.use(express.json());
     app.use((req: any, _res, next) => {
       // Mimic the API-key filter having resolved the user (except under /no-user).
-      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
       if (!req.path.startsWith("/no-user")) req.apiKeyUserId = 42;
-      trace.run(req.trace, next);
+      next();
     });
     app.use("/v2/ss", createSsApplePayControllerV2(fakeDb as any));
     app.use("/no-user", createSsApplePayControllerV2(fakeDb as any));

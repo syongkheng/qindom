@@ -9,7 +9,6 @@ import { isOriginRequiredAndAllowed } from "./AnalyticsContract.js";
 import { ANALYTICS_SYSTEM_TABLE, AnalyticsSystemService } from "./AnalyticsSystem.service.js";
 import { ANALYTICS_EVENT_TABLE } from "./AnalyticsDashboard.service.js";
 import { AnalyticsReadKeyDto, AnalyticsReportBody, AnalyticsReportDto, RegisteredSystem } from "./Analytics.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 const REPORT_EVENTS = [
   "page_view",
@@ -67,66 +66,58 @@ export class AnalyticsReportService {
     const system = systemKey ? await this.systems.getActive(systemKey) : undefined;
     if (!system || !isOriginRequiredAndAllowed(system, origin)) throw new Exceptions.ForbiddenAccess();
 
-    return trace.step("SERVICE", "Check report read key", async () => {
-      const row = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(
-        ANALYTICS_SYSTEM_TABLE,
-        { system_key: system.key, record_status: RecordStatus.ACTIVE },
-        ["read_key_hash"],
-      );
-      if (!readKeyMatches(presentedKey, row?.read_key_hash)) throw new Exceptions.ForbiddenAccess();
-      return system;
-    });
+    const row = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(
+      ANALYTICS_SYSTEM_TABLE,
+      { system_key: system.key, record_status: RecordStatus.ACTIVE },
+      ["read_key_hash"],
+    );
+    if (!readKeyMatches(presentedKey, row?.read_key_hash)) throw new Exceptions.ForbiddenAccess();
+    return system;
   }
 
   /** Creates a new random read key (returned once) and stores only its hash. The old key stops working. */
-  rotateReadKey(systemKey: string): Promise<AnalyticsReadKeyDto> {
-    return trace.step("SERVICE", "Rotate report read key", async (step) => {
-      step.done(systemKey);
-      const existing = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { system_key: systemKey }, [
-        "id",
-      ]);
-      if (!existing?.id) throw new Exceptions.NotFound();
-      const readKey = this.generateKey();
-      await this.db.update<ITB_ANALYTICS_SYSTEM>(
-        ANALYTICS_SYSTEM_TABLE,
-        { id: existing.id },
-        { read_key_hash: sha256Hex(readKey), updated_dt: this.now() },
-      );
-      return { readKey };
-    });
+  async rotateReadKey(systemKey: string): Promise<AnalyticsReadKeyDto> {
+    const existing = await this.db.findOne<ITB_ANALYTICS_SYSTEM>(ANALYTICS_SYSTEM_TABLE, { system_key: systemKey }, [
+      "id",
+    ]);
+    if (!existing?.id) throw new Exceptions.NotFound();
+    const readKey = this.generateKey();
+    await this.db.update<ITB_ANALYTICS_SYSTEM>(
+      ANALYTICS_SYSTEM_TABLE,
+      { id: existing.id },
+      { read_key_hash: sha256Hex(readKey), updated_dt: this.now() },
+    );
+    return { readKey };
   }
 
-  report(system: RegisteredSystem, req: AnalyticsReportBody): Promise<AnalyticsReportDto> {
-    return trace.step("SERVICE", "Build analytics report", async (step) => {
-      step.done(system.key);
-      const cp = comparePeriod(req.period);
-      const from = Math.min(periodRangeMs(cp).from, periodRangeMs(req.period).from);
-      const to = Math.max(periodRangeMs(cp).to, periodRangeMs(req.period).to);
-      const placeholders = REPORT_EVENTS.map(() => "?").join(", ");
+  async report(system: RegisteredSystem, req: AnalyticsReportBody): Promise<AnalyticsReportDto> {
+    const cp = comparePeriod(req.period);
+    const from = Math.min(periodRangeMs(cp).from, periodRangeMs(req.period).from);
+    const to = Math.max(periodRangeMs(cp).to, periodRangeMs(req.period).to);
+    const placeholders = REPORT_EVENTS.map(() => "?").join(", ");
 
-      const rows = await this.db.raw<EventRow[]>(
-        `SELECT event, session_id, properties, page, referrer, screen_size, created_at
+    const rows = await this.db.raw<EventRow[]>(
+      `SELECT event, session_id, properties, page, referrer, screen_size, created_at
            FROM ${ANALYTICS_EVENT_TABLE}
           WHERE \`system\` = ? AND event IN (${placeholders}) AND created_at >= ? AND created_at < ?`,
-        [system.key, ...REPORT_EVENTS, from, to],
-      );
-      const normalised = rows.map((r) => ({ ...r, created_at: Number(r.created_at) }));
+      [system.key, ...REPORT_EVENTS, from, to],
+    );
+    const normalised = rows.map((r) => ({ ...r, created_at: Number(r.created_at) }));
 
-      // First time each visitor in range was ever seen (for newVisitors).
-      const visitors = [...new Set(normalised.map(visitorOf))];
-      const firstSeen = new Map<string, number>();
-      if (visitors.length) {
-        const seen = await this.db.raw<{ vid: string; first_at: number | string }[]>(
-          `SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(properties, '$.visitorId')), session_id) AS vid, MIN(created_at) AS first_at
+    // First time each visitor in range was ever seen (for newVisitors).
+    const visitors = [...new Set(normalised.map(visitorOf))];
+    const firstSeen = new Map<string, number>();
+    if (visitors.length) {
+      const seen = await this.db.raw<{ vid: string; first_at: number | string }[]>(
+        `SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(properties, '$.visitorId')), session_id) AS vid, MIN(created_at) AS first_at
              FROM ${ANALYTICS_EVENT_TABLE}
             WHERE \`system\` = ? AND created_at < ?
             GROUP BY vid`,
-          [system.key, to],
-        );
-        for (const s of seen) firstSeen.set(s.vid, Number(s.first_at));
-      }
-      step.done(`${normalised.length} events`);
-      return aggregateReport(req, normalised, firstSeen, { now: this.now(), ownHosts: ownHosts(system) });
-    });
+        [system.key, to],
+      );
+      for (const s of seen) firstSeen.set(s.vid, Number(s.first_at));
+    }
+
+    return aggregateReport(req, normalised, firstSeen, { now: this.now(), ownHosts: ownHosts(system) });
   }
 }

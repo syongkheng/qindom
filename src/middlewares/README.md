@@ -8,7 +8,7 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 | ---------------- | ------------------------------------------------------------------- | --------------------------------- |
 | `mw.pub`         | RestRequestLogger                                                   | (no route today)                  |
 | `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, analytics, …) |
-| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (budget, applepay, …) |
+| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (applepay, camera, …) |
 | `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)       |
 | `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`              |
 
@@ -16,9 +16,7 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 ### RestRequestLogger
 
-- Opens the request's trace (`req.trace`, and the active trace in AsyncLocalStorage for everything downstream): `requestId` `req_<12 hex>` (also sent as the `X-Request-Id` header), method, sanitised path and payload (GET → query, else body; a missing body logs `{}`), `ip` = `clientIp(req)` (X-Real-IP → socket address → `"Unknown"`, always a string; IPs are not masked).
-- On `finish` it flushes the trace outside the trace context (request-log daily files, console, Telegram alert). The callback catches and logs every failure, so a broken flush can never become an unhandled rejection.
-- The filters below record one middleware step each and respond / call `next()` after it closes; they re-enter the trace with `trace.within(req.trace, …)` in case a stream callback lost it.
+- Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header). On `finish` it logs one line, `requestId METHOD path status [errorCode] Nms ip` (path without the query string; bodies are never logged), and sends it to Telegram. A failure in there is caught and logged.
 - Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/collect`, `/camera/device/register`) → none. A subscription lookup failure sends nothing.
 
 ### RequestHeaderFilter
@@ -49,8 +47,8 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 - `x-api-key: <prefix>_<value>`, exactly one `_` (keys are hex; `ss_<key>_anything` is an invalid key, user decision M4); each mount names its accepted prefixes (only `ss` today). Looks up `sha256Hex(value)` in the prefix's table (`tb_siri_api_key`, active keys) and checks the owner has an active user row (`record_status = 'A'`; a soft-deleted owner counts as gone). The owner's id goes to `req.apiKeyUserId` → read it with `getApiKeyUserId(req)`.
 - Any key failure (missing/empty header, malformed, wrong prefix, unknown or revoked key, owner row missing or soft-deleted) → **401** `{ code: 401, status: "Ko", data: "Unauthorized. Missing or invalid API key." }` (Shortcuts contract, kept as a plain string).
-- A DB failure → **500** `{ code: 500, status: "Ko", data: "Failed to check the API key. Please try again later." }` (generic text in prd; user decision M2), logged to PM2 and the request tree with its cause.
-- The raw key is never stored on the log context.
+- A DB failure → **500** `{ code: 500, status: "Ko", data: "Failed to check the API key. Please try again later." }` (generic text in prd; user decision M2), logged with its cause.
+- The raw key is never logged.
 
 ### Rate limiters (`RateLimiter.ts`)
 
@@ -78,6 +76,6 @@ Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs,
 
 ### ErrorHandler
 
-Last middleware; replaces Express's HTML error page (no stack leaks). `BaseException` → its status + registry body; http-errors 4xx (body-parser, CORS) → message if `expose`, else the status text; malformed JSON → 400 `Malformed JSON body`; anything else → 500 generic message. Errors raised before RestRequestLogger (CORS, JSON parsing) are answered without the request tree. Headers already sent → handed to Express to close the connection.
+Last middleware; replaces Express's HTML error page (no stack leaks). `BaseException` → its status + registry body; http-errors 4xx (body-parser, CORS) → message if `expose`, else the status text; malformed JSON → 400 `Malformed JSON body`; anything else → 500 generic message. Errors raised before RestRequestLogger (CORS, JSON parsing) get no request line. Headers already sent → handed to Express to close the connection.
 
-Tests: `Middlewares.test.ts` (in-process, fake DB, flush/Telegram stubbed).
+Tests: `Middlewares.test.ts` (in-process, fake DB, log and Telegram stubbed).

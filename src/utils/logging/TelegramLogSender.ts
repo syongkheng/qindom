@@ -1,39 +1,17 @@
-import { trace } from "./Trace.js";
-import { TelegramLogMessage } from "./TraceRender.js";
 import { logger } from "./Logger.js";
-import { escapeTelegramHtmlAttribute, getTelegramBotToken, sendTelegramHtml } from "../TelegramUtilities.js";
+import { escapeTelegramHtml, getTelegramBotToken, sendTelegramHtml } from "../TelegramUtilities.js";
 import { toMessage } from "../ErrorUtilities.js";
 
 const LOG_LABEL = "TelegramLogSender";
-const PUBLIC_URL_PATTERN = /^https:\/\//;
-const LOCAL_URL_PATTERN = /^https:\/\/(localhost|127\.|\[::1\])/;
 
-// Telegram only links public URLs: <a href> to localhost is dropped (and a
-// localhost button URL would fail the whole send with BUTTON_URL_INVALID).
-const isPublicUrl = (url: string) => PUBLIC_URL_PATTERN.test(url) && !LOCAL_URL_PATTERN.test(url);
-
-/** The alert text: the compact access-log line plus a link (or, in dev, a copyable URL) to the Log Searcher. */
-export function buildLogAlertHtml({ html, logSearcherUrl }: TelegramLogMessage): string {
-  if (!logSearcherUrl) return html;
-  const href = escapeTelegramHtmlAttribute(logSearcherUrl);
-  return isPublicUrl(logSearcherUrl)
-    ? `${html}\n<a href="${href}">View Verbose Logs</a>`
-    : // Dev (localhost): Telegram won't link it, so show the URL tap-to-copy instead
-      `${html}\nView Verbose Logs: <code>${href}</code>`;
-}
-
-/**
- * Registers the trace's Telegram transport (called once at boot, after dotenv). The target
- * chat is passed per call (see `trace.flush`'s `telegramChatIds`, resolved by
- * RestRequestLogger against every subscribed chat in `tb_telegram_admin`). No token → no alerts.
- * Fire-and-forget: a failed send only writes a console warning (never the request log, never a throw).
- */
-export function setupTelegramLogSender(): void {
-  if (!getTelegramBotToken()) return;
-
-  trace.setLogSender((message: TelegramLogMessage, chatId: number) => {
-    sendTelegramHtml(chatId, buildLogAlertHtml(message)).catch((err) =>
-      logger.warn(LOG_LABEL, `Log alert not sent: ${toMessage(err)}`),
-    );
-  });
-}
+export const TelegramLogSender = {
+  /** One alert per chat. No bot token → no alerts. Fire-and-forget: a failed send only logs a warning. */
+  send(chatIds: number[], line: string): void {
+    if (!getTelegramBotToken()) return;
+    for (const chatId of chatIds) {
+      sendTelegramHtml(chatId, `<code>${escapeTelegramHtml(line)}</code>`).catch((err) =>
+        logger.warn(LOG_LABEL, `Log alert not sent: ${toMessage(err)}`),
+      );
+    }
+  },
+};

@@ -8,13 +8,11 @@ import { isOriginRequiredAndAllowed } from "../analytics/AnalyticsContract.js";
 import { CONTACT_SYSTEM, ContactService } from "./Contact.service.js";
 import { validateContactBody } from "./Contact.validator.js";
 import { ContactReceivedDto } from "./Contact.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 const RECEIVED: ContactReceivedDto = { message: "Received" };
 
 /**
- * fndom contact form, mounted at /contact (public; personal data stripped from logs by
- * `stripPersonalDataFromLog`). POST /message: Origin is required and must be in the fndom system's
+ * fndom contact form, mounted at /contact (public; request bodies are never logged). POST /message: Origin is required and must be in the fndom system's
  * allowed_origins; 3 per 15 min per IP; honeypot `website` must be empty.
  */
 export default function createContactController(db: KnexSqlUtilities): Router {
@@ -29,7 +27,7 @@ export default function createContactController(db: KnexSqlUtilities): Router {
       const system = await systems.getActive(CONTACT_SYSTEM);
       if (!isOriginRequiredAndAllowed(system, req.headers.origin)) throw new Exceptions.ForbiddenAccess();
 
-      const body = trace.step("VALIDATION", "Request body", () => validateContactBody(req.body));
+      const body = validateContactBody(req.body);
       await svc.submit(body);
       return cr.ok<ContactReceivedDto>(RECEIVED);
     }),

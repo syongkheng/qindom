@@ -2,8 +2,7 @@ import { IS_DEV } from "../../config/env.js";
 import { sanitizeText } from "./LogSanitizer.js";
 import { logTimestamp } from "./LogTime.js";
 
-// Process lines (PM2 stdout/stderr): boot, external calls, failures outside or alongside a request.
-// Request-scoped detail belongs in the request tree (`trace`), not here. Every line is sanitised.
+// All logging: plain lines on stdout/stderr, kept and rotated by PM2. Every line is sanitised.
 
 const TAG_WIDTH = 30;
 

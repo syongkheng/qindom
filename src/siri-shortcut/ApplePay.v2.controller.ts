@@ -5,7 +5,6 @@ import { ApplePayService } from "../applepay/ApplePay.service.js";
 import { ApplePayTransactionDto } from "../applepay/ApplePay.types.js";
 import { SiriShortcutSmsConfirmationDto } from "./SiriShortcut.types.js";
 import { validateSmsBody } from "./SiriShortcut.validator.js";
-import { trace } from "../utils/logging/Trace.js";
 
 /** Only the fields read from the SMS, for the Shortcut to show back. */
 function toSmsConfirmationDto(transaction: ApplePayTransactionDto): SiriShortcutSmsConfirmationDto {
@@ -32,7 +31,7 @@ export default function createSsApplePayControllerV2(db: KnexSqlUtilities): Rout
     "/ap/sms",
     route("SsApplePayControllerV2.POST /ap/sms", "Failed to record transaction from SMS", async (req, cr) => {
       const userId = getApiKeyUserId(req);
-      const input = trace.step("VALIDATION", "Request body", () => validateSmsBody(req.body));
+      const input = validateSmsBody(req.body);
       const transaction = await svc.recordSmsTransaction(userId, input);
       return cr.ok<SiriShortcutSmsConfirmationDto>(toSmsConfirmationDto(transaction));
     }),

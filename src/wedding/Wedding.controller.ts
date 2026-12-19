@@ -11,7 +11,6 @@ import {
   validateStatusQuery,
 } from "./Wedding.validator.js";
 import { WeddingRsvpPreflightDto, WeddingRsvpStatusDto, WeddingRsvpSubmittedDto } from "./Wedding.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 /** The visit beacon has nothing to return; 204 keeps it body-less (jessikheng ignores the response). */
 const NO_CONTENT = 204;
@@ -39,7 +38,7 @@ export default function createWeddingController(db: KnexSqlUtilities): Router {
     "/rsvp",
     weddingRsvpLimiter,
     route("WeddingController.POST /rsvp", "Failed to submit RSVP", async (req, cr) => {
-      const rsvp = trace.step("VALIDATION", "Request body", () => validateRsvpBody(req.body));
+      const rsvp = validateRsvpBody(req.body);
       return cr.ok<WeddingRsvpSubmittedDto>(await svc.submitRsvp(rsvp));
     }),
   );
@@ -47,7 +46,7 @@ export default function createWeddingController(db: KnexSqlUtilities): Router {
   router.post(
     "/rsvp/preflight",
     route("WeddingController.POST /rsvp/preflight", "Failed to check RSVP", async (req, cr) => {
-      const { email } = trace.step("VALIDATION", "Request body", () => validatePreflightBody(req.body));
+      const { email } = validatePreflightBody(req.body);
       return cr.ok<WeddingRsvpPreflightDto>(await svc.checkRsvpExistsByEmail(email));
     }),
   );
@@ -55,7 +54,7 @@ export default function createWeddingController(db: KnexSqlUtilities): Router {
   router.get(
     "/rsvp/status",
     route("WeddingController.GET /rsvp/status", "Failed to look up RSVP status", async (req, cr) => {
-      const query = trace.step("VALIDATION", "Query params", () => validateStatusQuery(req.query));
+      const query = validateStatusQuery(req.query);
       const match = await svc.findRsvpStatus(query);
       return cr.ok<WeddingRsvpStatusDto>({ matches: match ? [match] : [] });
     }),

@@ -5,15 +5,12 @@ import express, { RequestHandler } from "express";
 import createContactController from "./Contact.controller.js";
 import { AnalyticsSystemService } from "../analytics/AnalyticsSystem.service.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
-import { stripPersonalDataFromLog } from "../middlewares/StripPersonalData.js";
 import { CONTACT_EMAIL_MAX_LENGTH } from "./Contact.validator.js";
 import assert from "node:assert/strict";
 import { ContactService, isSpam, renderContactMessage } from "./Contact.service.js";
 import { CONTACT_MESSAGE_MAX_LENGTH, validateContactBody } from "./Contact.validator.js";
-import { loggablePayload } from "../middlewares/StripPersonalData.js";
 import { clearTelegramLogSubscriptionCaches } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
 // Tests load no env file; pin the token so a value exported in the shell can't trigger a real send.
@@ -123,10 +120,6 @@ test("delivered if any chat succeeds; 502 only when every send fails", async () 
   );
 });
 
-test("the request log keeps field lengths only", () => {
-  assert.deepEqual(loggablePayload(valid), { email: "[19 chars]", message: "[11 chars]", website: "[0 chars]" });
-});
-
 test("boundaries: email of exactly 254 and message of exactly 2000 code points are accepted", () => {
   const email = `${"x".repeat(CONTACT_EMAIL_MAX_LENGTH - "@example.com".length)}@example.com`;
   assert.equal(email.length, CONTACT_EMAIL_MAX_LENGTH);
@@ -160,7 +153,7 @@ describe("HTTP POST /contact/message", () => {
   const ORIGIN = "https://awense.example";
   let server: Server;
   let base: string;
-  let lastLogContext: { payload?: unknown } | undefined;
+  const logLines: string[] = [];
   let systemRows: Record<string, unknown>[] = [];
   let chatIds: number[] = [];
   let ipCounter = 0;
@@ -184,16 +177,12 @@ describe("HTTP POST /contact/message", () => {
   } as never;
 
   before(async () => {
-    mock.method(logger, "error", () => {});
-    mock.method(logger, "warn", () => {});
+    for (const level of ["info", "warn", "error"] as const) {
+      mock.method(logger, level, (_tag: string, message: string) => logLines.push(message));
+    }
     const app = express();
     app.use(express.json());
-    const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-      lastLogContext = req.trace as never;
-      trace.run(req.trace, next);
-    };
-    app.use("/contact", fakeLogContext, stripPersonalDataFromLog, createContactController(fakeDb));
+    app.use("/contact", createContactController(fakeDb));
     server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/contact/message`;
@@ -208,7 +197,7 @@ describe("HTTP POST /contact/message", () => {
     AnalyticsSystemService.invalidate();
     systemRows = [fndomRow([ORIGIN])];
     chatIds = [11];
-    lastLogContext = undefined;
+    logLines.length = 0;
   });
 
   // `origin: undefined` means "send no Origin header", so no destructuring default for it.
@@ -230,10 +219,10 @@ describe("HTTP POST /contact/message", () => {
     assert.match(outbound[0].body.text, /Hello\nthere/);
   });
 
-  test("the request log holds field lengths only, never the email or message", async () => {
+  test("the contact module never logs the email or message", async () => {
     await post(valid);
-    assert.deepEqual(lastLogContext?.payload, { email: "[19 chars]", message: "[11 chars]", website: "[0 chars]" });
-    assert.ok(!JSON.stringify(lastLogContext).includes("visitor@example.com"));
+    assert.ok(!logLines.join().includes("visitor"));
+    assert.ok(!logLines.join().includes("Hello"));
   });
 
   test("honeypot → the same 200 body as a real message, nothing sent", async () => {

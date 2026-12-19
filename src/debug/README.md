@@ -1,6 +1,6 @@
 ## Debug Controller
 
-- Test-only endpoint for exercising the response/logging pipeline (request tree, Telegram alerts, Log Searcher).
+- Test-only endpoint for exercising the response/logging pipeline (log line, Telegram alert).
 - **Auth:** open in dev; in prd mounted behind `mw.auth` (JWT) and limited to `Roles.OWNER` (`SYSTEM_R5`).
 
 ---
@@ -20,7 +20,7 @@
 | ------- | ---------------------------------------------------------------------------------------- |
 | 200–299 | `{ "code": <code>, "status": "Ok", "data": { "simulated": <code> } }` (`DebugStatusDto`) |
 | 300–499 | `{ "code": <code>, "status": "debug_<code>", "data": "Simulated <code> response" }`      |
-| 500     | Real thrown `Error` → generic 500 via `handleException` (stack in the request tree)      |
+| 500     | Real thrown `Error` → generic 500 via `handleException` (stack in the log)               |
 | 501–599 | `{ "code": <code>, "status": "Ko", "data": "Simulated <code> response" }`                |
 
 Non-owner in prd → 403 `ForbiddenAccessException`.

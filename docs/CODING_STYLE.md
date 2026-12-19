@@ -79,24 +79,11 @@ Each feature folder `src/<module>/` holds:
 
 ## 4b. Logging
 
-- One request = one **trace** (`utils/logging/Trace.ts`), opened by `RestRequestLogger` and held in AsyncLocalStorage. Nothing takes a `logContext` parameter: services, validators and `KnexSqlUtilities` record into the active trace, and outside a request (boot, bot, WebSockets) every call is a no-op.
-- Services: wrap each public method's body in one step. SQL timings attach to it automatically; set the outcome with `step.done()`:
-  ```ts
-  list(userId: number): Promise<LayoutListDto> {
-    return trace.step("SERVICE", "List layouts", async (step) => {
-      const rows = await this.db.find(TABLE, where, options);
-      step.done(`${rows.length} task(s)`);
-      return { layouts: rows.map(toLayoutDto) };
-    });
-  }
-  ```
-  A throw marks the step failed and is rethrown unchanged. Private helpers just call the DB (their SQL lands in the caller's step); a helper that sets the outcome uses `trace.done("cache hit")`.
-- Controllers: request-body checks run in a VALIDATION step, `const body = trace.step("VALIDATION", "Request body", () => validateXyzBody(req.body));`. Validators record their checks with `trace.line(...)` (ignored when no step is open).
-- Middlewares decide inside a step and respond / call `next()` **after** it closes (otherwise everything downstream would land inside the step); router-level ones pass `{ stage: "middleware" }`.
-- Request-scoped outcomes (cache hit/miss, counts) go in the step's outcome, not in extra `logger.info` lines. Keep `logger.*` (PM2) for things worth seeing outside one request (external calls, failures).
-- **Log redaction** (`LogSanitizer.ts`) happens as values enter the trace, never later: personal data is masked (identifiers: last `min(5, len-1)` chars; emails: that rule on the local part; NRIC/FIN: first 5, PDPC style; names/usernames: first letter of each word; free text: length only), secrets become `[Redacted]` (JWTs, cookies, keys, OTPs, PINs, access/pairing codes, passwords, hashes, tokens, blobs/base64/data URLs). IP addresses are kept. Add a new sensitive field name to `LogSanitizer.ts`' `FIELDS`, not a one-off scrub at the call site.
-- SQL log lines are `table.operation()` + timing only, never values; driver errors keep code + sanitised message, never the SQL (`compileSqlOnError: false`).
-- Don't mark a method `async` unless it awaits something. (Exception: a method that only does `return trace.step(..., async …)` keeps `async` when TypeScript needs it to keep a literal DTO type such as `{ deleted: true }`.)
+- One line per request, written by `RestRequestLogger`: id, method, path, status, error code, time, IP. Services and validators don't log their steps.
+- `logger.*` is for what that line can't say: external calls, caught failures, boot. 500s are logged with their stack by `ControllerResponse.ko`.
+- Never log request or response bodies, or query strings. Every `logger` line passes through `LogSanitizer.sanitizeText`; a new secret path segment goes in `LogSanitizer.ts`.
+- DB errors keep the driver code + sanitised message, never the SQL or its values (`compileSqlOnError: false`).
+- Don't mark a method `async` unless it awaits something.
 - No `any` in service signatures (`Promise<any>`, `any[]`). Map DB rows to DTOs with a `toXyzDto(row)` function.
 - Sort in SQL (`orderBy`) rather than in JS unless the sort key needs a fallback the query options can't express.
 - `SELECT` only the columns a method needs (`["id"]` for existence checks, a `SUMMARY_COLUMNS` list for summaries).
@@ -104,7 +91,7 @@ Each feature folder `src/<module>/` holds:
 - A service with no state or dependencies is a set of exported functions (e.g. `signToken`, `verifyToken`), not a class you have to `new` up.
 - One concern = one owner: a setting used by several modules (e.g. JWT algorithm/TTL) is exported from the module that owns it and imported everywhere else, never duplicated with a "keep in sync" comment.
 - Throw typed exceptions; never return error strings or `""` as failure.
-- Don't wrap a method body in `try { ... } catch { throw new Exceptions.Unknown() }`: it hides the real cause from the request tree. Let errors propagate; `route()` turns them into a 500 and logs them.
+- Don't wrap a method body in `try { ... } catch { throw new Exceptions.Unknown() }`: it hides the real cause from the log. Let errors propagate; `route()` turns them into a 500 and logs them.
 - Never return DB rows to the client (not even "redacted"). Return a DTO with just the fields the client needs; for writes, the new value or `{ updated: true }`.
 - Look up the current user by `getUser(req).id` (JWT routes) or `getApiKeyUserId(req)` (x-api-key routes), never rebuilt `username_system` strings.
 - More than ~3 positional parameters of the same kind → pass an input object (`recordSmsTransaction(userId, { amount, currency, merchant, cardLast4 })`).
@@ -157,7 +144,7 @@ Each feature folder `src/<module>/` holds:
 - Email content comes from pure `xyzMail(...) → MailOptions` builders, so tests can check escaping/recipients without SMTP.
 - Services that use randomness take the source as an injectable constructor argument with the real default. Env-dependent security switches (dev OTP bypass) are injectable options defaulting to `IS_DEV`, tested in both states.
 - Session-creating services return `{ token, session }`; the controller sets the cookie and sends only `session`.
-- Constant-answer anti-enumeration endpoints catch inside `route()` and log to the request tree; never swallow silently.
+- Constant-answer anti-enumeration endpoints catch inside `route()` and log it; never swallow silently.
 - Test fakes honour `columns`, so a missing SELECT column fails the test.
 - Don't mount a token filter on routes that never read `req.user` (it costs a DB lookup and can 403 on CSRF).
 - Regexes on untrusted text: no two adjacent sub-patterns may match the same characters (e.g. `([\s\S]+?)\s+` backtracks catastrophically); anchor captures on `\S`. Cap the text length in the validator even if it isn't stored.
@@ -185,12 +172,10 @@ Each feature folder `src/<module>/` holds:
 - **Soft-deleted = gone.** In code, a row with `record_status = 'D'` (above all a user in `tb_aa_auth_user`) behaves exactly as if it didn't exist: lookups, joins, access checks, counts and lists filter on `RecordStatus.ACTIVE`, and every write targets `{ id, record_status: ACTIVE }`. A deleted user's sessions and API keys stop working.
 - Anti-enumeration: when an action looks up an account by a user-supplied identifier (e.g. inviting by email), every "no usable account" case (unknown, unverified, deleted) returns one identical error.
 - Module SQL never lives in `KnexSqlUtilities`; it goes in the service that owns the table, and other modules call that service (e.g. the `/bus` and `/flat` nearby lookups live in `LtaService`, which owns the tables).
-- Raw SQL goes through `this.db.raw(sql, bindings, event)` so it's timed in the request tree.
-- Typed exceptions thrown inside `db.transaction` keep their status. Still check ownership before opening it when you can (so nothing is written). Inside the callback use `tx.*(…, event)` (the `KnexSqlUtilities` bound to the trx) rather than the raw `trx`, and pass `event` as `transaction`'s second argument.
+- Raw SQL goes through `this.db.raw(sql, bindings)`.
 - Client-addressed child rows: check every id (updates and delete lists) belongs to the parent before writing (→ 403), and still scope each child UPDATE/DELETE by the parent id.
 - Validators for round-trip payloads (client posts back what the GET returned) accept the GET's own shapes (DECIMAL strings, 0/1 flags, digit-string ids).
 - DECIMAL row types are `number | string`; mappers always go through `toDecimalNumber` (`utils/NumberUtilities`). The API never returns a DECIMAL string, and NULL never becomes 0.
-- Inside a transaction never use the raw `trx`: use `tx.insertId` / `insertMany` / `updateCount` / `updateCountIn` / `find` + `extraWhere`, so every statement is logged.
 - Deliberately untrimmed text (access codes, honeypots) is capped with `charLength`, not `.length`.
 - All raw SQL uses bindings, including status values (`SET record_status = ?` with `RecordStatus.DELETED`, never `'D'` inline).
 - Responses that report a count (`deleted`, `updated`) return what the DB actually affected, not the input length.
@@ -209,6 +194,7 @@ Each feature folder `src/<module>/` holds:
 
 | Date       | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-19 | User: simplify logging to shrink the code. The request trace tree, Log Searcher, request-log files and field-level redaction are gone; one sanitised line per request and error (§4b). Unused `KnexSqlUtilities` helpers (transactions, batch writes) were deleted: restore from git if needed.                                                                                                                                                                          |
 | 2026-12-02 | User: fndom session heartbeat removed (`POST /analytics/heartbeat`, `tb_analytic_user_activity` dropped by migration; nothing read it).                                                                                                                                                                                                                                                                                                                                  |
 | 2026-12-01 | Logging redesign (user): one trace per request in AsyncLocalStorage (`trace.step/note/line/error`), no `logContext` parameters; personal data masked and secrets `[Redacted]` at entry (rule table in §4b; IPs kept; NRIC PDPC style); SQL lines never carry values; request logs are daily files kept 7 days then deleted; tree text format unchanged; client errors never carry library/framework text (429 = standard envelope, no `RateLimit-*` headers, no ETag).   |
 | 2026-11-27 | I5: an agenda budget / duration of 0 is stored and returned as 0 (amounts of 0 are real values).                                                                                                                                                                                                                                                                                                                                                                         |

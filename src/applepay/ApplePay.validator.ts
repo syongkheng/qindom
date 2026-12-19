@@ -27,7 +27,7 @@ export function validateManualTransactionBody(body: Record<string, unknown>): Ap
 
   let normalizedCurrency: string = DEFAULT_CURRENCY;
   if (!isBlank(currency)) {
-    V.string(currency, "currency", "(O)");
+    V.string(currency, "currency");
     normalizedCurrency = (currency as string).trim().toUpperCase();
     if (!CURRENCY_REGEX.test(normalizedCurrency)) throw new Exceptions.InvalidRequest("currency", "format");
   }

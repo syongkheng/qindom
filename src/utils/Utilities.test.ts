@@ -12,7 +12,6 @@ import { IS_PRD } from "../config/env.js";
 import {
   TELEGRAM_BOT_TOKEN_ENV,
   escapeTelegramHtml,
-  escapeTelegramHtmlAttribute,
   getTelegramBotToken,
   sendTelegramHtml,
 } from "./TelegramUtilities.js";
@@ -152,7 +151,6 @@ describe("TelegramUtilities", () => {
 
   test("escaping: text escapes & < >, attributes also escape quotes", () => {
     assert.equal(escapeTelegramHtml('<b a="1">&</b>'), '&lt;b a="1"&gt;&amp;&lt;/b&gt;');
-    assert.equal(escapeTelegramHtmlAttribute('a"b&c'), "a&quot;b&amp;c");
   });
 
   test("the token is read lazily and blank counts as unset", async () => {

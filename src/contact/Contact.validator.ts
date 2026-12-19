@@ -18,7 +18,7 @@ export function validateContactBody(body: Record<string, unknown>): ContactMessa
   // Not trimmed: isSpam() trims when checking.
   let website = "";
   if (body.website !== undefined && body.website !== null) {
-    V.string(body.website, "website", "(O)");
+    V.string(body.website, "website");
     website = body.website as string;
     if (charLength(website) > HONEYPOT_MAX_LENGTH) throw new Exceptions.InvalidRequest("website", "format");
   }

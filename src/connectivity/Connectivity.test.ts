@@ -5,7 +5,6 @@ import type { Server } from "node:http";
 import express, { RequestHandler } from "express";
 import createConnectivityController from "./Connectivity.controller.js";
 import { ConnectivityService } from "./Connectivity.service.js";
-import { trace } from "../utils/logging/Trace.js";
 import { logger } from "../utils/logging/Logger.js";
 
 /** Stand-in for KnexSqlUtilities.raw: records the SQL, and fails while `down` is set. */
@@ -48,11 +47,6 @@ describe("HTTP /connectivity", () => {
   before(async () => {
     mock.method(logger, "error", () => {});
     const app = express();
-    const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-      trace.run(req.trace, next);
-    };
-    app.use(fakeLogContext);
     app.use("/connectivity", createConnectivityController(db));
     server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));

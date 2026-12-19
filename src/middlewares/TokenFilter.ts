@@ -1,7 +1,6 @@
 import crypto from "crypto";
 import { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
-import { trace } from "../utils/logging/Trace.js";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
 import { IDecodedTokenUser } from "../token/Token.types.js";
 import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
@@ -84,7 +83,7 @@ export async function resolveSessionUser(token: string | undefined): Promise<IDe
   return loadSessionUser(decoded, token);
 }
 
-/** What a session check decided; the filters answer outside the log step (see `checkSession`). */
+/** What a session check decided. */
 type SessionCheck =
   | { kind: "ok"; user: IDecodedTokenUser }
   | { kind: "missing" }
@@ -94,51 +93,28 @@ type SessionCheck =
   | { kind: "csrf" }
   | { kind: "failed"; error: unknown };
 
-/**
- * The shared JWT → DB revocation → CSRF check, recorded as one middleware step. The filters respond
- * (or call `next()`) after the step closes, so downstream events never land inside it.
- */
-function checkSession(req: Request, label: string, optional: boolean): Promise<SessionCheck> {
-  const visitor = optional ? " → visitor" : "";
-  return trace.step(
-    "VALIDATION",
-    label,
-    async (step): Promise<SessionCheck> => {
-      const token = req.cookies?.[JWT_COOKIE];
-      if (!token) {
-        step.line("missing jwt cookie");
-        return { kind: "missing" };
-      }
+/** The shared JWT → DB revocation → CSRF check. */
+async function checkSession(req: Request, optional: boolean): Promise<SessionCheck> {
+  const token = req.cookies?.[JWT_COOKIE];
+  if (!token) return { kind: "missing" };
 
-      let decoded: IDecodedTokenUser;
-      try {
-        decoded = verifyToken(token);
-      } catch (error) {
-        const expired = !optional && error instanceof jwt.TokenExpiredError;
-        step.line(expired ? "jwt expired" : `jwt invalid${visitor}`);
-        return { kind: expired ? "expired" : "invalid" };
-      }
+  let decoded: IDecodedTokenUser;
+  try {
+    decoded = verifyToken(token);
+  } catch (error) {
+    return { kind: !optional && error instanceof jwt.TokenExpiredError ? "expired" : "invalid" };
+  }
 
-      let user: IDecodedTokenUser | null;
-      try {
-        user = await loadSessionUser(decoded, token);
-      } catch (error) {
-        step.line("session lookup failed");
-        return { kind: "failed", error };
-      }
-      if (!user) {
-        step.line(`token revoked or user inactive${visitor}`);
-        return { kind: "revoked" };
-      }
-      // A logged-in user's cookie is present: CSRF must be checked before trusting it.
-      if (!isCsrfValid(req)) {
-        step.line("csrf mismatch");
-        return { kind: "csrf" };
-      }
-      return { kind: "ok", user };
-    },
-    { stage: "middleware" },
-  );
+  let user: IDecodedTokenUser | null;
+  try {
+    user = await loadSessionUser(decoded, token);
+  } catch (error) {
+    return { kind: "failed", error };
+  }
+  if (!user) return { kind: "revoked" };
+  // A logged-in user's cookie is present: CSRF must be checked before trusting it.
+  if (!isCsrfValid(req)) return { kind: "csrf" };
+  return { kind: "ok", user };
 }
 
 /**
@@ -146,52 +122,50 @@ function checkSession(req: Request, label: string, optional: boolean): Promise<S
  * matching CSRF header (403 `csrf_invalid`), checked after the session. Sets `req.user`.
  * A failed session lookup (DB down) is a 500 (user decision M2), so fndom doesn't log the user out.
  */
-export const MandatoryTokenFilter = (req: Request, res: Response, next: NextFunction) =>
-  trace.within(req.trace, async () => {
-    const cr = new ControllerResponse(req, res);
-    const check = await checkSession(req, "JWT", false);
-    switch (check.kind) {
-      case "ok":
-        req.user = check.user;
-        return next();
-      case "missing":
-        return cr.result(UNAUTHORIZED, TOKEN_INVALID, AUTH_REQUIRED_MESSAGE);
-      case "expired":
-        return cr.result(UNAUTHORIZED, TOKEN_INVALID, SESSION_EXPIRED_MESSAGE);
-      case "invalid":
-        return cr.result(UNAUTHORIZED, TOKEN_INVALID, INVALID_TOKEN_MESSAGE);
-      case "revoked":
-        return cr.result(UNAUTHORIZED, TOKEN_INVALID, SESSION_REVOKED_MESSAGE);
-      case "csrf":
-        return cr.result(FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
-      case "failed":
-        return handleException(check.error, cr, MANDATORY_LABEL, SESSION_CHECK_FAILED_MESSAGE);
-    }
-  });
+export const MandatoryTokenFilter = async (req: Request, res: Response, next: NextFunction) => {
+  const cr = new ControllerResponse(req, res);
+  const check = await checkSession(req, false);
+  switch (check.kind) {
+    case "ok":
+      req.user = check.user;
+      return next();
+    case "missing":
+      return cr.result(UNAUTHORIZED, TOKEN_INVALID, AUTH_REQUIRED_MESSAGE);
+    case "expired":
+      return cr.result(UNAUTHORIZED, TOKEN_INVALID, SESSION_EXPIRED_MESSAGE);
+    case "invalid":
+      return cr.result(UNAUTHORIZED, TOKEN_INVALID, INVALID_TOKEN_MESSAGE);
+    case "revoked":
+      return cr.result(UNAUTHORIZED, TOKEN_INVALID, SESSION_REVOKED_MESSAGE);
+    case "csrf":
+      return cr.result(FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
+    case "failed":
+      return handleException(check.error, cr, MANDATORY_LABEL, SESSION_CHECK_FAILED_MESSAGE);
+  }
+};
 
 /**
  * Attaches `req.user` when the session cookie is valid (and then enforces CSRF on mutating
  * requests, 403). No cookie, or a bad/expired/revoked token → continues as a visitor; it never
  * answers 401. A failed session lookup (DB down) is a 500, like MandatoryTokenFilter (M2).
  */
-export const OptionalTokenFilter = (req: Request, res: Response, next: NextFunction) =>
-  trace.within(req.trace, async () => {
-    if (!req.cookies?.[JWT_COOKIE]) return next();
-    const check = await checkSession(req, "JWT (optional)", true);
-    switch (check.kind) {
-      case "ok":
-        req.user = check.user;
-        return next();
-      case "csrf":
-        return new ControllerResponse(req, res).result(FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
-      case "failed":
-        return handleException(
-          check.error,
-          new ControllerResponse(req, res),
-          OPTIONAL_LABEL,
-          SESSION_CHECK_FAILED_MESSAGE,
-        );
-      default:
-        return next();
-    }
-  });
+export const OptionalTokenFilter = async (req: Request, res: Response, next: NextFunction) => {
+  if (!req.cookies?.[JWT_COOKIE]) return next();
+  const check = await checkSession(req, true);
+  switch (check.kind) {
+    case "ok":
+      req.user = check.user;
+      return next();
+    case "csrf":
+      return new ControllerResponse(req, res).result(FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
+    case "failed":
+      return handleException(
+        check.error,
+        new ControllerResponse(req, res),
+        OPTIONAL_LABEL,
+        SESSION_CHECK_FAILED_MESSAGE,
+      );
+    default:
+      return next();
+  }
+};

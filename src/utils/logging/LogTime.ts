@@ -18,13 +18,7 @@ function parts(ms: number): Record<string, string> {
   return Object.fromEntries(PARTS.formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
 }
 
-/** "2026-12-01" (APP_TIMEZONE). */
-export function logDate(ms: number = Date.now()): string {
-  const p = parts(ms);
-  return `${p.year}-${p.month}-${p.day}`;
-}
-
-/** "2026-12-01 13:45:07.042" (APP_TIMEZONE), the format the request tree header has always used. */
+/** "2026-12-01 13:45:07.042" (APP_TIMEZONE). */
 export function logTimestamp(ms: number = Date.now()): string {
   const p = parts(ms);
   const millis = String(new Date(ms).getMilliseconds()).padStart(3, "0");

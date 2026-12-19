@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import type { Request, Response } from "express";
 import { requireRole, route } from "./RequestUtilities.js";
 import { IS_PRD } from "../config/env.js";
-import { trace } from "./logging/Trace.js";
 
 interface Captured {
   status?: number;
@@ -22,12 +21,12 @@ function fakeRes(captured: Captured): Response {
       return res;
     },
   };
-  return res as unknown as Response;
+  return Object.assign(res, { locals: {} }) as unknown as Response;
 }
 
 function fakeReq(): Request {
   return {
-    trace: trace.create({ requestId: "test", method: "GET", url: "/", ip: "127.0.0.1" }),
+    requestId: "test",
   } as unknown as Request;
 }
 const next = () => {};

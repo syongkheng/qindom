@@ -3,9 +3,6 @@ import { Request, RequestHandler, Response } from "express";
 import { BaseException, Exceptions } from "../exceptions/AppExceptions.js";
 import { IDecodedTokenUser } from "../token/Token.types.js";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
-import { trace } from "./logging/Trace.js";
-import { logger } from "./logging/Logger.js";
-import { toMessage } from "./ErrorUtilities.js";
 
 /** Shown when neither X-Real-IP nor the socket address is known. */
 export const UNKNOWN_IP = "Unknown";
@@ -46,12 +43,8 @@ export function requireRole(req: Request, ...roles: string[]): void {
 
 export function handleException(err: unknown, cr: ControllerResponse, logLabel: string, fallback: string): Response {
   if (err instanceof BaseException) {
-    // Where the typed exception was thrown, so a 4xx is traceable too
-    trace.rejected(err, logLabel);
     return cr.result(err.httpStatus, err.name, err.toResponseMessage());
   }
-  // One-liner for PM2's error log, tagged so it can be matched to the request tree
-  logger.error(logLabel, `${cr.requestId ?? "no-request-id"} ${toMessage(err)}`);
   return cr.ko(fallback, { source: logLabel, error: err });
 }
 
@@ -66,7 +59,7 @@ export type RouteHandler<R extends Request = Request> = (
  * builds the `ControllerResponse`, and routes any thrown error through
  * `handleException` (typed `BaseException` → their status, anything else → 500 with `fallback`).
  *
- * @param label    `"<Module>Controller.<METHOD> <path>"`, used in logs and the request tree
+ * @param label    `"<Module>Controller.<METHOD> <path>"`, used in logs
  * @param fallback client-facing message for unexpected (non-typed) errors
  */
 export function route<R extends Request = Request>(
@@ -74,14 +67,12 @@ export function route<R extends Request = Request>(
   fallback: string,
   handler: RouteHandler<R>,
 ): RequestHandler {
-  // `trace.within`: re-enter the request's trace in case a stream callback lost it.
-  return (req, res) =>
-    trace.within(req.trace, async () => {
-      const cr = new ControllerResponse(req, res);
-      try {
-        await handler(req as R, cr, res);
-      } catch (err) {
-        handleException(err, cr, label, fallback);
-      }
-    });
+  return async (req, res) => {
+    const cr = new ControllerResponse(req, res);
+    try {
+      await handler(req as R, cr, res);
+    } catch (err) {
+      handleException(err, cr, label, fallback);
+    }
+  };
 }

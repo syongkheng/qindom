@@ -19,8 +19,7 @@ module.exports = {
       min_uptime: "10s",
 
       // Logs. Rotation/retention of these two files is pm2-logrotate's job (a PM2 module configured
-      // on the box with `pm2 set pm2-logrotate:*`); ecosystem files can't set it. qindom's own request
-      // logs (qindom-request-tree/index.<date>.*) are deleted after 7 days by the app (LogRetention.ts).
+      // on the box with `pm2 set pm2-logrotate:*`); ecosystem files can't set it.
       out_file: "/home/ubuntu/.pm2/logs/qindom.out.log",
       error_file: "/home/ubuntu/.pm2/logs/qindom.err.log",
       log_date_format: "YYYY-MM-DD HH:mm:ss",

@@ -9,7 +9,6 @@ import bcrypt from "bcrypt";
 import { IS_DEV } from "../config/env.js";
 import tokenFilterDb from "../config/db/mysql.js";
 import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
-import { RequestLogSearch } from "../utils/logging/RequestLogSearch.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { Time } from "../constants/Time.js";
@@ -33,14 +32,11 @@ import {
   PASSWORD_MAX_BYTES,
   SYSTEM_MAX_LENGTH,
   isStrongPassword,
-  parseRecentLogsLimit,
   validateEmailBody,
   validateLoginBody,
   validatePasswordUpdateBody,
   validatePasswordValidateBody,
   validateRegisterBody,
-  validateRequestIdParam,
-  validateRequestLogListQuery,
   validateTelegramChatIdParam,
   validateTelegramLogToggleBody,
   validateTelegramModuleKeyParam,
@@ -49,7 +45,6 @@ import {
   validateUsername,
   validateVerifyEmailBody,
 } from "./Auth.validator.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // In-process HTTP checks for /auth: the real controller, limiters and MandatoryTokenFilter
 // on a throwaway server, with an in-memory fake DB and stubbed mail / log search / Telegram.
@@ -154,11 +149,6 @@ before(async () => {
   const app = express();
   app.use(express.json());
   app.use(cookieParser());
-  const fakeLogContext: RequestHandler = (req, _res, next) => {
-    req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-    trace.run(req.trace, next);
-  };
-  app.use(fakeLogContext);
   app.use("/auth", createAuthController(db as never));
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -782,8 +772,6 @@ describe("/auth/admin (OWNER only)", () => {
   const routes: ["GET" | "POST", string, unknown?][] = [
     ["GET", "/admin/users"],
     ["POST", "/admin/users/1/roles", { roles: [] }],
-    ["GET", "/admin/recent-request-logs?limit=3"],
-    ["GET", "/admin/request-logs/req_0123456789ab"],
     ["GET", "/admin/telegram-log-subscriptions"],
     ["POST", "/admin/telegram-log-subscriptions/5/auth", { enabled: true }],
   ];
@@ -865,42 +853,6 @@ describe("/auth/admin (OWNER only)", () => {
     assert.equal(deleted.roles, "[]");
   });
 
-  test("GET /admin/recent-request-logs clamps limit to 1..20 (default 3)", async (t) => {
-    const limits: number[] = [];
-    t.mock.method(RequestLogSearch, "recent", (limit: number) => {
-      limits.push(limit);
-      return [{ requestId: "req_0123456789ab", timestamp: "t", method: "GET", path: "/x", statusCode: 200 }];
-    });
-    for (const q of ["", "?limit=abc", "?limit=0", "?limit=-5", "?limit=7", "?limit=500"]) {
-      const res = await get(`/admin/recent-request-logs${q}`, ownerToken);
-      assert.equal(res.status, 200);
-      assert.deepEqual(res.json.data, [
-        { requestId: "req_0123456789ab", timestamp: "t", method: "GET", path: "/x", statusCode: 200 },
-      ]);
-    }
-    assert.deepEqual(limits, [3, 3, 3, 1, 7, 20]);
-  });
-
-  test("GET /admin/request-logs/:requestId: format → 400, no match → 404, match → 200", async (t) => {
-    const searched: string[] = [];
-    t.mock.method(RequestLogSearch, "find", (id: string) => {
-      searched.push(id);
-      return id === "req_abcde" ? [{ raw: "r", requestId: id }] : [];
-    });
-    for (const id of ["req_123", "abc_0123456789ab", "req_0123456789abc", "req_0123456789xz"]) {
-      const res = await get(`/admin/request-logs/${id}`, ownerToken);
-      assert.equal(res.status, 400, id);
-      assert.equal(res.json.data.code, "invalid_request_requestId", id);
-    }
-    const missing = await get("/admin/request-logs/req_0123456789AB", ownerToken);
-    assert.equal(missing.status, 404);
-    assert.equal(missing.json.data.code, "entity_not_found");
-    const ok = await get("/admin/request-logs/req_abcde", ownerToken);
-    assert.equal(ok.status, 200);
-    assert.deepEqual(ok.json.data, [{ raw: "r", requestId: "req_abcde" }]);
-    assert.deepEqual(searched, ["req_0123456789AB", "req_abcde"]);
-  });
-
   test("telegram log subscriptions: list, and toggle with module / chat / enabled checks", async (t) => {
     const matrix = { modules: [{ key: "auth", label: "Auth" }], chats: [] };
     const toggles: unknown[][] = [];
@@ -933,82 +885,6 @@ describe("/auth/admin (OWNER only)", () => {
       toggles.map((args) => args.slice(0, 3)),
       [[5, "auth", false]],
     );
-  });
-
-  test("GET /admin/request-logs and /summary: 401 without a session, 403 for non-owners", async () => {
-    for (const path of ["/admin/request-logs", "/admin/request-logs?status=5xx", "/admin/request-logs/summary"]) {
-      assert.equal((await get(path)).status, 401, path);
-      for (const token of [plainToken, jwtOnlyOwnerToken]) {
-        const res = await get(path, token);
-        assert.equal(res.status, 403, path);
-        assert.equal(res.json.data.code, "forbidden_access", path);
-      }
-    }
-  });
-
-  test("GET /admin/request-logs passes the validated query to the log search and returns its page", async (t) => {
-    const queries: unknown[] = [];
-    const page = {
-      items: [{ requestId: "req_0123456789ab", timestamp: "t", method: "GET", path: "/x", statusCode: 500 }],
-      nextCursor: "2026-12-01:4",
-      retentionDays: 7,
-    };
-    t.mock.method(RequestLogSearch, "list", (query: unknown) => {
-      queries.push(query);
-      return page;
-    });
-
-    const none = await get("/admin/request-logs", ownerToken);
-    assert.equal(none.status, 200);
-    assert.deepEqual(none.json.data, page);
-
-    const full = await get(
-      "/admin/request-logs?status=5xx&date=2026-12-01&method=post&path=%2Ftodo&limit=10&before=2026-12-01:4",
-      ownerToken,
-    );
-    assert.equal(full.status, 200);
-    assert.deepEqual(queries, [
-      {
-        status: "all",
-        date: undefined,
-        method: undefined,
-        pathContains: undefined,
-        limit: undefined,
-        before: undefined,
-      },
-      { status: "5xx", date: "2026-12-01", method: "POST", pathContains: "/todo", limit: 10, before: "2026-12-01:4" },
-    ]);
-  });
-
-  test("GET /admin/request-logs: a malformed field → 400 invalid_request_<field>, search never called", async (t) => {
-    const list = t.mock.method(RequestLogSearch, "list", () => ({ items: [], nextCursor: null, retentionDays: 7 }));
-    for (const [query, code] of [
-      ["status=3xx", "invalid_request_status"],
-      ["status=5XX", "invalid_request_status"],
-      ["status=4xx&status=5xx", "invalid_request_status"],
-      ["date=2026-1-01", "invalid_request_date"],
-      ["date=yesterday", "invalid_request_date"],
-      ["method=TRACE", "invalid_request_method"],
-      [`path=${"a".repeat(201)}`, "invalid_request_path"],
-      ["before=2026-12-01", "invalid_request_before"],
-      ["before=2026-12-01:-1", "invalid_request_before"],
-      ["limit=1&limit=2", "invalid_request_limit"],
-    ]) {
-      const res = await get(`/admin/request-logs?${query}`, ownerToken);
-      assert.equal(res.status, 400, query);
-      assert.equal(res.json.data.code, code, query);
-    }
-    assert.equal(list.mock.callCount(), 0);
-  });
-
-  test("GET /admin/request-logs/summary → the per-day counts (not shadowed by /:requestId)", async (t) => {
-    const summary = [{ date: "2026-12-01", total: 3, clientErrors: 1, serverErrors: 1 }];
-    const find = t.mock.method(RequestLogSearch, "find", () => []);
-    t.mock.method(RequestLogSearch, "summary", () => summary);
-    const res = await get("/admin/request-logs/summary", ownerToken);
-    assert.equal(res.status, 200);
-    assert.deepEqual(res.json.data, summary);
-    assert.equal(find.mock.callCount(), 0);
   });
 });
 
@@ -1105,25 +981,6 @@ describe("Auth validators", () => {
       assert.throws(() => validateUserRolesBody({ roles }), { code: "invalid_request_roles" });
     }
     assert.throws(() => validateTelegramLogToggleBody({ enabled: 1 }), { code: "invalid_request_enabled" });
-    assert.equal(validateRequestIdParam("req_ABCDEF012345"), "req_ABCDEF012345");
-    assert.equal(validateRequestIdParam("req_abcde"), "req_abcde");
-    assert.throws(() => validateRequestIdParam("req_abcdef"), { code: "invalid_request_requestId" });
-  });
-
-  test("parseRecentLogsLimit: default 3, clamped to 1..20", () => {
-    for (const [raw, expected] of [
-      [undefined, 3],
-      ["", 3],
-      ["abc", 3],
-      ["0", 3],
-      ["-4", 1],
-      ["5", 5],
-      ["2.5", 2.5],
-      ["99", 20],
-      [["5", "6"], 3],
-    ] as const) {
-      assert.equal(parseRecentLogsLimit(raw), expected, String(raw));
-    }
   });
 });
 
@@ -1290,67 +1147,5 @@ describe("AuthSessionService.invalidateSession", () => {
     const svc = new AuthSessionService({ update: async () => Promise.reject(new Error("db down")) } as never);
     await svc.invalidateSession("forged");
     await svc.invalidateSession(signToken({ id: 1, username: "u", system: SYSTEM, roles: [], lastLoggedInDt: 0 }));
-  });
-});
-
-describe("validateRequestLogListQuery", () => {
-  test("every field optional: an empty query (or empty strings) → status 'all', the rest undefined", () => {
-    const empty = {
-      status: "all",
-      date: undefined,
-      method: undefined,
-      pathContains: undefined,
-      limit: undefined,
-      before: undefined,
-    };
-    assert.deepEqual(validateRequestLogListQuery({}), empty);
-    assert.deepEqual(
-      validateRequestLogListQuery({ status: "", date: "", method: "", path: "", limit: "", before: "" }),
-      empty,
-    );
-  });
-
-  test("accepts each status class and HTTP method (case-insensitive method, upper-cased)", () => {
-    for (const status of ["all", "4xx", "5xx", "errors"]) {
-      assert.equal(validateRequestLogListQuery({ status }).status, status);
-    }
-    for (const method of ["get", "Post", "OPTIONS", "head", "PUT", "patch", "DELETE"]) {
-      assert.equal(validateRequestLogListQuery({ method }).method, method.toUpperCase());
-    }
-  });
-
-  test("path: up to 200 characters kept as sent; 201 → invalid_request_path", () => {
-    const path = "/x".repeat(100);
-    assert.equal(validateRequestLogListQuery({ path }).pathContains, path);
-    assert.throws(() => validateRequestLogListQuery({ path: path + "y" }), { code: "invalid_request_path" });
-  });
-
-  test("limit is clamped to 1..100; unparseable or 0 falls back to 100", () => {
-    const limitOf = (limit: string) => validateRequestLogListQuery({ limit }).limit;
-    assert.equal(limitOf("25"), 25);
-    assert.equal(limitOf("1"), 1);
-    assert.equal(limitOf("100"), 100);
-    assert.equal(limitOf("5000"), 100);
-    assert.equal(limitOf("-3"), 1);
-    assert.equal(limitOf("abc"), 100);
-    assert.equal(limitOf("0"), 100);
-  });
-
-  test("a non-string field (array / object from the query parser) → invalid_request_<field>", () => {
-    for (const field of ["status", "date", "method", "path", "limit", "before"]) {
-      assert.throws(() => validateRequestLogListQuery({ [field]: ["a", "b"] }), { code: `invalid_request_${field}` });
-      assert.throws(() => validateRequestLogListQuery({ [field]: { x: "1" } }), { code: `invalid_request_${field}` });
-    }
-  });
-
-  test("date and cursor formats", () => {
-    assert.equal(validateRequestLogListQuery({ date: "2026-12-01" }).date, "2026-12-01");
-    assert.equal(validateRequestLogListQuery({ before: "2026-12-01:0" }).before, "2026-12-01:0");
-    for (const date of ["2026-12-1", "20261201", "2026-12-01T00:00", " 2026-12-01"]) {
-      assert.throws(() => validateRequestLogListQuery({ date }), { code: "invalid_request_date" }, date);
-    }
-    for (const before of ["2026-12-01:", ":5", "2026-12-01:1.5", "2026-12-01:5x", "abc"]) {
-      assert.throws(() => validateRequestLogListQuery({ before }), { code: "invalid_request_before" }, before);
-    }
   });
 });

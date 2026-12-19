@@ -1,4 +1,5 @@
-import { test, describe, before, after } from "node:test";
+import { logger } from "../utils/logging/Logger.js";
+import { test, describe, before, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -9,8 +10,6 @@ import express, { Router } from "express";
 import { ControllerResponse, ResponseStatus } from "./responses/ControllerResponse.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { getUser, requireRole, route } from "../utils/RequestUtilities.js";
-import type { RequestTrace } from "../utils/logging/Trace.types.js";
-import { trace } from "../utils/logging/Trace.js";
 import * as publicUuidMigration from "../migrations/20261126000400_make_public_uuids_not_null.js";
 import * as dropMcpMigration from "../migrations/20261126000000_drop_mcp_api_key.js";
 import * as dropHdbMigration from "../migrations/20261126000100_drop_hdb_pphs_tables.js";
@@ -285,9 +284,10 @@ describe("migration 20261125000000_add_analytics_read_key", () => {
 describe("ControllerResponse via route()", () => {
   let server: Server;
   let baseUrl: string;
-  const contexts: RequestTrace[] = [];
+  const errors: string[] = [];
 
   before(async () => {
+    mock.method(logger, "error", (_tag: string, message: string) => errors.push(message));
     const router = Router();
     router.get(
       "/ok",
@@ -322,13 +322,11 @@ describe("ControllerResponse via route()", () => {
 
     const app = express();
     app.use((req, _res, next) => {
-      req.trace = trace.create({ requestId: "req_test", method: "GET", url: req.path, ip: "127.0.0.1" });
-      contexts.push(req.trace);
       const roles = req.headers["x-test-roles"];
       if (typeof roles === "string") {
         req.user = { id: 7, username: "u", system: "s", roles: roles.split(","), lastLoggedInDt: null };
       }
-      trace.run(req.trace, next);
+      next();
     });
     app.use(router);
     await new Promise<void>((resolve) => {
@@ -338,20 +336,20 @@ describe("ControllerResponse via route()", () => {
   });
 
   after(async () => {
+    mock.restoreAll();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
   async function get(path: string, headers: Record<string, string> = {}) {
-    contexts.length = 0;
+    errors.length = 0;
     const res = await fetch(`${baseUrl}${path}`, { headers });
     return { status: res.status, json: (await res.json()) as { code: number; status: string; data: any } };
   }
 
-  test("ok → 200 envelope { code, status: Ok, data } and the response is recorded", async () => {
+  test("ok → 200 envelope { code, status: Ok, data }", async () => {
     const { status, json } = await get("/ok");
     assert.equal(status, 200);
     assert.deepEqual(json, { code: 200, status: ResponseStatus.OK, data: { hello: "world" } });
-    assert.equal(contexts[0].statusCode, 200);
   });
 
   test("typed exception → its status and the registry body", async () => {
@@ -362,12 +360,11 @@ describe("ControllerResponse via route()", () => {
     assert.equal(json.data.message, "Nothing here");
   });
 
-  test("untyped error → 500 Ko with the fallback (non-prd) and the cause in the request tree", async () => {
+  test("untyped error → 500 Ko with the fallback (non-prd) and the cause in the error log", async () => {
     const { status, json } = await get("/boom");
     assert.equal(status, 500);
     assert.deepEqual(json, { code: 500, status: ResponseStatus.KO, data: "Failed to boom" });
-    const rendered = JSON.stringify(contexts[0].events);
-    assert.match(rendered, /db exploded/);
+    assert.match(errors.join(), /db exploded/);
   });
 
   test("requireRole on the plain Request: no user / wrong role → 403, right role → 200", async () => {

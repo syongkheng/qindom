@@ -160,12 +160,6 @@ export class EntityCreationException extends BaseException {
   }
 }
 
-export class EntityUpdateException extends BaseException {
-  constructor(entityName?: string) {
-    super("entity_update_failed", entityName ? `Entity update failed for ${entityName}` : "Entity update failed", 500);
-  }
-}
-
 // ── 502 Bad Gateway ─────────────────────────────────────────────
 
 export class ExternalRequestException extends BaseException {
@@ -192,7 +186,6 @@ export const Exceptions = {
   Unknown: UnknownException,
   Registration: RegistrationException,
   EntityCreation: EntityCreationException,
-  EntityUpdate: EntityUpdateException,
   ExternalRequest: ExternalRequestException,
 } as const;
 

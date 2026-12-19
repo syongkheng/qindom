@@ -9,7 +9,6 @@ import {
   ApplePayRestoredDto,
   ApplePayTransactionDto,
 } from "./ApplePay.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 /**
  * Authenticated web dashboard (mounted under `mw.auth`) for the transactions the Siri
@@ -29,7 +28,7 @@ export default function createApplePayController(db: KnexSqlUtilities): Router {
   router.post(
     "/",
     route("ApplePayController.POST /", "Failed to add transaction", async (req, cr) => {
-      const body = trace.step("VALIDATION", "Request body", () => validateManualTransactionBody(req.body));
+      const body = validateManualTransactionBody(req.body);
       return cr.ok<ApplePayTransactionDto>(await svc.recordManualTransaction(getUser(req).id, body));
     }),
   );
@@ -51,7 +50,7 @@ export default function createApplePayController(db: KnexSqlUtilities): Router {
   router.post(
     "/:transactionId/category",
     route("ApplePayController.POST /:transactionId/category", "Failed to update category", async (req, cr) => {
-      const { category } = trace.step("VALIDATION", "Request body", () => validateCategoryBody(req.body));
+      const { category } = validateCategoryBody(req.body);
       return cr.ok<ApplePayTransactionDto>(
         await svc.updateCategory(getUser(req).id, req.params.transactionId, category),
       );
@@ -61,9 +60,7 @@ export default function createApplePayController(db: KnexSqlUtilities): Router {
   router.post(
     "/card-label/:cardLast4",
     route("ApplePayController.POST /card-label/:cardLast4", "Failed to update card label", async (req, cr) => {
-      const { cardLast4, label } = trace.step("VALIDATION", "Request body", () =>
-        validateCardLabelBody(req.params.cardLast4, req.body),
-      );
+      const { cardLast4, label } = validateCardLabelBody(req.params.cardLast4, req.body);
       return cr.ok<ApplePayCardLabelDto>(await svc.setCardLabel(getUser(req).id, cardLast4, label));
     }),
   );

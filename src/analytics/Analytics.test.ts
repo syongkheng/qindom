@@ -17,7 +17,6 @@ import { AnalyticsAccessService } from "./AnalyticsAccess.service.js";
 import { AnalyticsDashboardService } from "./AnalyticsDashboard.service.js";
 import { parseSummaryHours } from "./Analytics.validator.js";
 import { REPORT_BREAKDOWNS, REPORT_CONTRACT, REPORT_METRICS } from "./Analytics.types.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // AnalyticsSystem/Report/Access/Dashboard service rules on a fake DB, and every /analytics route
 // in-process (real controllers, limiters and MandatoryTokenFilter; fake DB). Nothing leaves the machine.
@@ -153,16 +152,9 @@ describe("AnalyticsSystemService", () => {
     const db = fakeDb();
     seed(db);
     const { systems } = services(db);
-    const ctx = trace.create({ requestId: "test", method: "GET", url: "/", ip: "" });
-    await trace.run(ctx, async () => {
-      assert.equal((await systems.getActive("fndom"))?.key, "fndom");
-      assert.equal((await systems.getActive("fndom"))?.key, "fndom");
-    });
+    assert.equal((await systems.getActive("fndom"))?.key, "fndom");
+    assert.equal((await systems.getActive("fndom"))?.key, "fndom");
     assert.equal(db.calls.filter((c) => c.op === "find").length, 1);
-    assert.deepEqual(
-      ctx.events.map((e) => e.detail),
-      ["cache miss", "cache hit"],
-    );
     // read_key_hash is not selected into the cache
     assert.equal("read_key_hash" in ((await systems.listAdmin())[0] as Row), false);
   });
@@ -465,11 +457,6 @@ describe("HTTP /analytics", () => {
     const app = express();
     app.use(express.json());
     app.use(cookieParser());
-    const fakeLogContext: RequestHandler = (req, _res, next) => {
-      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-      trace.run(req.trace, next);
-    };
-    app.use(fakeLogContext);
     app.use("/analytics", createAnalyticsController(asDb(db)));
     server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));

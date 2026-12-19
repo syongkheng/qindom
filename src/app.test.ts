@@ -7,7 +7,6 @@ import type KnexSqlUtilities from "./utils/KnexSqlUtilities.js";
 import type { CameraService } from "./camera/Camera.service.js";
 import { TelegramLogSubscriptionService } from "./utils/logging/TelegramLogSubscriptionService.js";
 import { logger } from "./utils/logging/Logger.js";
-import { trace } from "./utils/logging/Trace.js";
 
 // The real app (route table, CORS, headers, 404, ErrorHandler) over a fake DB. Nothing leaves the
 // machine: request-log flushes and Telegram target lookups are stubbed, the DB only answers SELECT 1.
@@ -35,7 +34,7 @@ let dev: { server: Server; base: string };
 let prd: { server: Server; base: string };
 
 before(async () => {
-  mock.method(trace, "flush", () => {});
+  mock.method(logger, "info", () => {});
   mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => []);
   mock.method(logger, "error", () => {});
   dev = await listen(false);
@@ -101,8 +100,8 @@ describe("route table + 404", () => {
     assert.equal(((await locked.json()) as { status: string }).status, "token_invalid");
   });
 
-  test("auth presets still apply (e.g. /budget without a cookie → 401 token_invalid)", async () => {
-    const res = await fetch(`${dev.base}/budget`, { headers: UA });
+  test("auth presets still apply (e.g. /applepay without a cookie → 401 token_invalid)", async () => {
+    const res = await fetch(`${dev.base}/applepay`, { headers: UA });
     assert.equal(res.status, 401);
     assert.equal(((await res.json()) as { status: string }).status, "token_invalid");
   });
@@ -166,7 +165,7 @@ describe("CORS", () => {
   });
 
   test("preflight from an allowed origin → 204 on any path, before the rate limiter", async () => {
-    const res = await fetch(`${dev.base}/budget/1/update`, {
+    const res = await fetch(`${dev.base}/applepay/1/update`, {
       method: "OPTIONS",
       headers: { Origin: ALLOWED, "Access-Control-Request-Method": "POST" },
     });
@@ -177,7 +176,7 @@ describe("CORS", () => {
   });
 
   test("preflight from a foreign origin → 403", async () => {
-    const res = await fetch(`${dev.base}/budget`, {
+    const res = await fetch(`${dev.base}/applepay`, {
       method: "OPTIONS",
       headers: { Origin: FOREIGN, "Access-Control-Request-Method": "POST" },
     });

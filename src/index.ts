@@ -8,8 +8,6 @@ import { initializeDatabase } from "./config/db/mysql.js";
 import { createApp } from "./app.js";
 import { toMessage } from "./utils/ErrorUtilities.js";
 import { getJwtSecret } from "./token/Token.service.js";
-import { setupTelegramLogSender } from "./utils/logging/TelegramLogSender.js";
-import { startLogRetention } from "./utils/logging/LogRetention.js";
 import { initTgBot } from "./tgbot/TgBot.bot.js";
 import { CameraService } from "./camera/Camera.service.js";
 import { CameraRelay } from "./camera/Camera.relay.js";
@@ -23,7 +21,7 @@ const LOG_TAG = "server";
 // Log-and-continue backstop for errors that escape every handler while serving (see config/crashGuard.ts).
 installCrashGuard();
 
-/** Boot order: env (first import) → JWT secret / ALLOWED_ORIGINS → DB → app (routes, 404, ErrorHandler) → listen (log sender + retention) → camera WS → Telegram. */
+/** Boot order: env (first import) → JWT secret / ALLOWED_ORIGINS → DB → app (routes, 404, ErrorHandler) → listen → camera WS → Telegram. */
 async function startServer() {
   getJwtSecret(); // fail fast at boot (PM2 restart loop → deploy health check fails) if JWT_SECRET is missing
   const port = Number(process.env.PORT) || DEFAULT_PORT;
@@ -40,10 +38,6 @@ async function startServer() {
   const server = app.listen(port, () => {
     logger.info(LOG_TAG, `Server started on port: ${port}`);
     logger.info(LOG_TAG, `Environment: ${APP_ENV} (env file: ${ENV_FILE})`);
-    // The Telegram error-log sender doesn't need the bot, so it starts on its own.
-    setupTelegramLogSender();
-    // Request logs are kept 7 days: prune now, then hourly
-    startLogRetention();
     // From here on the crash guard also alerts the subscribed chats (prd + bot token only, deduplicated).
     setupCrashAlerts(db);
     // Telegram bot polling is the only place a new admin's chat_id is captured (/start, for

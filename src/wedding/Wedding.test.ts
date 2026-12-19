@@ -25,7 +25,6 @@ import { parseUserAgent, renderVisitMessage, WeddingVisitNotifier } from "./Wedd
 import { WeddingRsvpBody } from "./Wedding.types.js";
 import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { trace } from "../utils/logging/Trace.js";
 
 // ── Nothing leaves the machine ────────────────────────────────────────────────
 // Tests load no env file; pin these so a value exported in the shell can't trigger a real send.
@@ -547,10 +546,6 @@ describe("HTTP /wedding", () => {
   before(async () => {
     const app = express();
     app.use(express.json());
-    app.use((req, _res, next) => {
-      req.trace = trace.create({ requestId: "test", method: req.method, url: req.originalUrl, ip: "127.0.0.1" });
-      trace.run(req.trace, next);
-    });
     app.use("/wedding", createWeddingController(db));
     server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
