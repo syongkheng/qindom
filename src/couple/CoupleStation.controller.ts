@@ -1,5 +1,11 @@
 import { NextFunction, Request, Response, Router } from "express";
-import { coupleStationAuthLimiter, coupleStationLimiter, STATION_TOKEN_HEADER } from "../middlewares/RateLimiter.js";
+import { Exceptions } from "../exceptions/AppExceptions.js";
+import {
+  countAsFailedAttempt,
+  coupleStationAuthLimiter,
+  coupleStationLimiter,
+  STATION_TOKEN_HEADER,
+} from "../middlewares/RateLimiter.js";
 import { route } from "../utils/RequestUtilities.js";
 import { CoupleBigDayService, StationContext } from "./CoupleBigDay.service.js";
 import { StationGuestDto, StationGuestListDto, StationSessionDto } from "./Couple.types.js";
@@ -25,6 +31,8 @@ export default function createCoupleStationController(bigDay: CoupleBigDayServic
         req.station = await bigDay.authenticate(req.get(STATION_TOKEN_HEADER));
         next();
       } catch (err) {
+        // Only a missing/unknown/revoked token (403 forbidden_access) feeds the guessing limiter, not a locked feature.
+        if (err instanceof Exceptions.ForbiddenAccess) countAsFailedAttempt(res);
         next(err);
       }
     },

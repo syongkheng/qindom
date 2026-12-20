@@ -40,6 +40,14 @@ function wrapDbError(method: string, operation: string, error: unknown): Error {
 class KnexSqlUtilities {
   constructor(private knex: Knex) {}
 
+  /**
+   * Runs `work` in one transaction: every statement made through the `trx` it receives commits together,
+   * and any throw rolls all of them back (the error is rethrown untouched). Use `trx`, never `this`, inside.
+   */
+  async transaction<T>(work: (trx: KnexSqlUtilities) => Promise<T>): Promise<T> {
+    return this.knex.transaction((t) => work(new KnexSqlUtilities(t)));
+  }
+
   // CREATE
   async insert<T = any, R = T>(table: string, data: Partial<T>): Promise<R> {
     try {

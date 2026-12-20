@@ -87,7 +87,7 @@ export function toWeddingDto(row: ITB_COUPLE_WEDDING, entitlements: CoupleEntitl
     themeAccent: row.theme_accent,
     content: parseSiteContent(row.site_content),
     isPublished: toBool(row.is_published),
-    hideFooterBadge: toBool(row.hide_footer_badge),
+    hideFooterBadge: toBool(row.hide_footer_badge) && entitlements.bigDayPass,
     entitlements,
     createdAt: Number(row.created_dt),
     updatedAt: toNumberOrNull(row.updated_dt),

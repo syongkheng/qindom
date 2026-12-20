@@ -96,18 +96,21 @@ export class CoupleSeatingService {
       }
     }
 
-    // The version bump is the guard: of two racing saves with the same version only one updates a row.
+    // One transaction: a failure part-way rolls the version bump back too, so the client's retry still has
+    // the version it loaded (G8). The version bump is the guard: of two racing saves only one updates a row.
     const now = this.now();
-    const guard = await this.db.raw(
-      `UPDATE ${COUPLE_WEDDING_TABLE}
-          SET seating_version = seating_version + 1, seating_settings = ?, updated_dt = ?
-        WHERE id = ? AND seating_version = ? AND record_status = ?`,
-      [JSON.stringify(body.settings), now, wedding.id, body.version, RecordStatus.ACTIVE],
-    );
-    if (affectedRows(guard) === 0) throw new Exceptions.SeatingVersionConflict();
-
-    const tableIds = await this.saveTables(wedding, body.tables, existingTables, now);
-    await this.saveAssignments(wedding.id, body.assignments, tableIds);
+    await this.db.transaction(async (trx) => {
+      const tx = new CoupleSeatingService(trx, this.weddings, () => now);
+      const guard = await trx.raw(
+        `UPDATE ${COUPLE_WEDDING_TABLE}
+            SET seating_version = seating_version + 1, seating_settings = ?, updated_dt = ?
+          WHERE id = ? AND seating_version = ? AND record_status = ?`,
+        [JSON.stringify(body.settings), now, wedding.id, body.version, RecordStatus.ACTIVE],
+      );
+      if (affectedRows(guard) === 0) throw new Exceptions.SeatingVersionConflict();
+      const tableIds = await tx.saveTables(wedding, body.tables, existingTables, now);
+      await tx.saveAssignments(wedding.id, body.assignments, tableIds);
+    });
     return this.buildPlan(await this.weddings.reload(wedding.id));
   }
 

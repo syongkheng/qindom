@@ -27,6 +27,8 @@ export function countAsFailedAttempt(res: Response): void {
 const isSuccessfulRequest = (_req: Request, res: Response) =>
   res.statusCode < MIN_FAILED_STATUS && res.locals.failedAttempt !== true;
 
+const isNotFlagged = (_req: Request, res: Response) => res.locals.failedAttempt !== true;
+
 interface LimiterConfig {
   windowMs: number;
   /** Requests allowed per key per window. */
@@ -35,6 +37,8 @@ interface LimiterConfig {
   message: string;
   /** Count only failed requests (status >= 400, or flagged with `countAsFailedAttempt`). */
   skipSuccessfulRequests?: boolean;
+  /** Count only requests flagged with `countAsFailedAttempt`, whatever the status (implies `skipSuccessfulRequests`). */
+  onlyFlagged?: boolean;
   keyGenerator?: Options["keyGenerator"];
 }
 
@@ -52,13 +56,14 @@ const limiter = ({
   limit,
   message,
   skipSuccessfulRequests = false,
+  onlyFlagged = false,
   keyGenerator = clientIpKey,
 }: LimiterConfig) =>
   rateLimit({
     windowMs,
     limit,
-    skipSuccessfulRequests,
-    requestWasSuccessful: isSuccessfulRequest,
+    skipSuccessfulRequests: skipSuccessfulRequests || onlyFlagged,
+    requestWasSuccessful: onlyFlagged ? isNotFlagged : isSuccessfulRequest,
     keyGenerator,
     standardHeaders: false,
     legacyHeaders: false,
@@ -229,11 +234,15 @@ export const coupleStationLimiter = limiter({
   message: "Too many requests. Please slow down.",
 });
 
-/** /couple-site/station/*: failed answers (bad/revoked token, locked feature) per IP, so tokens can't be guessed. */
+/**
+ * /couple-site/station/*: only token failures (missing, unknown or revoked, flagged by the station auth
+ * middleware) per IP, so tokens can't be guessed. Other 4xx (a mis-scanned QR, a bad count) don't count:
+ * every usher at a venue shares one IP.
+ */
 export const coupleStationAuthLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,
   limit: 20,
-  skipSuccessfulRequests: true,
+  onlyFlagged: true,
   message: "Too many failed attempts. Please try again in 15 minutes.",
 });
 

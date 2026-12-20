@@ -205,6 +205,7 @@ export interface CoupleGuestSummaryDto {
   babyChairs: number;
   responseRate: number | null;
   dietary: CoupleCountDto[];
+  /** Parties that have not declined, by side: its sum can be below `parties.total`. */
   bySide: CoupleCountDto[];
   seating: { tableCount: number; totalSeats: number; seatedPeople: number; unseatedAttendingPeople: number };
   checkIn: { arrivedPeople: number; arrivedParties: number; expectedPeople: number };
@@ -368,6 +369,7 @@ export interface CoupleAngbaoCountedBody {
 export interface CoupleReconciliationDto {
   totalRecordedCents: number;
   envelopes: number;
+  /** Total recorded ÷ envelopes (one envelope per party), not per person. */
   averagePerGuestCents: number | null;
   checkedInWithoutAngbao: number;
   bySide: {

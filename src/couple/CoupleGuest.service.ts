@@ -314,7 +314,11 @@ export class CoupleGuestService {
     if (existing.length + toCreate.length > MAX_GUESTS_PER_WEDDING)
       throw new Exceptions.InvalidRequest("guests", "limit");
 
-    for (const guest of toCreate) await this.insertGuest(wedding.id, guest, GuestSource.IMPORT);
+    // All or nothing: a DB failure part-way (or two rows sharing a phone) leaves no partial import.
+    await this.db.transaction(async (trx) => {
+      const tx = new CoupleGuestService(trx, this.weddings, this.now, this.newInviteCode);
+      for (const guest of toCreate) await tx.insertGuest(wedding.id, guest, GuestSource.IMPORT);
+    });
     return { created: toCreate.length, skipped: skippedRows.length, skippedRows };
   }
 

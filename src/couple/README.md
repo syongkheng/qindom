@@ -31,7 +31,7 @@ Backend for the Twofold wedding product (frontend `../wedding-welfare`). The con
 
 ### PDPA purge (hand-run only)
 
-`npx tsx scripts/purge-couple-guests.ts --dry-run` lists what would go; without the flag it deletes. For each wedding with `event_start_dt` older than 183 days and no `purged_dt`, in this order:
+`npx tsx scripts/purge-couple-guests.ts --dry-run` lists what would go; without the flag it deletes. For each wedding with no `purged_dt` that is due (any `record_status`, deleted weddings included): `event_start_dt` older than 183 days; or, with no event date, `COALESCE(updated_dt, created_dt)` older than 183 days; or deleted more than 183 days ago. In this order:
 
 ```sql
 DELETE FROM tb_couple_rsvp_submission WHERE wedding_id = ?;
@@ -42,7 +42,7 @@ DELETE FROM tb_analytics_event WHERE `system` = 'couple-site' AND JSON_UNQUOTE(J
 UPDATE tb_couple_wedding SET purged_dt = ?, angbao_counted = '{}', seating_version = seating_version + 1 WHERE id = ?;
 ```
 
-Then `DELETE FROM tb_couple_interest WHERE notified_dt IS NOT NULL AND notified_dt < now - 30 days`. Weddings without an event date are never purged. Run it against the server only with the owner's say-so.
+Then `DELETE FROM tb_couple_interest WHERE notified_dt IS NOT NULL AND notified_dt < now - 30 days`. Guests soft-deleted more than 183 days ago (`record_status = 'D'`, by `updated_dt`) are hard-deleted too, with their submissions. Run it against the server only with the owner's say-so.
 
 ### Owner configuration
 

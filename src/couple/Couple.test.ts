@@ -4,6 +4,7 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { CoupleGuestService, summariseGuests } from "./CoupleGuest.service.js";
 import { CoupleOrderService, canTransition, renderOrderNotice } from "./CoupleOrder.service.js";
 import { CoupleSeatingService, seatingWarnings } from "./CoupleSeating.service.js";
+import { CouplePurgeService } from "./CouplePurge.service.js";
 import { CoupleWeddingService, entitlementsFromOrders, isRsvpOpen } from "./CoupleWedding.service.js";
 import { reconcileAngbao } from "./CoupleBigDay.service.js";
 import { topReferrers } from "./CoupleAnalytics.service.js";
@@ -48,6 +49,16 @@ function fakeDb(tables: Record<string, Row[]> = {}, raw: (sql: string, args: unk
     },
     async raw(sql: string, args: unknown[] = []) {
       return raw(sql, args);
+    },
+    /** Rolls every table back to its state at entry when `work` throws. */
+    async transaction<T>(work: (trx: unknown) => Promise<T>): Promise<T> {
+      const snapshot = Object.fromEntries(Object.entries(tables).map(([k, v]) => [k, v.map((r) => ({ ...r }))]));
+      try {
+        return await work(db);
+      } catch (err) {
+        for (const k of Object.keys(tables)) tables[k].splice(0, tables[k].length, ...(snapshot[k] ?? []));
+        throw err;
+      }
     },
   };
   return { db: db as never, tables };
@@ -214,6 +225,31 @@ describe("seating", () => {
     );
   });
 
+  test("a failure mid-save rolls back: the seating version is unchanged (G8)", async () => {
+    const t = fakeDb({ tb_couple_wedding: [wedding()], tb_couple_guest: [guest()] }, (sql) => {
+      if (sql.includes("seating_version = seating_version + 1")) {
+        t.tables.tb_couple_wedding[0].seating_version += 1; // the guard succeeded...
+        return { affectedRows: 1 };
+      }
+      if (sql.includes("CASE uuid")) throw new Error("connection lost"); // ...then the plan write fails
+      return [];
+    });
+    const svc = new CoupleSeatingService(t.db, new CoupleWeddingService(t.db));
+    await assert.rejects(
+      svc.update(7, "w-1", {
+        version: 3,
+        settings: { babyChairTakesSeat: false },
+        tables: [
+          { id: "t-1", label: "1", name: null, shape: "round", capacity: 8, x: 0, y: 0, rotation: 0, sortOrder: 0 },
+        ],
+        assignments: { "g-1": "t-1" },
+      } as never),
+      /connection lost/,
+    );
+    assert.equal(t.tables.tb_couple_wedding[0].seating_version, 3);
+    assert.equal(t.tables.tb_couple_table?.length ?? 0, 0);
+  });
+
   test("a declined guest can't be assigned a table", async () => {
     const svc = seating([guest({ status: "declined" })]);
     await assert.rejects(
@@ -373,9 +409,12 @@ describe("orders", () => {
     assert.equal(fresh.sent.length, 1);
   });
 
-  test("a domain held by another wedding can't be ordered", async () => {
+  test("a domain held by another wedding is 400 invalid_request_domain on order", async () => {
     const { svc } = build([], [wedding(), wedding({ id: 2, uuid: "w-2", user_id: 8, custom_domain: "amy.com" })]);
-    await assert.rejects(svc.create(7, "w-1", { product: "custom_domain", domain: "amy.com" } as never));
+    await assert.rejects(
+      svc.create(7, "w-1", { product: "custom_domain", domain: "amy.com" } as never),
+      (err: { code: string }) => err.code === "invalid_request_domain",
+    );
   });
 
   test("the order notice escapes user text", () => {
@@ -424,5 +463,48 @@ describe("big day and analytics helpers", () => {
     assert.equal(starts.length, 3);
     assert.equal(starts[2], Date.UTC(2026, 11, 21, 16, 0)); // 22 Dec 00:00 SGT
     assert.equal(starts[1] - starts[0], 86_400_000);
+  });
+});
+
+describe("PDPA purge", () => {
+  const run = async (dryRun: boolean) => {
+    const calls: { sql: string; args: unknown[] }[] = [];
+    const t = fakeDb({}, (sql, args) => {
+      calls.push({ sql, args });
+      if (sql.startsWith("SELECT * FROM tb_couple_wedding"))
+        return [wedding({ id: 9, uuid: "w-9", record_status: "D" })];
+      if (sql.includes("COUNT(*)")) return [{ n: 2 }];
+      return { affectedRows: 1 };
+    });
+    const analytics = { deleteEventsByProperty: async () => 5 } as never;
+    const result = await new CouplePurgeService(t.db, analytics, () => NOW).run(dryRun);
+    return { calls, result };
+  };
+
+  test("the due query has no record_status = 'A' filter and covers undated and deleted weddings", async () => {
+    const { calls } = await run(true);
+    const due = calls[0];
+    assert.doesNotMatch(due.sql, /record_status = 'A'/);
+    assert.match(due.sql, /event_start_dt IS NULL AND COALESCE\(updated_dt, created_dt\) < \?/);
+    assert.match(due.sql, /record_status = \? AND COALESCE/);
+    assert.ok(due.args.includes("D"));
+    const cutoff = NOW - 183 * 86_400_000;
+    assert.deepEqual(
+      due.args.filter((a) => typeof a === "number"),
+      [cutoff, cutoff, cutoff],
+    );
+  });
+
+  test("a dry run deletes nothing; a real run removes guests, soft-deleted guests and stamps purged_dt", async () => {
+    const dry = await run(true);
+    assert.ok(!dry.calls.some((c) => /^(DELETE|UPDATE)/.test(c.sql)));
+    assert.equal(dry.result.weddings[0].guests, 2);
+
+    const real = await run(false);
+    const sql = real.calls.map((c) => c.sql).join("\n");
+    assert.match(sql, /DELETE FROM tb_couple_guest WHERE wedding_id = \?/);
+    assert.match(sql, /DELETE FROM tb_couple_guest WHERE record_status = \? AND COALESCE/);
+    assert.match(sql, /SET purged_dt = \?/);
+    assert.equal(real.result.weddings[0].analyticsEvents, 5);
   });
 });

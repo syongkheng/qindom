@@ -320,7 +320,7 @@ export class CoupleOrderService {
     );
     if (hasOpenOrder) throw new Exceptions.InvalidRequest("orders", "limit");
     if (body.product === ProductKey.CUSTOM_DOMAIN)
-      await this.assertDomainFree(body.domain as string, wedding.id as number);
+      await this.assertDomainFree(body.domain as string, wedding.id as number, true);
 
     for (let attempt = 1; ; attempt++) {
       try {
@@ -351,13 +351,15 @@ export class CoupleOrderService {
   }
 
   /** A domain already held by another active wedding can't be ordered or activated. */
-  private async assertDomainFree(domain: string, weddingId: number): Promise<void> {
+  private async assertDomainFree(domain: string, weddingId: number, onCreate = false): Promise<void> {
     const holder = await this.db.findOne<ITB_COUPLE_WEDDING>(
       COUPLE_WEDDING_TABLE,
       { custom_domain: domain, record_status: RecordStatus.ACTIVE },
       ["id"],
     );
     if (holder && holder.id !== weddingId) {
+      // Ordering: a bad value for the domain field (400). Activating: a state conflict (409).
+      if (onCreate) throw new Exceptions.InvalidRequest("domain", "format");
       throw new Exceptions.InvalidStatusTransition("This domain is already in use by another wedding.");
     }
   }

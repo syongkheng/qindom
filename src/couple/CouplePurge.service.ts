@@ -28,12 +28,15 @@ export interface PurgedWeddingDto {
 export interface CouplePurgeResultDto {
   dryRun: boolean;
   weddings: PurgedWeddingDto[];
+  /** Soft-deleted guests of weddings that were not themselves purged this run. */
+  deletedGuests: number;
   interestRows: number;
 }
 
 /**
  * PDPA retention (contract G5): guest data is hard-deleted ~6 months (183 days) after the wedding, and
- * "notify me" emails 30 days after the owner announced the product. Run by hand (`scripts/purge-couple-guests.ts`).
+ * "notify me" emails 30 days after the owner announced the product. Dated weddings go 183 days after the event;
+ * undated ones 183 days after `updated_dt` (else `created_dt`); deleted weddings 183 days after the deletion. Run by hand (`scripts/purge-couple-guests.ts`).
  * The wedding row, site content and orders stay: only personal data goes.
  */
 export class CouplePurgeService {
@@ -45,13 +48,21 @@ export class CouplePurgeService {
 
   async run(dryRun: boolean): Promise<CouplePurgeResultDto> {
     const now = this.now();
+    const eventCutoff = now - PURGE_AFTER_EVENT_MS;
+    // Soft-deleted weddings are included: "deleted" only hides data, the purge is what removes it.
     const due = await this.db.raw<ITB_COUPLE_WEDDING[]>(
       `SELECT * FROM ${COUPLE_WEDDING_TABLE}
-        WHERE record_status = ? AND purged_dt IS NULL AND event_start_dt IS NOT NULL AND event_start_dt < ?`,
-      [RecordStatus.ACTIVE, now - PURGE_AFTER_EVENT_MS],
+        WHERE purged_dt IS NULL AND (
+              (event_start_dt IS NOT NULL AND event_start_dt < ?)
+           OR (event_start_dt IS NULL AND COALESCE(updated_dt, created_dt) < ?)
+           OR (record_status = ? AND COALESCE(updated_dt, created_dt) < ?))`,
+      [eventCutoff, eventCutoff, RecordStatus.DELETED, eventCutoff],
     );
     const weddings: PurgedWeddingDto[] = [];
     for (const wedding of due) weddings.push(await this.purgeWedding(wedding, dryRun, now));
+
+    // Guests the couple deleted from a wedding that is still live: removed once the same retention has passed.
+    const deletedGuests = await this.purgeDeletedGuests(dryRun, eventCutoff);
 
     const cutoff = now - INTEREST_RETENTION_AFTER_NOTIFIED_MS;
     const interestRows = dryRun
@@ -68,7 +79,25 @@ export class CouplePurgeService {
             cutoff,
           ]),
         );
-    return { dryRun, weddings, interestRows };
+    return { dryRun, weddings, deletedGuests, interestRows };
+  }
+
+  private async purgeDeletedGuests(dryRun: boolean, cutoff: number): Promise<number> {
+    const where = `record_status = ? AND COALESCE(updated_dt, created_dt) < ?`;
+    const bindings = [RecordStatus.DELETED, cutoff];
+    if (dryRun) {
+      const rows = await this.db.raw<{ n: number | string }[]>(
+        `SELECT COUNT(*) AS n FROM ${COUPLE_GUEST_TABLE} WHERE ${where}`,
+        bindings,
+      );
+      return Number(rows[0]?.n ?? 0);
+    }
+    await this.db.raw(
+      `DELETE FROM ${COUPLE_RSVP_SUBMISSION_TABLE}
+        WHERE guest_id IN (SELECT id FROM (SELECT id FROM ${COUPLE_GUEST_TABLE} WHERE ${where}) AS gone)`,
+      bindings,
+    );
+    return affectedRows(await this.db.raw(`DELETE FROM ${COUPLE_GUEST_TABLE} WHERE ${where}`, bindings));
   }
 
   private async purgeWedding(wedding: ITB_COUPLE_WEDDING, dryRun: boolean, now: number): Promise<PurgedWeddingDto> {
