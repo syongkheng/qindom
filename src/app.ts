@@ -24,6 +24,8 @@ import createTgBotController from "./tgbot/TgBot.controller.js";
 import createSsApplePayControllerV2 from "./siri-shortcut/ApplePay.v2.controller.js";
 import createSsApiKeyController from "./ss-api-key/SsApiKey.controller.js";
 import createWeddingController from "./wedding/Wedding.controller.js";
+import createCoupleDashboardController from "./couple/CoupleDashboard.controller.js";
+import createCoupleSiteController from "./couple/CoupleSite.controller.js";
 import createCameraController from "./camera/Camera.controller.js";
 import createContactController from "./contact/Contact.controller.js";
 import createDebugController from "./debug/Debug.controller.js";
@@ -63,6 +65,8 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/v2/ss", mw.ssKey, createSsApplePayControllerV2(db)],
     ["/ss-key", mw.auth, createSsApiKeyController(db)],
     ["/wedding", mw.std, createWeddingController(db)],
+    ["/couple", mw.auth, createCoupleDashboardController(db)], // couple login; /couple/admin/* is OWNER-only
+    ["/couple-site", mw.coupleSitePublic, createCoupleSiteController(db)], // public sites, RSVP, usher stations
     ["/camera", mw.std, createCameraController(cameraService)], // auth per route
     // fndom contact form (relayed to Telegram)
     ["/contact", mw.contactPublic, createContactController(db)],
