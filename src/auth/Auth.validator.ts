@@ -1,6 +1,7 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
 import { TELEGRAM_LOG_MODULE_KEYS } from "../utils/logging/TelegramLogModules.js";
+import { Systems } from "../constants/Systems.js";
 import { isValidRole } from "./Permission.js";
 import {
   AuthEmailBody,
@@ -17,7 +18,7 @@ const OTP_REGEX = /^\d{6}$/;
 
 // Systems new accounts may be created under. Login/verify don't check this so
 // rows created before the allowlist existed keep working.
-const REGISTER_SYSTEMS = ["fnd"];
+const REGISTER_SYSTEMS: string[] = [Systems.FNDOM, Systems.COUPLE];
 
 // tb_aa_auth_user column widths (initial schema): username VARCHAR(64), email VARCHAR(255), `system` VARCHAR(256).
 export const USERNAME_MIN_LENGTH = 3;

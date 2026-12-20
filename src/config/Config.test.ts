@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import db from "./db/mysql.js";
 import { DB_PORT, readDbConnection } from "./db/connection.js";
 import { EventEmitter } from "node:events";
-import { createCorsOptions, parseAllowedOrigins, requireAllowedOrigins } from "./cors.js";
+import { createCorsOptions, isOriginInList, parseAllowedOrigins, requireAllowedOrigins } from "./cors.js";
 import { CRASH_GUARD_TAG, describeCrash, installCrashGuard } from "./crashGuard.js";
 import {
   alertCrash,
@@ -594,5 +594,30 @@ describe("crash alerts (X1): edge cases", () => {
     installCrashGuard(target, (_tag, message) => logged.push(message));
     assert.doesNotThrow(() => target.emit("uncaughtException", new Error("early boot")));
     assert.equal(logged.length, 1);
+  });
+});
+
+describe("isOriginInList (wildcard origins)", () => {
+  const list = ["https://app.example.com", "https://*.example.com", "http://*.localhost:5173"];
+
+  test("exact entries match exactly", () => {
+    assert.equal(isOriginInList("https://app.example.com", ["https://app.example.com"]), true);
+    assert.equal(isOriginInList("https://other.example.com", ["https://app.example.com"]), false);
+  });
+
+  test("a wildcard matches exactly one DNS label with the same scheme and port", () => {
+    assert.equal(isOriginInList("https://amy-and-ben.example.com", list), true);
+    assert.equal(isOriginInList("http://amy.localhost:5173", list), true);
+    assert.equal(isOriginInList("http://amy.localhost:3000", list), false);
+    assert.equal(isOriginInList("http://amy.example.com", list), false);
+  });
+
+  test("a wildcard rejects the bare host, nested labels and look-alike hosts", () => {
+    assert.equal(isOriginInList("https://example.com", ["https://*.example.com"]), false);
+    assert.equal(isOriginInList("https://a.b.example.com", ["https://*.example.com"]), false);
+    assert.equal(isOriginInList("https://evilexample.com", ["https://*.example.com"]), false);
+    assert.equal(isOriginInList("https://example.com.evil.com", ["https://*.example.com"]), false);
+    assert.equal(isOriginInList("https://.example.com", ["https://*.example.com"]), false);
+    assert.equal(isOriginInList("https://-a.example.com", ["https://*.example.com"]), false);
   });
 });

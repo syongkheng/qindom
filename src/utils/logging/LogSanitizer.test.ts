@@ -119,3 +119,10 @@ describe("logger (PM2 lines)", () => {
     assert.ok(lines[0].endsWith("SMTP 550 for a****@example.com, otp=[Redacted]"), lines[0]);
   });
 });
+
+describe("station token header", () => {
+  test("x-station-token values are redacted wherever they appear in text", () => {
+    const out = sanitizeText("headers: x-station-token: AbCdEf0123456789_-xyz, accept: json");
+    assert.ok(!out.includes("AbCdEf0123456789"), out);
+  });
+});

@@ -4,13 +4,14 @@ The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware sta
 
 Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add per-route `MandatoryTokenFilter` / `OptionalTokenFilter` / limiters only when some of their routes need them.
 
-| Preset           | Chain                                                               | Used by                           |
-| ---------------- | ------------------------------------------------------------------- | --------------------------------- |
-| `mw.pub`         | RestRequestLogger                                                   | (no route today)                  |
-| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, analytics, …) |
-| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (applepay, camera, …) |
-| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)       |
-| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`              |
+| Preset                | Chain                                                               | Used by                           |
+| --------------------- | ------------------------------------------------------------------- | --------------------------------- |
+| `mw.pub`              | RestRequestLogger                                                   | (no route today)                  |
+| `mw.std`              | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, analytics, …) |
+| `mw.auth`             | … → MandatoryTokenFilter                                            | JWT routers (applepay, camera, …) |
+| `mw.ssKey`            | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)       |
+| `mw.coupleSitePublic` | RestRequestLogger → RequestHeaderFilter → coupleSiteLimiter         | `/couple-site/*`                  |
+| `mw.housePublic`      | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`              |
 
 ---
 
@@ -54,23 +55,28 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the header is missing), no `RateLimit-*` headers (they reveal the library and the quotas); a 429 is the standard envelope `{ code: 429, status: "TooManyRequestsException", data: { code: "too_many_requests", message } }` plus `Retry-After` (seconds). "Failures only" limiters count responses with status ≥ 400, plus 200s a handler flags with `countAsFailedAttempt(res)` (a wrong password on `/auth/password/validate`).
 
-| Limiter                  | Limit / window | Notes                                                                                 |
-| ------------------------ | -------------- | ------------------------------------------------------------------------------------- |
-| `globalLimiter`          | 100 / 1 min    | every route                                                                           |
-| `loginLimiter`           | 10 / 15 min    |                                                                                       |
-| `preflightLimiter`       | 30 / 15 min    | `/auth/preflight` (account existence)                                                 |
-| `passwordCheckLimiter`   | 10 / 15 min    | failures only, keyed on `req.user.id`; `/auth/password/validate` + `/update` share it |
-| `registerLimiter`        | 5 / 1 h        |                                                                                       |
-| `verifyEmailLimiter`     | 10 / 15 min    |                                                                                       |
-| `resendVerifyLimiter`    | 3 / 15 min     |                                                                                       |
-| `adminLimiter`           | 60 / 15 min    | auth + analytics admin                                                                |
-| `weddingRsvpLimiter`     | 10 / 15 min    |                                                                                       |
-| `houseViewLimiter`       | 60 / 1 min     |                                                                                       |
-| `analyticsLimiter`       | 120 / 1 min    |                                                                                       |
-| `analyticsReportLimiter` | 30 / 1 min     |                                                                                       |
-| `cameraRegisterLimiter`  | 30 / 1 h       |                                                                                       |
-| `cameraClaimIpLimiter`   | 10 / 15 min    | failures only                                                                         |
-| `cameraClaimUserLimiter` | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
+| Limiter                    | Limit / window | Notes                                                                                 |
+| -------------------------- | -------------- | ------------------------------------------------------------------------------------- |
+| `globalLimiter`            | 100 / 1 min    | every route                                                                           |
+| `loginLimiter`             | 10 / 15 min    |                                                                                       |
+| `preflightLimiter`         | 30 / 15 min    | `/auth/preflight` (account existence)                                                 |
+| `passwordCheckLimiter`     | 10 / 15 min    | failures only, keyed on `req.user.id`; `/auth/password/validate` + `/update` share it |
+| `registerLimiter`          | 5 / 1 h        |                                                                                       |
+| `verifyEmailLimiter`       | 10 / 15 min    |                                                                                       |
+| `resendVerifyLimiter`      | 3 / 15 min     |                                                                                       |
+| `adminLimiter`             | 60 / 15 min    | auth + analytics admin                                                                |
+| `weddingRsvpLimiter`       | 10 / 15 min    |                                                                                       |
+| `coupleSiteLimiter`        | 120 / 1 min    | public Twofold sites                                                                  |
+| `coupleRsvpLimiter`        | 20 / 15 min    | `POST /couple-site/sites/:slug/rsvp`                                                  |
+| `coupleInterestLimiter`    | 5 / 15 min     | `POST /couple-site/interest`                                                          |
+| `coupleStationLimiter`     | 300 / 1 min    | keyed on the SHA-256 of `x-station-token` (not the IP)                                |
+| `coupleStationAuthLimiter` | 20 / 15 min    | failures only (bad station tokens)                                                    |
+| `houseViewLimiter`         | 60 / 1 min     |                                                                                       |
+| `analyticsLimiter`         | 120 / 1 min    |                                                                                       |
+| `analyticsReportLimiter`   | 30 / 1 min     |                                                                                       |
+| `cameraRegisterLimiter`    | 30 / 1 h       |                                                                                       |
+| `cameraClaimIpLimiter`     | 10 / 15 min    | failures only                                                                         |
+| `cameraClaimUserLimiter`   | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
 
 Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs, limit })` is a small synchronous fixed-window counter with the same key (X-Real-IP, IPv6 /56, socket address): `allow(req)` counts the attempt and returns whether it is within the limit. Used for `/camera/ws/phone`: `CAMERA_PHONE_UPGRADE_LIMIT` 60 per `CAMERA_PHONE_UPGRADE_WINDOW_MS` 15 min → 429 on the upgrade before any DB lookup.
 

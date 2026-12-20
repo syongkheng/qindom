@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator, Options } from "express-rate-limit";
 import { Time } from "../constants/Time.js";
+import { sha256Hex } from "../utils/HashUtilities.js";
 
 /**
  * Key limiters by the real client IP. nginx sets X-Real-IP to $remote_addr, so
@@ -194,6 +195,46 @@ export const contactLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,
   limit: 3,
   message: "Too many messages. Please try again in 15 minutes.",
+});
+
+/** Header carrying an usher station's token (never in a path, so it never reaches the request log). */
+export const STATION_TOKEN_HEADER = "x-station-token";
+
+/** All of `/couple-site` (public Twofold sites, RSVP, usher stations). */
+export const coupleSiteLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 120,
+  message: "Too many requests. Please slow down.",
+});
+
+/** POST /couple-site/sites/:slug/rsvp: anyone can overwrite a reply, so submissions are capped per IP. */
+export const coupleRsvpLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 20,
+  message: "Too many RSVP submissions. Please try again in 15 minutes.",
+});
+
+/** POST /couple-site/interest: every new row sends a Telegram notice to the owner. */
+export const coupleInterestLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 5,
+  message: "Too many requests. Please try again in 15 minutes.",
+});
+
+/** /couple-site/station/*: per station token (hashed), so one busy station can't starve another. */
+export const coupleStationLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 300,
+  keyGenerator: (req: Request) => `couple-station:${sha256Hex(String(req.headers[STATION_TOKEN_HEADER] ?? ""))}`,
+  message: "Too many requests. Please slow down.",
+});
+
+/** /couple-site/station/*: failed answers (bad/revoked token, locked feature) per IP, so tokens can't be guessed. */
+export const coupleStationAuthLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  message: "Too many failed attempts. Please try again in 15 minutes.",
 });
 
 // ── Raw WebSocket upgrades ───────────────────────────────────────────────────
