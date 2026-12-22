@@ -14,6 +14,7 @@ import {
   COUPLE_TABLE_TABLE,
   COUPLE_WEDDING_TABLE,
   DEFAULT_MAX_PARTY_SIZE,
+  DELETED_MARK,
 } from "./Couple.constants.js";
 import {
   CoupleDeletedDto,
@@ -28,7 +29,9 @@ import {
 } from "./Couple.types.js";
 import {
   DEFAULT_SITE_CONTENT,
+  ANONYMOUS_GUEST,
   activeRow,
+  anonymousSlug,
   duplicateKeyName,
   parseRsvpSettings,
   parseSiteContent,
@@ -45,15 +48,19 @@ const OPEN_ORDER_STATUSES: string[] = [OrderStatus.REQUESTED, OrderStatus.PAID];
 
 type EntitlementOrder = Pick<ITB_COUPLE_ORDER, (typeof ENTITLEMENT_COLUMNS)[number]>;
 
+const PASS_PRODUCTS: readonly string[] = [ProductKey.BIG_DAY_PASS, ProductKey.GRAND_PASS, ProductKey.LUXURY_PASS];
+
 /** Active, unexpired orders → what the wedding has unlocked. Exported pure for tests. */
 export function entitlementsFromOrders(orders: EntitlementOrder[], now: number): CoupleEntitlementsDto {
   const live = orders.filter(
     (o) => o.status === OrderStatus.ACTIVE && (o.expires_dt === null || Number(o.expires_dt) > now),
   );
   const domainOrder = live.find((o) => o.product === ProductKey.CUSTOM_DOMAIN && o.domain);
+  // Every paid tier unlocks the big-day tools and stationery; the higher ones add services done by hand.
+  const hasPass = live.some((o) => PASS_PRODUCTS.includes(o.product));
   return {
-    bigDayPass: live.some((o) => o.product === ProductKey.BIG_DAY_PASS),
-    stationeryPack: live.some((o) => o.product === ProductKey.STATIONERY_PACK),
+    bigDayPass: hasPass,
+    stationeryPack: hasPass || live.some((o) => o.product === ProductKey.STATIONERY_PACK),
     customDomain: domainOrder
       ? { domain: domainOrder.domain as string, expiresAt: toNumberOrNull(domainOrder.expires_dt) }
       : null,
@@ -281,8 +288,11 @@ export class CoupleWeddingService {
   }
 
   /**
-   * Deletes the wedding, its tables, guests and stations (soft); open orders are cancelled. No transaction
-   * helper exists (G8): the wedding row goes last, so a failure part-way leaves a retryable wedding.
+   * Deletes the wedding, its tables, guests and stations (soft); open orders are cancelled. Every
+   * value that names a person (the couple, guests, ushers, table names, venue, domain, site text) is
+   * overwritten as it goes, so what stays is counts, dates and public ids that lead to nobody.
+   * No transaction helper exists (G8): the wedding row goes last, so a failure part-way leaves a
+   * retryable wedding.
    */
   async delete(userId: number, weddingUuid: string, confirmSlug: string): Promise<CoupleDeletedDto> {
     const row = await this.loadOwned(userId, weddingUuid);
@@ -291,9 +301,14 @@ export class CoupleWeddingService {
     const now = this.now();
     const gone = { record_status: RecordStatus.DELETED, updated_dt: now };
     const scope = { wedding_id: row.id, record_status: RecordStatus.ACTIVE };
+    const everyRow = { wedding_id: row.id };
+    // Guests and tables deleted earlier are wiped too; a guest deleted on its own already is.
     await this.db.update<ITB_COUPLE_GUEST>(COUPLE_GUEST_TABLE, scope, { ...gone, table_id: null });
+    await this.db.update<ITB_COUPLE_GUEST>(COUPLE_GUEST_TABLE, everyRow, ANONYMOUS_GUEST);
     await this.db.update<ITB_COUPLE_TABLE>(COUPLE_TABLE_TABLE, scope, gone);
+    await this.db.update<ITB_COUPLE_TABLE>(COUPLE_TABLE_TABLE, everyRow, { name: null });
     await this.db.update<ITB_COUPLE_STATION>(COUPLE_STATION_TABLE, scope, { ...gone, revoked_dt: now });
+    await this.db.update<ITB_COUPLE_STATION>(COUPLE_STATION_TABLE, everyRow, { name: DELETED_MARK });
     for (const status of OPEN_ORDER_STATUSES) {
       await this.db.update<ITB_COUPLE_ORDER>(
         COUPLE_ORDER_TABLE,
@@ -301,9 +316,24 @@ export class CoupleWeddingService {
         { status: OrderStatus.CANCELLED, cancelled_dt: now, updated_dt: now },
       );
     }
+    // Orders stay as the payment record (product, amount, PayNow reference); the domain and note go.
+    await this.db.update<ITB_COUPLE_ORDER>(COUPLE_ORDER_TABLE, everyRow, { domain: null, note: null });
     await this.db.update<ITB_COUPLE_WEDDING>(COUPLE_WEDDING_TABLE, activeRow(row.id), {
       ...gone,
       seating_version: row.seating_version + 1,
+      slug: anonymousSlug(row.uuid),
+      partner_one_name: DELETED_MARK,
+      partner_two_name: DELETED_MARK,
+      partner_one_name_zh: null,
+      partner_two_name_zh: null,
+      venue_name: null,
+      venue_address: null,
+      venue_map_url: null,
+      banquet_notes: null,
+      rsvp_settings: "{}",
+      site_content: JSON.stringify(DEFAULT_SITE_CONTENT),
+      angbao_counted: "{}",
+      custom_domain: null,
     });
     return { deleted: 1 };
   }
@@ -324,6 +354,17 @@ export class CoupleWeddingService {
     });
     if (!row) throw new Exceptions.NotFound("Site not found");
     return row;
+  }
+
+  /** The public id of the active wedding at `slug` (published or not), for log lines; null when none. */
+  async publicIdBySlug(slug: string | null): Promise<string | null> {
+    if (!slug) return null;
+    const row = await this.db.findOne<ITB_COUPLE_WEDDING>(
+      COUPLE_WEDDING_TABLE,
+      { slug, record_status: RecordStatus.ACTIVE },
+      ["uuid"],
+    );
+    return row?.uuid ?? null;
   }
 
   async publicSite(slug: string | null): Promise<CoupleSiteDto> {

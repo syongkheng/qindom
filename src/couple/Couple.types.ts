@@ -34,9 +34,11 @@ export type AngbaoMethod = (typeof AngbaoMethod)[keyof typeof AngbaoMethod];
 export const OrderStatus = { REQUESTED: "requested", PAID: "paid", ACTIVE: "active", CANCELLED: "cancelled" } as const;
 export type OrderStatus = (typeof OrderStatus)[keyof typeof OrderStatus];
 
-// Frontend pricing.ts ids: bigDay ↔ big_day_pass, customDomain ↔ custom_domain, stationery ↔ stationery_pack
+// Frontend pricing.ts ids: bigDay ↔ big_day_pass, grand ↔ grand_pass, luxury ↔ luxury_pass, customDomain ↔ custom_domain, stationery ↔ stationery_pack
 export const ProductKey = {
   BIG_DAY_PASS: "big_day_pass",
+  GRAND_PASS: "grand_pass",
+  LUXURY_PASS: "luxury_pass",
   CUSTOM_DOMAIN: "custom_domain",
   STATIONERY_PACK: "stationery_pack",
 } as const;
@@ -61,7 +63,11 @@ export interface CoupleSiteContentDto {
   dressCode: string | null;
   faq: CoupleFaqItemDto[];
   rsvpNote: string | null;
+  /** How to address each partner. Null when not told. */
+  partnerOneTitle: CouplePartnerTitle | null;
+  partnerTwoTitle: CouplePartnerTitle | null;
 }
+export type CouplePartnerTitle = "Mr" | "Ms";
 export interface CoupleRsvpSettingsDto {
   askDietary: boolean;
   askSide: boolean;

@@ -15,6 +15,7 @@ import {
   CoupleOrderBody,
   CoupleOrderStatusBody,
   CoupleRsvpBody,
+  CouplePartnerTitle,
   CoupleRsvpSettingsDto,
   CoupleSeatingSettingsDto,
   CoupleSeatingUpdateBody,
@@ -273,6 +274,12 @@ function arrayOf<T>(value: unknown, field: string, max: number, parse: (item: un
   return value.map((item, i) => parse(item, `${field}[${i}]`));
 }
 
+function partnerTitle(value: unknown, field: string): CouplePartnerTitle | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (value !== "Mr" && value !== "Ms") throw new Exceptions.InvalidRequest(field, "format");
+  return value;
+}
+
 function parseSiteContent(value: unknown, field: string): CoupleSiteContentDto {
   const o = asObject(value, field);
   const content: CoupleSiteContentDto = {
@@ -296,6 +303,8 @@ function parseSiteContent(value: unknown, field: string): CoupleSiteContentDto {
       };
     }),
     rsvpNote: V.optionalText(o.rsvpNote, `${field}.rsvpNote`, RSVP_NOTE_MAX_LENGTH),
+    partnerOneTitle: partnerTitle(o.partnerOneTitle, `${field}.partnerOneTitle`),
+    partnerTwoTitle: partnerTitle(o.partnerTwoTitle, `${field}.partnerTwoTitle`),
   };
   // tb_couple_wedding.site_content is MEDIUMTEXT; 64 KB keeps one site small.
   if (Buffer.byteLength(JSON.stringify(content), "utf8") > MAX_SITE_CONTENT_BYTES) {

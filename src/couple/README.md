@@ -29,6 +29,11 @@ Backend for the Twofold wedding product (frontend `../wedding-welfare`). The con
 - A couple-side walk-in (needs Big Day Pass) is attending but not auto-checked-in; a station walk-in is checked in at once. `averagePerGuestCents` is per envelope.
 - Reserved slugs extend the contract list with `fndom`, `jessikheng`, `dental-directory`, `camera`, `analytics`.
 
+### Personal data: deletion and logs
+
+- **Deleting anonymises.** Rows are soft-deleted (`record_status = 'D'`) and, in the same call, every value that identifies a person is overwritten, following handySG: a guest's name becomes `DELETED_MARK` (`!deleted`, a value no form accepts) and party names, email, phone, group, dietary notes, answers, message and usher names go (`ANONYMOUS_GUEST`). Deleting a wedding does that for all its guests (earlier deleted ones too), wipes the couple's names, venue, site text, RSVP settings and counted angbao, swaps the slug for `deleted-<uuid without dashes>` and drops the custom domain; table names and station names go, and orders keep only product, amount and PayNow reference. Counts, dates and RSVP submissions (which hold no personal data) stay.
+- **Logs name nobody.** `sanitizePath` redacts `/couple-site/sites/<slug>`, `/sites/by-domain/<host>` and `/invites|passes/<code>`; the public router looks up the wedding by slug (`router.param("slug")`) and the request line ends `ref=wedding:<uuid>`. Telegram order notices show product, amount, order and wedding uuids and the PayNow reference; "notify me" notices show the product and source, never the email.
+
 ### PDPA purge (hand-run only)
 
 `npx tsx scripts/purge-couple-guests.ts --dry-run` lists what would go; without the flag it deletes. For each wedding with no `purged_dt` that is due (any `record_status`, deleted weddings included): `event_start_dt` older than 183 days; or, with no event date, `COALESCE(updated_dt, created_dt)` older than 183 days; or deleted more than 183 days ago. In this order:

@@ -36,6 +36,7 @@ import {
 import {
   affectedRows,
   duplicateKeyName,
+  ANONYMOUS_GUEST,
   parseJson,
   parseRsvpSettings,
   parseSeatingSettings,
@@ -371,19 +372,20 @@ export class CoupleGuestService {
     return this.toDto(await this.loadGuest(wedding.id, guestUuid));
   }
 
+  /** Soft-deletes the guest and overwrites everything that identifies them (`ANONYMOUS_GUEST`). */
   async delete(userId: number, weddingUuid: string, guestUuid: string): Promise<CoupleDeletedDto> {
     const wedding = await this.weddings.loadOwned(userId, weddingUuid);
     const row = await this.loadGuest(wedding.id, guestUuid);
     await this.db.update<ITB_COUPLE_GUEST>(
       COUPLE_GUEST_TABLE,
       { id: row.id, wedding_id: wedding.id, record_status: RecordStatus.ACTIVE },
-      { record_status: RecordStatus.DELETED, table_id: null, updated_dt: this.now() },
+      { ...ANONYMOUS_GUEST, record_status: RecordStatus.DELETED, table_id: null, updated_dt: this.now() },
     );
     if (row.table_id !== null) await this.weddings.bumpSeatingVersion(wedding.id);
     return { deleted: 1 };
   }
 
-  /** Every id must be a guest of this wedding (else 403, nothing written). */
+  /** As `delete`, for many. Every id must be a guest of this wedding (else 403, nothing written). */
   async bulkDelete(userId: number, weddingUuid: string, guestUuids: string[]): Promise<CoupleDeletedDto> {
     const wedding = await this.weddings.loadOwned(userId, weddingUuid);
     const rows = await this.db.find<ITB_COUPLE_GUEST>(
@@ -397,10 +399,12 @@ export class CoupleGuestService {
 
     const ids = targets.map((t) => (t as ITB_COUPLE_GUEST).id);
     const placeholders = ids.map(() => "?").join(", ");
+    const wipe = Object.entries(ANONYMOUS_GUEST);
     const result = await this.db.raw(
-      `UPDATE ${COUPLE_GUEST_TABLE} SET record_status = ?, table_id = NULL, updated_dt = ?
+      `UPDATE ${COUPLE_GUEST_TABLE} SET record_status = ?, table_id = NULL, updated_dt = ?,
+          ${wipe.map(([column]) => `${column} = ?`).join(", ")}
         WHERE wedding_id = ? AND record_status = ? AND id IN (${placeholders})`,
-      [RecordStatus.DELETED, this.now(), wedding.id, RecordStatus.ACTIVE, ...ids],
+      [RecordStatus.DELETED, this.now(), ...wipe.map(([, value]) => value), wedding.id, RecordStatus.ACTIVE, ...ids],
     );
     if (targets.some((t) => (t as ITB_COUPLE_GUEST).table_id !== null)) {
       await this.weddings.bumpSeatingVersion(wedding.id);

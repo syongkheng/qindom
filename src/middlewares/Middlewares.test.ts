@@ -13,7 +13,7 @@ import { clientIp, getApiKeyUserId } from "../utils/RequestUtilities.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { mw } from "./presets.js";
-import { RestRequestLogger } from "./RestRequestLogger.js";
+import { RestRequestLogger, setLogRef } from "./RestRequestLogger.js";
 import { RequestHeaderFilter } from "./RequestHeaderFilter.js";
 import { MandatoryTokenFilter, OptionalTokenFilter, resolveSessionUser } from "./TokenFilter.js";
 import { ErrorHandler } from "./ErrorHandler.js";
@@ -170,6 +170,11 @@ function buildApp() {
       throw new Exceptions.NotFound("Nope");
     }),
   );
+
+  app.get("/couple-site/sites/:slug", RestRequestLogger, (_req, res) => {
+    setLogRef(res, "wedding:w-uuid");
+    res.status(200).json({});
+  });
 
   // Everything else: RestRequestLogger alone, no body parser (req.body stays undefined).
   app.all("/{*path}", RestRequestLogger, (req, res) => {
@@ -645,6 +650,12 @@ describe("RestRequestLogger", () => {
     const post = await withLog(() => postJson("/raw/anything", { apiKey: "ss_secret" }));
     assert.ok(!post.log.line.includes("ss_secret"));
     assert.ok(!post.log.line.includes("apiKey"));
+  });
+
+  test("a couple slug is redacted and the line names the wedding by its public id", async () => {
+    const { log } = await withLog(() => request("GET", "/couple-site/sites/amy-and-ben"));
+    assert.match(log.line, / GET \/couple-site\/sites\/\[Redacted\] ref=wedding:w-uuid 200 /);
+    assert.ok(!log.line.includes("amy"));
   });
 
   test("a registry error code is part of the line", async () => {

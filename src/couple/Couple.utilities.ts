@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { ITB_COUPLE_GUEST } from "../models/databases/tb_couple_guest.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
-import { CODE_ALPHABET } from "./Couple.constants.js";
+import { CODE_ALPHABET, DELETED_MARK } from "./Couple.constants.js";
 import { CoupleRsvpSettingsDto, CoupleSeatingSettingsDto, CoupleSiteContentDto, GuestStatus } from "./Couple.types.js";
 import { DEFAULT_RSVP_SETTINGS } from "./Couple.validator.js";
 import { DEFAULT_TABLE_CAPACITY } from "./Couple.constants.js";
@@ -17,6 +17,8 @@ export const DEFAULT_SITE_CONTENT: CoupleSiteContentDto = {
   dressCode: null,
   faq: [],
   rsvpNote: null,
+  partnerOneTitle: null,
+  partnerTwoTitle: null,
 };
 
 export const DEFAULT_SEATING_SETTINGS: CoupleSeatingSettingsDto = {
@@ -100,3 +102,24 @@ export const forbidden = () => new Exceptions.ForbiddenAccess("Forbidden");
 export const toBool = (value: number | boolean | null | undefined): boolean => value === 1 || value === true;
 export const toNumberOrNull = (value: number | string | null | undefined): number | null =>
   value === null || value === undefined ? null : Number(value);
+
+/**
+ * Guest columns that identify someone, as they are once the guest (or the whole wedding) is deleted.
+ * The row stays, so counts and RSVP history still add up, but nothing in it leads back to a person.
+ */
+export const ANONYMOUS_GUEST = {
+  name: DELETED_MARK,
+  party_names: "[]",
+  email: null,
+  phone: null,
+  group_name: null,
+  dietary_tags: "[]",
+  dietary_notes: null,
+  custom_answer: null,
+  message: null,
+  checked_in_by: null,
+  angbao_recorded_by: null,
+} as const;
+
+/** A deleted wedding's slug: the public id without dashes, so the couple's names leave the row too (fits VARCHAR(40)). */
+export const anonymousSlug = (uuid: string): string => `deleted-${uuid.replace(/-/g, "")}`.slice(0, 40);

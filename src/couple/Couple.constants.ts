@@ -10,6 +10,12 @@ export const COUPLE_STATION_TABLE = "tb_couple_station";
 export const COUPLE_ORDER_TABLE = "tb_couple_order";
 export const COUPLE_INTEREST_TABLE = "tb_couple_interest";
 
+/**
+ * What a deleted person's text becomes (as handySG's `!deleted` password). No form accepts a value
+ * starting with "!", so it can never be mistaken for, or collide with, real data.
+ */
+export const DELETED_MARK = "!deleted";
+
 /** The `tb_analytics_system` key every couple site reports under (seeded by migration 20261221000100). */
 export const COUPLE_ANALYTICS_SYSTEM = "couple-site";
 /** Event property that ties an analytics event to a wedding (`CoupleSiteDto.weddingId`). */
@@ -96,7 +102,9 @@ export const CUSTOM_DOMAIN_TERM_MS = 365 * Time.DAY_MS;
  * `pricing.ts`). Keep in sync with wedding-welfare `src/config/pricing.ts`.
  */
 export const ORDER_PRICE_CENTS: Record<ProductKey, number> = {
-  [ProductKey.BIG_DAY_PASS]: 4900,
+  [ProductKey.BIG_DAY_PASS]: 3800,
+  [ProductKey.GRAND_PASS]: 6800,
+  [ProductKey.LUXURY_PASS]: 8800,
   [ProductKey.CUSTOM_DOMAIN]: 3000,
   [ProductKey.STATIONERY_PACK]: 1900,
 };

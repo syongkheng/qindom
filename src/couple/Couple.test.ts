@@ -2,12 +2,13 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { CoupleGuestService, summariseGuests } from "./CoupleGuest.service.js";
-import { CoupleOrderService, canTransition, renderOrderNotice } from "./CoupleOrder.service.js";
+import { CoupleOrderService, canTransition, renderInterestNotice, renderOrderNotice } from "./CoupleOrder.service.js";
 import { CoupleSeatingService, seatingWarnings } from "./CoupleSeating.service.js";
 import { CouplePurgeService } from "./CouplePurge.service.js";
 import { CoupleWeddingService, entitlementsFromOrders, isRsvpOpen } from "./CoupleWedding.service.js";
 import { reconcileAngbao } from "./CoupleBigDay.service.js";
 import { topReferrers } from "./CoupleAnalytics.service.js";
+import { OrderStatus, ProductKey } from "./Couple.types.js";
 import { dailyRange } from "../analytics/AnalyticsDashboard.service.js";
 import {
   normalisePhone,
@@ -352,6 +353,80 @@ describe("guests and the public RSVP", () => {
   });
 });
 
+describe("deleting removes personal data", () => {
+  const build = (tables: Record<string, Row[]>) => {
+    const t = fakeDb(tables, () => ({ affectedRows: 1 }));
+    const weddings = new CoupleWeddingService(t.db, () => NOW);
+    return { weddings, guests: new CoupleGuestService(t.db, weddings, () => NOW), tables: t.tables };
+  };
+  const personal = {
+    name: "Lim Ah Kow",
+    party_names: '["Lim Ah Kow","Mdm Tan"]',
+    email: "lim@example.com",
+    phone: "91234567",
+  };
+
+  test("a deleted guest keeps its row but nothing that identifies them", async () => {
+    const { guests, tables } = build({ tb_couple_wedding: [wedding()], tb_couple_guest: [guest(personal)] });
+    await guests.delete(7, "w-1", "g-1");
+    const row = tables.tb_couple_guest[0];
+    assert.equal(row.record_status, "D");
+    assert.equal(row.name, "!deleted");
+    assert.equal(row.party_names, "[]");
+    assert.equal(row.email, null);
+    assert.equal(row.phone, null);
+  });
+
+  test("bulk delete wipes the same columns in its UPDATE", async () => {
+    let sent: { sql: string; args: unknown[] } | null = null;
+    const t = fakeDb({ tb_couple_wedding: [wedding()], tb_couple_guest: [guest(personal)] }, (sql, args) => {
+      sent = { sql, args };
+      return { affectedRows: 1 };
+    });
+    const weddings = new CoupleWeddingService(t.db, () => NOW);
+    await new CoupleGuestService(t.db, weddings, () => NOW).bulkDelete(7, "w-1", ["g-1"]);
+    const { sql, args } = sent as unknown as { sql: string; args: unknown[] };
+    for (const column of ["name = ?", "phone = ?", "email = ?", "party_names = ?"])
+      assert.ok(sql.includes(column), column);
+    assert.ok(args.includes("!deleted"));
+  });
+
+  test("a deleted wedding loses the couple's names, slug, domain, site text and every guest's details", async () => {
+    const { weddings, tables } = build({
+      tb_couple_wedding: [
+        wedding({
+          uuid: "0f1e2d3c-aaaa-bbbb-cccc-1234567890ab",
+          partner_one_name: "Amy",
+          partner_two_name: "Ben",
+          custom_domain: "amyandben.com",
+          venue_name: "Raffles",
+        }),
+      ],
+      tb_couple_guest: [guest(personal), guest({ ...personal, id: 2, uuid: "g-2", record_status: "D" })],
+      tb_couple_station: [{ id: 1, wedding_id: 1, name: "Auntie May", record_status: "A" }],
+      tb_couple_table: [{ id: 1, wedding_id: 1, label: "T1", name: "Tan family", record_status: "A" }],
+      tb_couple_order: [
+        { id: 1, wedding_id: 1, status: "active", domain: "amyandben.com", note: "Amy", record_status: "A" },
+      ],
+    });
+    await weddings.delete(7, "0f1e2d3c-aaaa-bbbb-cccc-1234567890ab", "amy-and-ben");
+    const w = tables.tb_couple_wedding[0];
+    assert.equal(w.record_status, "D");
+    assert.equal(w.slug, "deleted-0f1e2d3caaaabbbbcccc1234567890ab");
+    assert.ok(w.slug.length <= 40);
+    assert.deepEqual(
+      [w.partner_one_name, w.partner_two_name, w.custom_domain, w.venue_name],
+      ["!deleted", "!deleted", null, null],
+    );
+    assert.ok(!w.site_content.includes("Amy"));
+    for (const g of tables.tb_couple_guest)
+      assert.deepEqual([g.name, g.phone, g.record_status], ["!deleted", null, "D"]);
+    assert.equal(tables.tb_couple_station[0].name, "!deleted");
+    assert.equal(tables.tb_couple_table[0].name, null);
+    assert.deepEqual([tables.tb_couple_order[0].domain, tables.tb_couple_order[0].note], [null, null]);
+  });
+});
+
 describe("orders", () => {
   test("status transitions: requested → paid → active, anything → cancelled but never back", () => {
     assert.equal(canTransition("requested", "paid"), true);
@@ -417,9 +492,13 @@ describe("orders", () => {
     );
   });
 
-  test("the order notice escapes user text", () => {
-    const html = renderOrderNotice(order({ note: "<b>hi</b>" }) as never, "amy");
-    assert.ok(!html.includes("<b>hi</b>"));
+  test("Telegram notices name nobody: public ids only, no note, domain, slug or email", () => {
+    const html = renderOrderNotice(order({ note: "for Amy Tan", domain: "amyandben.com" }) as never, "w-1");
+    assert.match(html, /w-1/);
+    assert.match(html, /o-1/);
+    for (const personal of ["Amy", "amyandben", "amy-and-ben"]) assert.ok(!html.includes(personal), personal);
+    const interest = renderInterestNotice("custom_domain", "pricing");
+    assert.ok(!interest.includes("@"));
   });
 });
 
@@ -507,4 +586,12 @@ describe("PDPA purge", () => {
     assert.match(sql, /SET purged_dt = \?/);
     assert.equal(real.result.weddings[0].analyticsEvents, 5);
   });
+});
+
+test("every paid tier unlocks the big-day tools and stationery", () => {
+  for (const product of [ProductKey.BIG_DAY_PASS, ProductKey.GRAND_PASS, ProductKey.LUXURY_PASS]) {
+    const got = entitlementsFromOrders([{ product, status: OrderStatus.ACTIVE, expires_dt: null, domain: null }], 1);
+    assert.equal(got.bigDayPass, true);
+    assert.equal(got.stationeryPack, true);
+  }
 });

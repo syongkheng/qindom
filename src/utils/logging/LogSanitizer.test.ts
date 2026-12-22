@@ -95,6 +95,21 @@ describe("sanitizePath", () => {
     assert.equal(sanitizePath("/x/alice%40example.com"), "/x/a****@example.com");
   });
 
+  test("couple site slugs, custom domains and invite or pass codes never reach a log line", () => {
+    assert.equal(sanitizePath("/couple-site/sites/amy-and-ben"), "/couple-site/sites/[Redacted]");
+    assert.equal(sanitizePath("/couple-site/sites/amy-and-ben/rsvp"), "/couple-site/sites/[Redacted]/rsvp");
+    assert.equal(
+      sanitizePath("/couple-site/sites/amy-and-ben/invites/ABCD2345"),
+      "/couple-site/sites/[Redacted]/invites/[Redacted]",
+    );
+    assert.equal(
+      sanitizePath("/couple-site/sites/Amy-And-Ben/passes/ABCD2345"),
+      "/couple-site/sites/[Redacted]/passes/[Redacted]",
+    );
+    assert.equal(sanitizePath("/couple-site/sites/by-domain/amyandben.com"), "/couple-site/sites/by-domain/[Redacted]");
+    assert.equal(sanitizePath("/couple-site/interest"), "/couple-site/interest");
+  });
+
   test("similar but different paths are left alone", () => {
     for (const path of ["/house/share", "/house/view/", "/house/viewer/abc"]) assert.equal(sanitizePath(path), path);
   });

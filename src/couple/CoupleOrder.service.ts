@@ -72,24 +72,25 @@ export function toOrderDto(row: ITB_COUPLE_ORDER): CoupleOrderDto {
   };
 }
 
-/** Telegram HTML for a new order. Every user-supplied value is escaped. */
-export function renderOrderNotice(order: ITB_COUPLE_ORDER, weddingSlug: string): string {
-  const lines = [
+/**
+ * Telegram HTML for a new order. Telegram is a third party, so the notice names nobody: it carries
+ * public ids and the PayNow reference, and the owner admin (`/couple/admin`) shows the rest.
+ */
+export function renderOrderNotice(order: ITB_COUPLE_ORDER, weddingUuid: string): string {
+  return [
     "🧾 <b>New Twofold order</b>",
     `Product: <b>${escapeTelegramHtml(order.product)}</b> (S$${(order.amount_cents / 100).toFixed(2)})`,
-    `Site: <code>${escapeTelegramHtml(weddingSlug)}</code>`,
-    order.domain ? `Domain: <code>${escapeTelegramHtml(order.domain)}</code>` : "",
-    order.note ? `Note: ${escapeTelegramHtml(order.note)}` : "",
+    `Order: <code>${escapeTelegramHtml(order.uuid)}</code>`,
+    `Wedding: <code>${escapeTelegramHtml(weddingUuid)}</code>`,
     `PayNow reference: <code>${escapeTelegramHtml(order.payment_reference)}</code>`,
-  ];
-  return lines.filter(Boolean).join("\n");
+  ].join("\n");
 }
 
-export function renderInterestNotice(email: string, product: string, source: string | null): string {
+/** Telegram HTML for a "notify me" sign-up. The email stays in the database, never in the chat. */
+export function renderInterestNotice(product: string, source: string | null): string {
   return [
     "🔔 <b>Twofold: notify me</b>",
     `Product: <b>${escapeTelegramHtml(product)}</b>`,
-    `Email: ${escapeTelegramHtml(email)}`,
     source ? `From: ${escapeTelegramHtml(source)}` : "",
   ]
     .filter(Boolean)
@@ -144,7 +145,7 @@ export class CoupleOrderService {
   async create(userId: number, weddingUuid: string, body: CoupleOrderBody): Promise<CoupleOrderDto> {
     const wedding = await this.weddings.loadOwned(userId, weddingUuid);
     const row = await this.insertOrder(wedding, userId, body, `user:${userId}`);
-    void this.notify(renderOrderNotice(row, wedding.slug));
+    void this.notify(renderOrderNotice(row, wedding.uuid));
     return toOrderDto(row);
   }
 
@@ -204,7 +205,7 @@ export class CoupleOrderService {
       if (duplicateKeyName(err) === INTEREST_KEY) return registered; // lost a race with the same tap
       throw err;
     }
-    void this.notify(renderInterestNotice(body.email, body.product, body.source ?? null));
+    void this.notify(renderInterestNotice(body.product, body.source ?? null));
     return registered;
   }
 
