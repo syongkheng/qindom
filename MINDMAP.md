@@ -19,7 +19,7 @@ Express 5 + TypeScript + MySQL (db `wuxi`) via Knex. Native ESM (`"type": "modul
 ## Middleware stack (global → route-level)
 
 1. **CORS** (`ALLOWED_ORIGINS`, `config/cors.ts`; methods `GET,POST,OPTIONS` (DELETE dropped 2026-11-26); boot fails if `ALLOWED_ORIGINS` is empty/blank; foreign origin → registry `ForbiddenAccess` 403), security headers (nosniff, X-Frame DENY, no-referrer, HSTS in prd).
-2. **globalLimiter** 100 req/min/IP. All limiters (`RateLimiter.ts`, one `limiter({...})` factory; table in `src/middlewares/README.md`) key on `X-Real-IP` (set by nginx; no `trust proxy`). Safe because port 3000 is reachable only via nginx, nginx only via Cloudflare (security group), and nginx's realip config takes the client IP from `CF-Connecting-IP` only when the connection comes from a Cloudflare range. If that realip file is removed, users share buckets per Cloudflare edge IP.
+2. **globalLimiter** 100 req/min/IP (public `/guestbook/*` skips it: its own venue-sized limiters). All limiters (`RateLimiter.ts`, one `limiter({...})` factory; table in `src/middlewares/README.md`) key on `X-Real-IP` (set by nginx; no `trust proxy`). Safe because port 3000 is reachable only via nginx, nginx only via Cloudflare (security group), and nginx's realip config takes the client IP from `CF-Connecting-IP` only when the connection comes from a Cloudflare range. If that realip file is removed, users share buckets per Cloudflare edge IP.
 3. cookieParser, `express.json` 5MB, urlencoded.
 4. **RestRequestLogger** — sets `req.requestId` + `X-Request-Id` and on `finish` logs one line: `requestId METHOD path status [errorCode] Nms ip` (never bodies or query strings), and sends the same line to Telegram. Suppression of non-error traffic only (4xx/5xx always alert) via `TELEGRAM_SILENT_ROUTES` and per-(chat, module) toggles in `tb_telegram_log_subscription` (fan-out to every active `tb_telegram_admin` chat; admin matrix at fndom `/admin/telegram-log-subscriptions`, SYSTEM_R5; 30s cache; module key via `TelegramLogModules.ts`, which covers every Express prefix in app.ts, test-enforced). Errors behind a 500 are logged with their stack by `ControllerResponse.ko`.
 5. **Redaction** (`utils/logging/LogSanitizer.ts`): every `logger.*` line passes `sanitizeText` (secrets → `[Redacted]`; emails, phones, NRIC masked; IPs kept); `sanitizePath` drops the query string and masks house share tokens and card digits.
@@ -49,6 +49,8 @@ Express 5 + TypeScript + MySQL (db `wuxi`) via Knex. Native ESM (`"type": "modul
 | /wedding                               | std                                                                    | RSVP                                                                        |
 | /camera                                | std + per-route JWT                                                    | camera relay REST (register public + limited; claim/list/delete JWT)        |
 | /contact                               | public (`mw.contactPublic`: logger + RHF; `contactLimiter` 3/15min/IP) | fndom privacy-page contact form → Telegram                                  |
+| /guestbook/admin                       | JWT + SYSTEM_R5 (`mw.auth`)                                            | Digital guestbook organiser                                                 |
+| /guestbook                             | public (`mw.guestbook`)                                                | Digital guestbook guests + LED wall                                         |
 | /camera/ws/phone, /camera/ws/dashboard | WebSocket upgrade (device token / cookie + Origin)                     | camera relay sockets                                                        |
 | /debug                                 | open in dev; JWT + SYSTEM_R5 in prd                                    | `GET /status/:code` logging test                                            |
 
@@ -75,9 +77,18 @@ Express 5 + TypeScript + MySQL (db `wuxi`) via Knex. Native ESM (`"type": "modul
   - PINs: 4 digits, `Math.random`, unique among rows (20 tries, then 500 `entity_creation_failed`); only globalLimiter protects lookup (deliberate). PDPA notice promises deletion day after wedding — no purge job yet (manual table drop).
   - DB: `tb_wedding_rsvp`, `tb_wedding_rsvp_guest`.
 
+### guestbook (`/guestbook`, `/guestbook/admin`)
+
+Wedding digital guestbook (one session). Contract: `docs/guestbook-protocol.md`; module notes: `src/guestbook/README.md`.
+
+- Public (`mw.guestbook`, no account): `GET|POST /join/:token`, `GET /me`, `POST /me/avatar`, `POST /me/messages` (`X-Guest-Token`), `GET /wall` (`X-Wall-Key`). `privateText` is never in guest, wall or socket payloads.
+- Organiser (`mw.auth` + `SYSTEM_R5`): `GET|POST /admin/event`, rotate join link / wall key, `GET /admin/guests|messages|export`, hide/unhide/delete messages, remove guests.
+- WebSockets `/guestbook/ws/wall|phone` (`Guestbook.ws.ts`, in-memory `Guestbook.relay.ts`), auth by first message + Origin check. Camera and guestbook share one `upgrade` dispatcher (`utils/WebSocketUtilities.ts`).
+- DB: `tb_guestbook_event`, `tb_guestbook_guest`, `tb_guestbook_message` (migration `20261224000000`).
+
 ## External services
 
-MySQL · LTA DataMall · `ws` (camera relay WebSockets) · Telegram Bot API (`node-telegram-bot-api` ^1.1, ESM, fetch-based) · Nodemailer (OTP/RSVP email; `MailOptions.fromName`/`replyTo` optional, address always `SMTP_USER`).
+MySQL · LTA DataMall · `ws` (camera relay + guestbook WebSockets) · Telegram Bot API (`node-telegram-bot-api` ^1.1, ESM, fetch-based) · Nodemailer (OTP/RSVP email; `MailOptions.fromName`/`replyTo` optional, address always `SMTP_USER`).
 
 ## DB patterns
 

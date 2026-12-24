@@ -3,7 +3,7 @@ import { RestRequestLogger } from "./RestRequestLogger.js";
 import { RequestHeaderFilter } from "./RequestHeaderFilter.js";
 import { RequestApiKeyFilter } from "./ApiKeyFilter.js";
 import { MandatoryTokenFilter } from "./TokenFilter.js";
-import { houseViewLimiter } from "./RateLimiter.js";
+import { guestbookIpLimiter, houseViewLimiter } from "./RateLimiter.js";
 
 /** The middleware chains route groups are mounted with in app.ts. Every chain starts with RestRequestLogger. */
 export const mw = {
@@ -14,4 +14,6 @@ export const mw = {
   // Public read of one shared house by its unguessable token: no auth, per-IP rate limit.
   housePublic: [RestRequestLogger, houseViewLimiter],
   contactPublic: [RestRequestLogger, RequestHeaderFilter],
+  // Guests and the wall: no account; venue-sized IP limit (the global limiter skips these paths).
+  guestbook: [RestRequestLogger, guestbookIpLimiter, RequestHeaderFilter],
 } satisfies Record<string, RequestHandler[]>;

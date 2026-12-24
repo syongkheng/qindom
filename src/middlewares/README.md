@@ -11,13 +11,14 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 | `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (applepay, camera, …) |
 | `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)       |
 | `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`              |
+| `mw.guestbook`   | RestRequestLogger → guestbookIpLimiter → RequestHeaderFilter        | `/guestbook` (guests, wall)       |
 
 ---
 
 ### RestRequestLogger
 
 - Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header). On `finish` it logs one line, `requestId METHOD path status [errorCode] Nms ip` (path without the query string; bodies are never logged), and sends it to Telegram. A failure in there is caught and logged.
-- Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/collect`, `/camera/device/register`) → none. A subscription lookup failure sends nothing.
+- Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/collect`, `/camera/device/register`) → none; public `/guestbook` requests alert only on 5xx. A subscription lookup failure sends nothing.
 
 ### RequestHeaderFilter
 
@@ -56,7 +57,7 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 
 | Limiter                  | Limit / window | Notes                                                                                 |
 | ------------------------ | -------------- | ------------------------------------------------------------------------------------- |
-| `globalLimiter`          | 100 / 1 min    | every route                                                                           |
+| `globalLimiter`          | 100 / 1 min    | every route except public `/guestbook/*`                                              |
 | `loginLimiter`           | 10 / 15 min    |                                                                                       |
 | `preflightLimiter`       | 30 / 15 min    | `/auth/preflight` (account existence)                                                 |
 | `passwordCheckLimiter`   | 10 / 15 min    | failures only, keyed on `req.user.id`; `/auth/password/validate` + `/update` share it |
@@ -71,6 +72,8 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `cameraRegisterLimiter`  | 30 / 1 h       |                                                                                       |
 | `cameraClaimIpLimiter`   | 10 / 15 min    | failures only                                                                         |
 | `cameraClaimUserLimiter` | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
+| `guestbookIpLimiter`     | 3000 / 1 min   | public `/guestbook/*` (one venue Wi-Fi IP); these paths skip `globalLimiter`          |
+| `guestbookTokenLimiter`  | 60 / 1 min     | keyed on the hashed `X-Guest-Token`                                                   |
 
 Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs, limit })` is a small synchronous fixed-window counter with the same key (X-Real-IP, IPv6 /56, socket address): `allow(req)` counts the attempt and returns whether it is within the limit. Used for `/camera/ws/phone`: `CAMERA_PHONE_UPGRADE_LIMIT` 60 per `CAMERA_PHONE_UPGRADE_WINDOW_MS` 15 min → 429 on the upgrade before any DB lookup.
 

@@ -97,6 +97,12 @@ export class EmailNotVerifiedException extends BaseException {
   }
 }
 
+export class GuestbookClosedException extends BaseException {
+  constructor() {
+    super("guestbook_closed", "The guestbook is closed.", 403);
+  }
+}
+
 // ── 404 Not Found ───────────────────────────────────────────────
 
 export class EntityNotFoundException extends BaseException {
@@ -178,6 +184,7 @@ export const Exceptions = {
   InvalidLoginCredentials: InvalidLoginCredentialsException,
   ForbiddenAccess: ForbiddenAccessException,
   EmailNotVerified: EmailNotVerifiedException,
+  GuestbookClosed: GuestbookClosedException,
   NotFound: EntityNotFoundException,
   EmailAlreadyRegistered: EmailAlreadyRegisteredException,
   UsernameAlreadyTaken: UsernameAlreadyTakenException,

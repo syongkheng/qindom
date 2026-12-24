@@ -2,6 +2,8 @@ import type { IncomingMessage } from "node:http";
 import { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator, Options } from "express-rate-limit";
 import { Time } from "../constants/Time.js";
+import { sha256Hex } from "../utils/HashUtilities.js";
+import { GUEST_TOKEN_HEADER, isGuestbookPublicPath } from "../guestbook/Guestbook.constants.js";
 
 /**
  * Key limiters by the real client IP. nginx sets X-Real-IP to $remote_addr, so
@@ -35,6 +37,7 @@ interface LimiterConfig {
   /** Count only failed requests (status >= 400, or flagged with `countAsFailedAttempt`). */
   skipSuccessfulRequests?: boolean;
   keyGenerator?: Options["keyGenerator"];
+  skip?: (req: Request) => boolean;
 }
 
 export const TOO_MANY_REQUESTS = 429;
@@ -52,6 +55,7 @@ const limiter = ({
   message,
   skipSuccessfulRequests = false,
   keyGenerator = clientIpKey,
+  skip,
 }: LimiterConfig) =>
   rateLimit({
     windowMs,
@@ -59,6 +63,7 @@ const limiter = ({
     skipSuccessfulRequests,
     requestWasSuccessful: isSuccessfulRequest,
     keyGenerator,
+    ...(skip ? { skip } : {}),
     standardHeaders: false,
     legacyHeaders: false,
     handler: (req, res) => {
@@ -75,11 +80,12 @@ const limiter = ({
     },
   });
 
-/** Global fallback, all routes. */
+/** Global fallback, all routes except the public guestbook ones, which have their own limiters. */
 export const globalLimiter = limiter({
   windowMs: Time.MINUTE_MS,
   limit: 100,
   message: "Too many requests. Please slow down.",
+  skip: (req) => isGuestbookPublicPath(req.path),
 });
 
 /** POST /auth/login */
@@ -194,6 +200,22 @@ export const contactLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,
   limit: 3,
   message: "Too many messages. Please try again in 15 minutes.",
+});
+
+/** Public `/guestbook/*` per IP: generous, because a venue's Wi-Fi puts every guest on one address. */
+export const guestbookIpLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 3000,
+  message: "Too many requests. Please slow down.",
+});
+
+/** …and per guest session token (requests without one are only counted by the IP limiter). */
+export const guestbookTokenLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 60,
+  skip: (req) => !req.headers[GUEST_TOKEN_HEADER],
+  keyGenerator: (req: Request) => `guestbook-guest:${sha256Hex(String(req.headers[GUEST_TOKEN_HEADER]))}`,
+  message: "Too many requests. Please slow down.",
 });
 
 // ── Raw WebSocket upgrades ───────────────────────────────────────────────────

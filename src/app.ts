@@ -27,6 +27,9 @@ import createWeddingController from "./wedding/Wedding.controller.js";
 import createCameraController from "./camera/Camera.controller.js";
 import createContactController from "./contact/Contact.controller.js";
 import createDebugController from "./debug/Debug.controller.js";
+import createGuestbookController from "./guestbook/Guestbook.controller.js";
+import createGuestbookAdminController from "./guestbook/GuestbookAdmin.controller.js";
+import { GuestbookRelay } from "./guestbook/Guestbook.relay.js";
 
 const BODY_LIMIT = "5mb";
 const URLENCODED_PARAMETER_LIMIT = 5000;
@@ -38,6 +41,8 @@ export type RouteEntry = [prefix: string, preset: RequestHandler[], router: Rout
 export interface AppDependencies {
   db: KnexSqlUtilities;
   cameraService: CameraService;
+  /** The guestbook room, shared with its WebSockets (index.ts). */
+  guestbookRelay?: GuestbookRelay;
   /** From `ALLOWED_ORIGINS`; index.ts passes the same list to the camera WebSocket origin check. */
   allowedOrigins: readonly string[];
 }
@@ -48,7 +53,12 @@ export interface AppOptions {
 }
 
 /** The route table: `[prefix, preset, router]`, mounted in this order. Presets live only in `middlewares/presets.ts`. */
-export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService, isPrd = IS_PRD): RouteEntry[] {
+export function createRoutes(
+  db: KnexSqlUtilities,
+  cameraService: CameraService,
+  isPrd = IS_PRD,
+  guestbookRelay = new GuestbookRelay(),
+): RouteEntry[] {
   return [
     ["/connectivity", mw.std, createConnectivityController(db)],
     ["/analytics", mw.std, createAnalyticsController(db)], // /collect, /report, /systems, /admin/*
@@ -66,6 +76,9 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/camera", mw.std, createCameraController(cameraService)], // auth per route
     // fndom contact form (relayed to Telegram)
     ["/contact", mw.contactPublic, createContactController(db)],
+    // Organiser first, so /guestbook/admin never falls into the public router
+    ["/guestbook/admin", mw.auth, createGuestbookAdminController(db, guestbookRelay)],
+    ["/guestbook", mw.guestbook, createGuestbookController(db, guestbookRelay)],
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)
     ["/debug", isPrd ? mw.auth : mw.std, createDebugController()],
   ];
@@ -108,7 +121,7 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   app.use(express.json({ limit: BODY_LIMIT }));
   app.use(express.urlencoded({ limit: BODY_LIMIT, extended: true, parameterLimit: URLENCODED_PARAMETER_LIMIT }));
 
-  for (const [prefix, preset, router] of createRoutes(deps.db, deps.cameraService, isPrd)) {
+  for (const [prefix, preset, router] of createRoutes(deps.db, deps.cameraService, isPrd, deps.guestbookRelay)) {
     app.use(prefix, preset, router);
   }
 

@@ -1,0 +1,424 @@
+import { after, before, describe, mock, test } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import { WebSocket } from "ws";
+import { createApp } from "../app.js";
+import type KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
+import type { CameraService } from "../camera/Camera.service.js";
+import { attachCameraWebSockets } from "../camera/Camera.ws.js";
+import { CameraRelay } from "../camera/Camera.relay.js";
+import { ErrorHandler } from "../middlewares/ErrorHandler.js";
+import { logger } from "../utils/logging/Logger.js";
+import { sanitizePath } from "../utils/logging/LogSanitizer.js";
+import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
+import { TelegramLogSender } from "../utils/logging/TelegramLogSender.js";
+import { GuestbookService } from "./Guestbook.service.js";
+import { GuestbookAdminService, toCsvCell } from "./GuestbookAdmin.service.js";
+import createGuestbookAdminController from "./GuestbookAdmin.controller.js";
+import { GuestbookRelay, GuestbookSocket, MAX_ACTIONS_PER_SECOND } from "./Guestbook.relay.js";
+import { attachGuestbookWebSockets, GUESTBOOK_WS_PHONE_PATH, GUESTBOOK_WS_WALL_PATH } from "./Guestbook.ws.js";
+import { cleanText, validateAvatar, validateJoinBody, validateMessageBody } from "./Guestbook.validator.js";
+import { MAX_GUESTS_PER_TABLE, MAX_MESSAGES_PER_GUEST, isGuestbookPublicPath } from "./Guestbook.constants.js";
+
+const SECRET_NOTE = "only for the couple 秘密";
+const ORIGIN = "https://app.example";
+const AVATAR = {
+  hair: "bob",
+  top: "suit",
+  bottom: "skirt",
+  accessory: "none",
+  skinColor: "#AABBCC",
+  hairColor: "#000000",
+  topColor: "#ffffff",
+  bottomColor: "#123456",
+};
+
+type Row = Record<string, unknown>;
+
+/** In-memory stand-in for KnexSqlUtilities; honours `columns`, so a missing SELECT column fails a test. */
+function fakeDb() {
+  const tables = new Map<string, Row[]>();
+  const rows = (table: string) => tables.get(table) ?? tables.set(table, []).get(table)!;
+  const matching = (table: string, where: Row) =>
+    rows(table).filter((row) => Object.entries(where).every(([k, v]) => row[k] === v));
+  const pick = (row: Row, columns?: readonly string[]) =>
+    !columns || columns[0] === "*" ? { ...row } : Object.fromEntries(columns.map((c) => [c, row[c]]));
+  const db = {
+    async insert(table: string, data: Row) {
+      const row = { id: rows(table).length + 1, ...data };
+      rows(table).push(row);
+      return { ...row };
+    },
+    async findOne(table: string, where: Row, columns?: readonly string[]) {
+      const row = matching(table, where)[0];
+      return row ? pick(row, columns) : undefined;
+    },
+    async find(table: string, where: Row, options: { columns?: readonly string[] } = {}) {
+      return matching(table, where).map((row) => pick(row, options.columns));
+    },
+    async update(table: string, where: Row, data: Row) {
+      const found = matching(table, where);
+      for (const row of found) Object.assign(row, data);
+      return found;
+    },
+    async count(table: string, where: Row) {
+      return matching(table, where).length;
+    },
+    async raw() {
+      return [];
+    },
+  };
+  return db as unknown as KnexSqlUtilities;
+}
+
+function fakeSocket() {
+  const sent: any[] = [];
+  const closed: number[] = [];
+  const socket: GuestbookSocket = {
+    bufferedAmount: 0,
+    send: (text) => void sent.push(JSON.parse(text)),
+    close: (code) => void closed.push(code!),
+  };
+  return { socket, sent, closed };
+}
+
+async function setup(tableCount = 3) {
+  const db = fakeDb();
+  let time = 0;
+  const relay = new GuestbookRelay(() => time);
+  const service = new GuestbookService(db, relay);
+  const admin = new GuestbookAdminService(db, relay);
+  const event = await admin.saveEvent({ title: "A & B", tableCount, isOpen: true });
+  const join = (tableNo = 1, nickname = "Guest") =>
+    service.join(event.joinToken, validateJoinBody({ nickname, tableNo, avatar: AVATAR }));
+  const wall = fakeSocket();
+  relay.sendSnapshot(relay.addWall(wall.socket), await service.wall(event.wallKey));
+  return { db, relay, service, admin, event, join, wall, advance: (ms: number) => (time += ms) };
+}
+
+describe("Guestbook validator", () => {
+  test("characters are counted as code points (Chinese and emoji count 1)", () => {
+    assert.equal(validateMessageBody({ publicText: "囍".repeat(100) }).publicText!.length, 100);
+    assert.ok(validateMessageBody({ publicText: "🎉".repeat(100) }).publicText);
+    assert.throws(() => validateMessageBody({ publicText: "🎉".repeat(101) }), /publicText/);
+    assert.ok(validateMessageBody({ privateText: "爱".repeat(500) }).privateText);
+    assert.throws(() => validateMessageBody({ privateText: "爱".repeat(501) }), /privateText/);
+    assert.throws(() => validateJoinBody({ nickname: "a".repeat(21), tableNo: 1, avatar: AVATAR }), /nickname/);
+  });
+
+  test("blank or invisible-only text is refused; control and bidi characters are stripped", () => {
+    for (const blank of ["", "   ", "\u200B\u200D\uFEFF", "\u3164\u2800", "\u0000\u0007", "\u202E", "\uD800"]) {
+      assert.equal(cleanText(blank), "", JSON.stringify(blank));
+      assert.throws(() => validateMessageBody({ publicText: blank, privateText: blank }), /publicText/);
+      assert.throws(() => validateJoinBody({ nickname: blank, tableNo: 1, avatar: AVATAR }), /nickname/);
+    }
+    assert.equal(cleanText("hi\u0000\nthere\u202E"), "hi there");
+    assert.equal(cleanText("a\r\nb", true), "a\nb");
+    assert.equal(cleanText("👨‍👩‍👧"), "👨‍👩‍👧");
+  });
+
+  test("avatar: only allow-listed parts and #rrggbb colours survive", () => {
+    assert.deepEqual(validateAvatar({ ...AVATAR, evil: "x" }), { ...AVATAR, skinColor: "#aabbcc" });
+    for (const bad of [{ hair: "wig" }, { skinColor: "red" }, { topColor: "#fff" }, { accessory: undefined }]) {
+      assert.throws(() => validateAvatar({ ...AVATAR, ...bad }), /avatar/);
+    }
+    assert.throws(() => validateAvatar([]), /avatar/);
+  });
+});
+
+describe("Guestbook service", () => {
+  test("privateText never reaches the guest responses, the wall snapshot or the sockets", async () => {
+    const { service, admin, event, join, wall, relay } = await setup();
+    const { guestToken, guest } = await join();
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, guest.id);
+
+    const posted = await service.postMessage(guestToken, { publicText: "Congrats", privateText: SECRET_NOTE });
+    await service.postMessage(guestToken, { publicText: null, privateText: SECRET_NOTE });
+    await admin.setHidden(1, false);
+
+    const everything = JSON.stringify([
+      posted,
+      await service.me(guestToken),
+      await service.wall(event.wallKey),
+      await service.publicEvent(event.joinToken),
+      wall.sent,
+      phone.sent,
+    ]);
+    assert.ok(!everything.includes(SECRET_NOTE));
+    assert.ok(!everything.includes("privateText"));
+    // The private-only submission is not pushed; the organiser still gets it.
+    assert.equal(wall.sent.filter((m) => m.type === "message_added" && m.message.id === 2).length, 0);
+    assert.equal((await admin.listMessages()).messages[1].privateText, SECRET_NOTE);
+    assert.ok((await admin.exportCsv()).includes(SECRET_NOTE));
+  });
+
+  test("one avatar per phone: joining again with its token restores it", async () => {
+    const { service, event, join } = await setup();
+    const first = await join();
+    const body = validateJoinBody({ nickname: "Other", tableNo: 2, avatar: AVATAR });
+    const again = await service.join(event.joinToken, body, first.guestToken);
+    assert.equal(again.guest.id, first.guest.id);
+    assert.equal(again.guest.nickname, "Guest");
+  });
+
+  test(`at most ${MAX_MESSAGES_PER_GUEST} submissions, also when sent at once`, async () => {
+    const { service, join } = await setup();
+    const { guestToken } = await join();
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, () => service.postMessage(guestToken, { publicText: "hi", privateText: null })),
+    );
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_MESSAGES_PER_GUEST);
+    assert.equal((await service.me(guestToken)).messagesRemaining, 0);
+  });
+
+  test(`at most ${MAX_GUESTS_PER_TABLE} guests per table, also when joining at once`, async () => {
+    const { service, event, join } = await setup();
+    const results = await Promise.allSettled(Array.from({ length: MAX_GUESTS_PER_TABLE + 3 }, () => join(2)));
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_GUESTS_PER_TABLE);
+    assert.deepEqual((await service.publicEvent(event.joinToken)).fullTables, [2]);
+    await assert.rejects(join(4), /tableNo/);
+  });
+
+  test("closed refuses joins and messages; table count can't drop below an occupied table", async () => {
+    const { service, admin, join } = await setup();
+    const { guestToken } = await join(3);
+    await assert.rejects(admin.saveEvent({ tableCount: 2 }), /tableCount/);
+    await admin.saveEvent({ isOpen: false });
+    await assert.rejects(join(), { code: "guestbook_closed" });
+    await assert.rejects(service.postMessage(guestToken, { publicText: "x", privateText: null }), {
+      code: "guestbook_closed",
+    });
+  });
+
+  test("hide, unhide, remove guest and rotate keys", async () => {
+    const { service, admin, event, join, wall, relay } = await setup();
+    const { guestToken, guest } = await join();
+    await service.postMessage(guestToken, { publicText: "hi", privateText: null });
+    await admin.setHidden(1, true);
+    assert.deepEqual((await service.wall(event.wallKey)).messages, []);
+    assert.deepEqual(wall.sent.at(-1), { type: "message_removed", messageId: 1 });
+
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, guest.id);
+    await admin.removeGuest(guest.id);
+    assert.deepEqual(phone.closed, [4401]);
+    await assert.rejects(service.me(guestToken), { code: "unauthorized_access" });
+    assert.deepEqual((await admin.listMessages()).messages, []);
+
+    const rotated = await admin.rotateWallKey();
+    assert.deepEqual(wall.closed, [4401]);
+    await assert.rejects(service.wall(event.wallKey), { code: "unauthorized_access" });
+    assert.ok(await service.wall(rotated.wallKey));
+    await admin.rotateJoinLink();
+    await assert.rejects(service.publicEvent(event.joinToken), { code: "entity_not_found" });
+  });
+
+  test("CSV cells are quoted and formulas neutralised", () => {
+    assert.equal(toCsvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
+    assert.equal(toCsvCell("a,b"), '"a,b"');
+  });
+});
+
+describe("Guestbook relay", () => {
+  test("actions are relayed, throttled per guest and ignored while paused", async () => {
+    const { relay, admin, wall, advance } = await setup();
+    const phone = relay.addPhone(fakeSocket().socket, 7);
+    const actions = () => wall.sent.filter((m) => m.type === "action").length;
+
+    for (let i = 0; i < MAX_ACTIONS_PER_SECOND + 5; i++) relay.onAction(phone, "up");
+    relay.onAction(phone, "teleport");
+    assert.equal(actions(), MAX_ACTIONS_PER_SECOND);
+
+    advance(1000);
+    await admin.saveEvent({ isPaused: true });
+    relay.onAction(phone, "say_hi");
+    assert.equal(actions(), MAX_ACTIONS_PER_SECOND);
+  });
+
+  test("changes made while the snapshot loads are sent after it", () => {
+    const relay = new GuestbookRelay();
+    const wall = fakeSocket();
+    const conn = relay.addWall(wall.socket);
+    relay.publish({ type: "guest_removed", guestId: 1 });
+    relay.sendSnapshot(conn, { title: "t", tableCount: 1, isOpen: true, isPaused: false, guests: [], messages: [] });
+    assert.deepEqual(
+      wall.sent.map((m) => m.type),
+      ["snapshot", "guest_removed"],
+    );
+  });
+});
+
+describe("Guestbook paths", () => {
+  test("public paths exclude the organiser's", () => {
+    for (const path of ["/guestbook", "/guestbook/me", "/GUESTBOOK/wall", "/guestbook/administer"]) {
+      assert.ok(isGuestbookPublicPath(path), path);
+    }
+    for (const path of ["/guestbook/admin", "/guestbook/admin/event", "/Guestbook/Admin/", "/guestbooks"]) {
+      assert.ok(!isGuestbookPublicPath(path), path);
+    }
+    assert.equal(sanitizePath("/guestbook/join/abc123?table=1"), "/guestbook/join/[Redacted]");
+  });
+});
+
+describe("Guestbook HTTP + WebSockets", () => {
+  let server: http.Server;
+  let base: string;
+  let port: number;
+  let context: Awaited<ReturnType<typeof setup>>;
+  const alerts: number[][] = [];
+  const closers: (() => void)[] = [];
+  const lines: string[] = [];
+
+  before(async () => {
+    for (const level of ["info", "warn", "error"] as const) {
+      mock.method(logger, level, (_tag: string, message: string) => lines.push(message));
+    }
+    mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => [1]);
+    mock.method(TelegramLogSender, "send", (chats: number[]) => alerts.push(chats));
+    context = await setup();
+    const app = createApp({
+      db: context.db,
+      cameraService: {} as CameraService,
+      guestbookRelay: context.relay,
+      allowedOrigins: [ORIGIN],
+    });
+    server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    port = (server.address() as AddressInfo).port;
+    base = `http://127.0.0.1:${port}`;
+    const camera = attachCameraWebSockets(server, {
+      service: { authenticateDevice: async () => null, touch: async () => {} },
+      relay: new CameraRelay(),
+      allowedOrigins: [ORIGIN],
+      resolveUser: async () => null,
+    });
+    const guestbook = attachGuestbookWebSockets(server, {
+      service: context.service,
+      relay: context.relay,
+      allowedOrigins: [ORIGIN],
+      authTimeoutMs: 200,
+    });
+    closers.push(camera.close, guestbook.close);
+  });
+
+  after(async () => {
+    for (const close of closers) close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    mock.restoreAll();
+  });
+
+  const headers = (extra: Record<string, string> = {}) => ({
+    "User-Agent": "test",
+    "Content-Type": "application/json",
+    ...extra,
+  });
+
+  test("join over HTTP: not globally rate limited, not alerted, token and note never logged", async () => {
+    const { event } = context;
+    const res = await fetch(`${base}/guestbook/join/${event.joinToken}`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ nickname: "小明", tableNo: 1, avatar: AVATAR }),
+    });
+    assert.equal(res.status, 200);
+    const { data } = (await res.json()) as { data: { guestToken: string } };
+    const sent = await fetch(`${base}/guestbook/me/messages`, {
+      method: "POST",
+      headers: headers({ "X-Guest-Token": data.guestToken }),
+      body: JSON.stringify({ privateText: SECRET_NOTE }),
+    });
+    assert.equal(sent.status, 200);
+    for (let i = 0; i < 120; i++) {
+      const wall = await fetch(`${base}/guestbook/wall`, { headers: headers({ "X-Wall-Key": event.wallKey }) });
+      assert.equal(wall.status, 200);
+      await wall.arrayBuffer();
+    }
+    assert.equal((await fetch(`${base}/guestbook/wall`, { headers: headers() })).status, 401);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(alerts.every((chats) => chats.length === 0));
+    const log = lines.join("\n");
+    for (const secret of [event.joinToken, event.wallKey, data.guestToken, SECRET_NOTE]) {
+      assert.ok(!log.includes(secret));
+    }
+    assert.ok(log.includes("/guestbook/join/[Redacted]"));
+  });
+
+  test("organiser routes need a login, and SYSTEM_R5", async () => {
+    assert.equal((await fetch(`${base}/guestbook/admin/event`, { headers: headers() })).status, 401);
+
+    const app = express();
+    app.use((req, _res, next) => {
+      req.user = { id: 1, username: "u", system: "s", roles: [String(req.headers["x-role"])], lastLoggedInDt: null };
+      next();
+    });
+    app.use(createGuestbookAdminController(context.db, context.relay), ErrorHandler);
+    const admin = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => admin.once("listening", resolve));
+    const url = `http://127.0.0.1:${(admin.address() as AddressInfo).port}/export`;
+    assert.equal((await fetch(url, { headers: { "x-role": "HOUSE_R5" } })).status, 403);
+    const ok = await fetch(url, { headers: { "x-role": "SYSTEM_R5" } });
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get("content-type")!, /text\/csv/);
+    admin.closeAllConnections();
+    admin.close();
+  });
+
+  /** Opens a socket and collects what it receives. */
+  async function open(path: string, auth: object) {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { origin: ORIGIN });
+    const received: any[] = [];
+    ws.on("message", (data) => received.push(JSON.parse(data.toString())));
+    const closed = new Promise<number>((resolve) => ws.on("close", resolve));
+    await new Promise((resolve, reject) => ws.once("open", resolve).once("error", reject));
+    ws.send(JSON.stringify(auth));
+    const next = async (type: string) => {
+      for (let i = 0; i < 100; i++) {
+        const found = received.find((m) => m.type === type);
+        if (found) return found;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error(`no ${type} message`);
+    };
+    return { ws, next, closed };
+  }
+
+  test("a phone's action reaches the wall; bad credentials are closed", async () => {
+    const { event, join } = context;
+    const { guestToken, guest } = await join(2);
+    const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey });
+    assert.equal((await wall.next("snapshot")).title, "A & B");
+    const phone = await open(GUESTBOOK_WS_PHONE_PATH, { type: "auth", token: guestToken });
+    await phone.next("ready");
+    phone.ws.send(JSON.stringify({ type: "action", action: "left" }));
+    assert.deepEqual(await wall.next("action"), { type: "action", guestId: guest.id, action: "left" });
+
+    const bad = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: "0".repeat(48) });
+    assert.equal(await bad.closed, 4401);
+    const early = await open(GUESTBOOK_WS_PHONE_PATH, { type: "action", action: "up" });
+    assert.equal(await early.closed, 4401);
+    wall.ws.terminate();
+    phone.ws.terminate();
+  });
+
+  test("shared dispatcher: foreign origin 403, unknown path 404", async () => {
+    const status = (path: string) =>
+      new Promise<string>((resolve) => {
+        const socket = net.connect(port, "127.0.0.1", () =>
+          socket.write(
+            `GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: https://evil.example\r\n\r\n`,
+          ),
+        );
+        socket.once("data", (data) => {
+          resolve(data.toString().split(" ")[1]);
+          socket.destroy();
+        });
+      });
+    assert.equal(await status(GUESTBOOK_WS_WALL_PATH), "403");
+    assert.equal(await status("/guestbook/ws/other"), "404");
+  });
+});

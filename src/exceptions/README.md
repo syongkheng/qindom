@@ -16,6 +16,7 @@ throw new Exceptions.NotFound("No log entries found for that Request ID");
 | `UnauthorizedAccess(message?)`                               | 401  | `unauthorized_access`                                 | yes                |
 | `InvalidLoginCredentials`                                    | 401  | `invalid_login_credentials`                           |                    |
 | `ForbiddenAccess(message?)`                                  | 403  | `forbidden_access`                                    | yes                |
+| `GuestbookClosed`                                             | 403  | `guestbook_closed`                                    |                    |
 | `EmailNotVerified`                                           | 403  | `email_not_verified`                                  |                    |
 | `NotFound(message?)`                                         | 404  | `entity_not_found`                                    | yes                |
 | `EmailAlreadyRegistered`                                     | 409  | `email_already_registered`                            |                    |

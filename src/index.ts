@@ -13,6 +13,9 @@ import { CameraService } from "./camera/Camera.service.js";
 import { CameraRelay } from "./camera/Camera.relay.js";
 import { PairingCodeStore } from "./camera/Camera.pairing.js";
 import { attachCameraWebSockets } from "./camera/Camera.ws.js";
+import { GuestbookRelay } from "./guestbook/Guestbook.relay.js";
+import { GuestbookService } from "./guestbook/Guestbook.service.js";
+import { attachGuestbookWebSockets } from "./guestbook/Guestbook.ws.js";
 import { logger } from "./utils/logging/Logger.js";
 
 const DEFAULT_PORT = 3000;
@@ -21,7 +24,7 @@ const LOG_TAG = "server";
 // Log-and-continue backstop for errors that escape every handler while serving (see config/crashGuard.ts).
 installCrashGuard();
 
-/** Boot order: env (first import) → JWT secret / ALLOWED_ORIGINS → DB → app (routes, 404, ErrorHandler) → listen → camera WS → Telegram. */
+/** Boot order: env (first import) → JWT secret / ALLOWED_ORIGINS → DB → app (routes, 404, ErrorHandler) → listen → camera + guestbook WS → Telegram. */
 async function startServer() {
   getJwtSecret(); // fail fast at boot (PM2 restart loop → deploy health check fails) if JWT_SECRET is missing
   const port = Number(process.env.PORT) || DEFAULT_PORT;
@@ -33,7 +36,8 @@ async function startServer() {
   const cameraRelay = new CameraRelay();
   const cameraService = new CameraService(db, cameraRelay, new PairingCodeStore());
 
-  const app = createApp({ db, cameraService, allowedOrigins });
+  const guestbookRelay = new GuestbookRelay(); // one in-memory room
+  const app = createApp({ db, cameraService, guestbookRelay, allowedOrigins });
 
   const server = app.listen(port, () => {
     logger.info(LOG_TAG, `Server started on port: ${port}`);
@@ -48,6 +52,11 @@ async function startServer() {
 
   // WebSocket upgrades bypass Express middleware; auth happens in the upgrade handler.
   attachCameraWebSockets(server, { service: cameraService, relay: cameraRelay, allowedOrigins });
+  attachGuestbookWebSockets(server, {
+    service: new GuestbookService(db, guestbookRelay),
+    relay: guestbookRelay,
+    allowedOrigins,
+  });
 }
 
 // A boot failure (e.g. missing JWT_SECRET or ALLOWED_ORIGINS) exits non-zero; the crash guard doesn't cover it.

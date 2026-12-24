@@ -75,7 +75,11 @@ export function sanitizeText(text: string): string {
 }
 
 // Case-insensitive: Express routes paths case-insensitively. These segments grant access, so they are secrets.
-const SECRET_PATH_SEGMENTS: RegExp[] = [/(\/house\/view\/)[^/]+/gi, /(\/house\/share\/)[^/]+/gi];
+const SECRET_PATH_SEGMENTS: RegExp[] = [
+  /(\/house\/view\/)[^/]+/gi,
+  /(\/house\/share\/)[^/]+/gi,
+  /(\/guestbook\/join\/)[^/]+/gi,
+];
 const CARD_LABEL_SEGMENT = /(\/applepay\/card-label\/)([^/]+)/gi;
 
 function safeDecode(segment: string): string {

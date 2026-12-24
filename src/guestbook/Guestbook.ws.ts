@@ -1,0 +1,163 @@
+import type { IncomingMessage, Server } from "http";
+import type { Duplex } from "stream";
+import { RawData, WebSocket, WebSocketServer } from "ws";
+import { Time } from "../constants/Time.js";
+import { createUpgradeLimiter, UpgradeLimiter } from "../middlewares/RateLimiter.js";
+import { toMessage } from "../utils/ErrorUtilities.js";
+import { logger } from "../utils/logging/Logger.js";
+import { HttpStatus, registerUpgradeRoutes, rejectUpgrade, toBuffer } from "../utils/WebSocketUtilities.js";
+import { GUESTBOOK_CLOSE_UNAUTHORISED, GuestbookRelay } from "./Guestbook.relay.js";
+import type { GuestbookService } from "./Guestbook.service.js";
+
+export const GUESTBOOK_WS_PHONE_PATH = "/guestbook/ws/phone";
+export const GUESTBOOK_WS_WALL_PATH = "/guestbook/ws/wall";
+
+const LOG_TAG = "guestbook";
+/** Under nginx's 60 s proxy_read_timeout and Cloudflare's 100 s idle limit. */
+const HEARTBEAT_MS = 25 * Time.SECOND_MS;
+const AUTH_TIMEOUT_MS = 5 * Time.SECOND_MS;
+/** Clients only send tiny JSON; anything larger closes the socket (1009). */
+const MAX_PAYLOAD_BYTES = 1024;
+/** Generous: every phone at the venue shares one IP and reconnects when its screen wakes. */
+export const GUESTBOOK_UPGRADE_LIMIT = 1200;
+const CLOSE_INTERNAL_ERROR = 1011;
+
+export interface GuestbookWebSocketDeps {
+  service: Pick<GuestbookService, "authenticateGuest" | "authenticateWall" | "wallSnapshot">;
+  relay: GuestbookRelay;
+  allowedOrigins: readonly string[];
+  authTimeoutMs?: number;
+  upgradeLimiter?: UpgradeLimiter;
+}
+
+export interface GuestbookWebSockets {
+  close(): void;
+}
+
+type Message = Record<string, unknown>;
+type MessageHandler = (message: Message) => void;
+
+function parse(data: RawData, isBinary: boolean): Message | null {
+  if (isBinary) return null;
+  try {
+    const parsed = JSON.parse(toBuffer(data).toString("utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `/guestbook/ws/phone` and `/guestbook/ws/wall`. Both need an allowed `Origin`, then authenticate with
+ * their first message (`{type:"auth"}`), so no secret is ever in a URL. Socket callbacks never throw.
+ */
+export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSocketDeps): GuestbookWebSockets {
+  const { service, relay, allowedOrigins } = deps;
+  const limiter =
+    deps.upgradeLimiter ?? createUpgradeLimiter({ windowMs: Time.MINUTE_MS, limit: GUESTBOOK_UPGRADE_LIMIT });
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_PAYLOAD_BYTES });
+  const logError = (what: string, err: unknown) => logger.error(LOG_TAG, `${what} failed: ${toMessage(err)}`);
+  wss.on("error", (err) => logError("WebSocket server", err));
+
+  const alive = new WeakMap<WebSocket, boolean>();
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      try {
+        if (alive.get(ws) === false) ws.terminate();
+        else {
+          alive.set(ws, false);
+          ws.ping();
+        }
+      } catch (err) {
+        logError("heartbeat", err);
+      }
+    }
+  }, HEARTBEAT_MS);
+  heartbeat.unref();
+
+  /**
+   * Waits for the auth message, then hands later messages to the handler `authenticate` returns
+   * (null = refused). Messages arriving while the check runs are ignored.
+   */
+  function accept(ws: WebSocket, label: string, authenticate: (auth: Message) => Promise<MessageHandler | null>) {
+    let handler: MessageHandler | null = null;
+    let authenticating = false;
+    const timer = setTimeout(
+      () => ws.close(GUESTBOOK_CLOSE_UNAUTHORISED, "auth timeout"),
+      deps.authTimeoutMs ?? AUTH_TIMEOUT_MS,
+    );
+    const fail = (err: unknown) => {
+      logError(label, err);
+      ws.close(CLOSE_INTERNAL_ERROR, "internal error");
+    };
+
+    alive.set(ws, true);
+    ws.on("pong", () => alive.set(ws, true));
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => clearTimeout(timer));
+    ws.on("message", (data, isBinary) => {
+      try {
+        const message = parse(data, isBinary);
+        if (handler) {
+          if (message) handler(message);
+          return;
+        }
+        if (authenticating) return;
+        authenticating = true;
+        clearTimeout(timer);
+        if (message?.type !== "auth") return ws.close(GUESTBOOK_CLOSE_UNAUTHORISED, "auth required");
+        authenticate(message)
+          .then((next) => {
+            if (next) handler = next;
+            else ws.close(GUESTBOOK_CLOSE_UNAUTHORISED, "unauthorised");
+          })
+          .catch(fail);
+      } catch (err) {
+        fail(err);
+      }
+    });
+  }
+
+  const onPhone = (ws: WebSocket) =>
+    accept(ws, "phone", async (auth) => {
+      const guestId = typeof auth.token === "string" ? await service.authenticateGuest(auth.token) : null;
+      if (guestId === null || ws.readyState !== WebSocket.OPEN) return null;
+      const conn = relay.addPhone(ws, guestId);
+      ws.on("close", () => relay.removePhone(conn));
+      return (message) => {
+        if (message.type === "action") relay.onAction(conn, message.action);
+      };
+    });
+
+  const onWall = (ws: WebSocket) =>
+    accept(ws, "wall", async (auth) => {
+      const event = await service.authenticateWall(auth.key);
+      if (!event || ws.readyState !== WebSocket.OPEN) return null;
+      // Registered before the snapshot is read, so no change falls between the two.
+      const conn = relay.addWall(ws);
+      ws.on("close", () => relay.removeWall(conn));
+      relay.sendSnapshot(conn, await service.wallSnapshot(event));
+      return () => {}; // walls only listen
+    });
+
+  const handle = (onSocket: (ws: WebSocket) => void) => (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (!limiter.allow(req)) return rejectUpgrade(socket, HttpStatus.TOO_MANY_REQUESTS);
+    const origin = req.headers.origin;
+    if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(socket, HttpStatus.FORBIDDEN);
+    wss.handleUpgrade(req, socket, head, onSocket);
+  };
+
+  const unregister = registerUpgradeRoutes(server, {
+    [GUESTBOOK_WS_PHONE_PATH]: handle(onPhone),
+    [GUESTBOOK_WS_WALL_PATH]: handle(onWall),
+  });
+
+  return {
+    close() {
+      clearInterval(heartbeat);
+      unregister();
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
+    },
+  };
+}
