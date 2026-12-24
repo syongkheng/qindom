@@ -174,7 +174,8 @@ export class GuestbookRelay {
 
   /**
    * A moment the owner plays. Live only, so a screen still loading or far behind misses it rather than
-   * playing it late. Phones hear it too, to say what is on the screen. Returns how many screens got it.
+   * playing it late. Returns how many screens got it. Phones hear it too, to say what is on the screen,
+   * so only when a screen did; a stop always reaches them, to clear that line.
    */
   cue(eventId: number, cue: GuestbookCue): number {
     const room = this.rooms.get(eventId);
@@ -186,7 +187,9 @@ export class GuestbookRelay {
       this.send(wall.socket, text);
       screens++;
     }
-    for (const phone of room.phones.values()) this.send(phone.socket, text);
+    if (screens || cue === "stop") {
+      for (const phone of room.phones.values()) this.send(phone.socket, text);
+    }
     return screens;
   }
 

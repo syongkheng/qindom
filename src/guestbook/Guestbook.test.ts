@@ -479,6 +479,18 @@ describe("Guestbook moments", () => {
     assert.equal(loading.sent.length, 0);
   });
 
+  test("phones are not told to look at a screen that is not there, but a stop always reaches them", async () => {
+    const { relay, admin, event } = await setup();
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, event.id, 7);
+    relay.disconnectWalls(event.id);
+
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 0 });
+    assert.equal(phone.sent.filter((m) => m.type === "cue").length, 0);
+    await admin.cue(OWNER, event.id, "stop");
+    assert.deepEqual(phone.sent.at(-1), { type: "cue", cue: "stop" });
+  });
+
   test("only known moments are accepted", () => {
     assert.deepEqual(validateCueBody({ cue: "bouquet", screens: 9 }), { cue: "bouquet" });
     for (const cue of [undefined, "", "dance ", "drop", 3, ["kiss"]]) {

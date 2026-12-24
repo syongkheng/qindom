@@ -138,7 +138,7 @@ Upsert by id (a change made while the snapshot was loading may arrive again afte
 
 ### Phone
 
-Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`. The server pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }` and `{ type: "cue", cue }` (to tell the guest what is on the screen). Unknown messages are ignored.
+Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`. The server pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop`, which always is). Unknown messages are ignored.
 
 ## Owner endpoints
 
