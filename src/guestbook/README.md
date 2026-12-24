@@ -15,8 +15,8 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = owner), `tb_guestbook_guest`, `tb_guestbook_message`.
 
 - `private_text` is only read by the guest's own queries (to report `hasPrivateText`) and the owner's. Wall queries don't select it.
-- `table_no` 0 is the entrance; apply `seatOf` wherever the server shows a table number.
+- There are no seats: `table_no` is unused and always stored as 0. `table_count` is only how many tables the wall draws.
 - Ownership: never read or write an event, guest or message by id alone; scope by the owner, then by that event.
-- Room state and the seat/message/creation locks are in memory: keep the API a single PM2 process.
+- Room state and the join/message/creation locks are in memory: keep the API a single PM2 process.
 - No `/guestbook` path is under the global rate limiter: guests have venue-sized limits, owners have `mw.guestbookAdmin`, so other traffic on the venue's Wi-Fi can't block pause or hide.
 - Public paths (`isGuestbookPublicPath`) are only alerted to Telegram on 5xx, and every guestbook path takes bodies up to `GUESTBOOK_BODY_LIMIT`.

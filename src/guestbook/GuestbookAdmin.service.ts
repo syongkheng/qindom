@@ -5,13 +5,11 @@ import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import {
-  ENTRANCE_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
-  seatOf,
 } from "./Guestbook.constants.js";
 import {
   createLock,
@@ -36,8 +34,7 @@ import {
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
 
-const CSV_HEADER = ["Sent at (UTC)", "Table", "Nickname", "Message", "Private note", "Hidden"];
-const CSV_ENTRANCE = "Entrance";
+const CSV_HEADER = ["Sent at (UTC)", "Nickname", "Message", "Private note", "Hidden"];
 /** Excel needs the BOM to read UTF-8 (Chinese, emoji). */
 const CSV_BOM = "\uFEFF";
 /** Spreadsheet apps run a cell starting with one of these as a formula. */
@@ -106,7 +103,7 @@ export class GuestbookAdminService {
 
   async update(userId: number, eventId: number, body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
     await this.load(userId, eventId);
-    // The join lock: a join reads the table count and the guestbook's existence.
+    // The join lock: a join reads whether the guestbook is open and still there.
     return guestbookLock(joinLock(eventId), async () => {
       const current = await this.load(userId, eventId);
       const changes: Partial<ITB_GUESTBOOK_EVENT> = {};
@@ -145,12 +142,11 @@ export class GuestbookAdminService {
   }
 
   async listGuests(userId: number, eventId: number): Promise<GuestbookAdminGuestListDto> {
-    const event = await this.load(userId, eventId);
-    const [guests, messages] = [await this.activeGuests(event.id!), await this.activeMessages(event.id!)];
+    await this.load(userId, eventId);
+    const [guests, messages] = [await this.activeGuests(eventId), await this.activeMessages(eventId)];
     return {
       guests: guests.map((guest) => ({
         ...toGuestDto(guest),
-        tableNo: seatOf(guest.table_no, event.table_count),
         messageCount: messages.filter((m) => m.guest_id === guest.id).length,
         createdAt: Number(guest.created_dt),
       })),
@@ -158,9 +154,9 @@ export class GuestbookAdminService {
   }
 
   async listMessages(userId: number, eventId: number): Promise<GuestbookAdminMessageListDto> {
-    const event = await this.load(userId, eventId);
-    const guests = new Map((await this.activeGuests(event.id!)).map((g) => [g.id!, g]));
-    const messages = await this.activeMessages(event.id!);
+    await this.load(userId, eventId);
+    const guests = new Map((await this.activeGuests(eventId)).map((g) => [g.id!, g]));
+    const messages = await this.activeMessages(eventId);
     return {
       messages: messages.flatMap((m): GuestbookAdminMessageDto[] => {
         const guest = guests.get(m.guest_id);
@@ -170,7 +166,6 @@ export class GuestbookAdminService {
             id: m.id!,
             guestId: m.guest_id,
             nickname: guest.nickname,
-            tableNo: seatOf(guest.table_no, event.table_count),
             publicText: m.public_text,
             privateText: m.private_text,
             isHidden: Boolean(m.is_hidden),
@@ -186,7 +181,6 @@ export class GuestbookAdminService {
     const { messages } = await this.listMessages(userId, eventId);
     const rows = messages.map((m) => [
       new Date(m.createdAt).toISOString(),
-      m.tableNo === ENTRANCE_TABLE_NO ? CSV_ENTRANCE : m.tableNo,
       m.nickname,
       m.publicText ?? "",
       m.privateText ?? "",
@@ -280,7 +274,7 @@ export class GuestbookAdminService {
     return this.db.find<ITB_GUESTBOOK_GUEST>(
       GUESTBOOK_GUEST_TABLE,
       { event_id: eventId, record_status: RecordStatus.ACTIVE },
-      { columns: ["id", "event_id", "nickname", "table_no", "avatar", "created_dt"], orderBy: "id" },
+      { columns: ["id", "event_id", "nickname", "avatar", "created_dt"], orderBy: "id" },
     );
   }
 

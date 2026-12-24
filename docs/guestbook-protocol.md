@@ -2,7 +2,7 @@
 
 Master copy (fndom links here). Backend: `src/guestbook`.
 
-Any signed-in user can create guestbooks (the "owner"); each is its own session. Guests scan a QR (one per table, which seats them there, or the general link, which puts them at the entrance), pick a nickname and an avatar and leave messages; the LED "wall" page draws the tables and avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
+Any signed-in user can create guestbooks (the "owner"); each is its own session. Guests scan the guestbook's one QR code, pick a nickname and an avatar and leave messages; the LED "wall" page draws the room and the avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
 
 ## Basics
 
@@ -14,13 +14,11 @@ Any signed-in user can create guestbooks (the "owner"); each is its own session.
 
 | Secret      | Given to       | Sent as                                  | Notes                                                                                                                                    |
 | ----------- | -------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| join token  | QR codes, link | path segment of `/guestbook/join/:token` | 48 hex chars. Rotating blocks new joins; existing guests stay.                                                                           |
+| join token  | QR code, link  | path segment of `/guestbook/join/:token` | 48 hex chars. Rotating blocks new joins; existing guests stay.                                                                           |
 | guest token | one phone      | `X-Guest-Token` header / WS auth message | Returned once by join. Keep in `localStorage`. Stored hashed.                                                                            |
 | wall key    | the LED screen | `X-Wall-Key` header / WS auth message    | Read-only. Rotating closes open walls. Never put it in a URL path or query (a `#fragment` in the wall page link is fine: it isn't sent). |
 
-The table number is not a secret: each printed table QR carries it in the fndom link next to the join token (`?t=`). Guests are never asked for it. It is sent in the join body as `tableNo`.
-
-**Entrance:** `tableNo` 0. A guest joins there when `tableNo` is missing or unusable (not a whole number from 1 to `tableCount`), or that table already has 20 guests; this is never an error. The general link has no `?t=`, so it means the entrance. A guest whose stored `tableNo` is above `tableCount` (the owner lowered it) is at the entrance too: guest and wall payloads keep the stored number and clients apply this rule; owner lists and the CSV apply it on the server (CSV shows `Entrance`).
+There is one way in: `<fndom>/g/<join token>`, printed as a single QR code. There are no seats. `tableCount` is only how many (unnumbered) tables the wall draws as scenery. Everyone appears at the wall's entrance and walks freely. A `?t=` on an old link, or a `tableNo` in the join body, is ignored. (The `table_no` column remains and is always 0.)
 
 A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take part in several. `guestbookId` is not a secret.
 
@@ -31,7 +29,7 @@ A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take 
 | Guestbooks            | 5 per account, 50 ever (deleted included); 10 creations/hour                     |
 | Sockets               | 5 screens per guestbook, 200 screens and 3000 phones in total (close 1013 above) |
 | Tables                | 1–50                                                                             |
-| Guests                | 20 per table (the entrance has no cap of its own), 500 per guestbook             |
+| Guests                | 500 per guestbook                                                                |
 | Submissions per guest | 3                                                                                |
 | `title`               | 100                                                                              |
 | `nickname`            | 20, required                                                                     |
@@ -75,17 +73,17 @@ Open, paused, realtime messages and every limit except the account's own are per
 Shapes:
 
 - `State` = `{ title, tableCount, isOpen, isPaused }`
-- `Guest` = `{ id, nickname, tableNo, avatar }`
+- `Guest` = `{ id, nickname, avatar }`
 - `OwnMessage` = `{ id, publicText: string|null, hasPrivateText: boolean, createdAt }` (the private note is never sent back)
 - `Me` = `{ guestbookId, guest: Guest, event: State, messages: OwnMessage[], messagesRemaining }`
 
-| Method + path       | Auth        | Body                            | `data`                                                                          | Errors (`data.code`)                                                                           |
-| ------------------- | ----------- | ------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `GET /join/:token`  | join token  |                                 | `State` + `{ guestbookId, maxGuestsPerTable, maxMessagesPerGuest, fullTables }` | 404 `entity_not_found`                                                                         |
-| `POST /join/:token` | join token  | `{ nickname, tableNo, avatar }` | `Me` + `{ guestToken }`                                                         | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_guests`                 |
-| `GET /me`           | guest token |                                 | `Me`                                                                            | 401 `unauthorized_access` (removed or unknown: forget the token)                               |
-| `POST /me/avatar`   | guest token | `{ avatar }`                    | `Me`                                                                            | 401; 403; 400 `invalid_request_avatar`                                                         |
-| `POST /me/messages` | guest token | `{ publicText?, privateText? }` | `{ message: OwnMessage, messagesRemaining }`                                    | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit) |
+| Method + path       | Auth        | Body                            | `data`                                           | Errors (`data.code`)                                                                           |
+| ------------------- | ----------- | ------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `GET /join/:token`  | join token  |                                 | `State` + `{ guestbookId, maxMessagesPerGuest }` | 404 `entity_not_found`                                                                         |
+| `POST /join/:token` | join token  | `{ nickname, avatar }`          | `Me` + `{ guestToken }`                          | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_guests`                 |
+| `GET /me`           | guest token |                                 | `Me`                                             | 401 `unauthorized_access` (removed or unknown: forget the token)                               |
+| `POST /me/avatar`   | guest token | `{ avatar }`                    | `Me`                                             | 401; 403; 400 `invalid_request_avatar`                                                         |
+| `POST /me/messages` | guest token | `{ publicText?, privateText? }` | `{ message: OwnMessage, messagesRemaining }`     | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit) |
 
 **Rescanning**: if the phone has a stored guest token, call `GET /me` first. `POST /join/:token` with a valid `X-Guest-Token` also returns that guest unchanged instead of creating another.
 
@@ -99,7 +97,7 @@ Shapes:
   "tableCount": 12,
   "isOpen": true,
   "isPaused": false,
-  "guests": [{ "id": 1, "nickname": "…", "tableNo": 3, "avatar": {} }],
+  "guests": [{ "id": 1, "nickname": "…", "avatar": {} }],
   "messages": [{ "id": 1, "guestId": 1, "publicText": "…", "createdAt": 0 }]
 }
 ```
@@ -148,14 +146,14 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 - `Summary` = `State` + `{ id, guestCount, messageCount, createdAt }`
 - `AdminEvent` = `Summary` + `{ joinToken, wallKey }`
 - `AdminGuest` = `Guest` + `{ messageCount, createdAt }`
-- `AdminMessage` = `{ id, guestId, nickname, tableNo, publicText, privateText, isHidden, createdAt }`
+- `AdminMessage` = `{ id, guestId, nickname, publicText, privateText, isHidden, createdAt }`
 
 | Method + path (under `/events`)        | Body                                          | `data`                                                                                               |
 | -------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `GET /`                                |                                               | `{ guestbooks: Summary[], maxGuestbooks }`                                                           |
 | `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`   | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour |
 | `GET /:id`                             |                                               | `AdminEvent`                                                                                         |
-| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused? }` | `AdminEvent`. Lowering `tableCount` is always allowed (see Entrance)                                 |
+| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused? }` | `AdminEvent`                                                                                         |
 | `POST /:id/delete`                     | `{}`                                          | `{ deleted: true }`: links and sessions stop, sockets close                                          |
 | `POST /:id/rotate-join-link`           | `{}`                                          | `AdminEvent`                                                                                         |
 | `POST /:id/rotate-wall-key`            | `{}`                                          | `AdminEvent`                                                                                         |
@@ -171,7 +169,7 @@ A deleted message no longer counts towards its guest's 3.
 
 ## Data and deletion
 
-- Stored: nickname, table number, avatar part ids/colours, messages and private notes. No photo, name, email or IP.
+- Stored: nickname, avatar part ids/colours, messages and private notes. No photo, name, email or IP.
 - Kept until the owner deletes it; there is no automatic purge.
 - "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables).
 - Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.

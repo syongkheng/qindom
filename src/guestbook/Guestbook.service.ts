@@ -8,15 +8,12 @@ import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import {
-  ENTRANCE_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
-  MAX_GUESTS_PER_TABLE,
   MAX_GUESTS_TOTAL,
   MAX_MESSAGES_PER_GUEST,
   SECRET_BYTES,
-  seatOf,
   SECRET_PATTERN,
 } from "./Guestbook.constants.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
@@ -36,15 +33,15 @@ import {
   GuestbookWallMessageDto,
 } from "./Guestbook.types.js";
 
-const GUEST_COLUMNS = ["id", "event_id", "nickname", "table_no", "avatar"] as const;
+const GUEST_COLUMNS = ["id", "event_id", "nickname", "avatar"] as const;
 /** Deliberately without `private_text`: nothing built from this can leak it. */
 const WALL_MESSAGE_COLUMNS = ["id", "guest_id", "public_text", "created_dt"] as const;
 
 export type GuestbookGuestRow = Pick<ITB_GUESTBOOK_GUEST, (typeof GUEST_COLUMNS)[number]>;
 
-/** Check-then-insert must not interleave (single process), or two joins could both take the last seat. */
+/** Check-then-insert must not interleave (single process), or two joins could both take the last place. */
 export const guestbookLock = createKeyedLock();
-/** A guestbook's joins, table count changes and deletion happen one at a time. */
+/** A guestbook's joins, settings changes and deletion happen one at a time. */
 export const joinLock = (eventId: number) => `join:${eventId}`;
 /** One account's creations happen one at a time, so the cap holds. */
 export const createLock = (userId: number) => `create:${userId}`;
@@ -63,7 +60,6 @@ export const toStateDto = (event: ITB_GUESTBOOK_EVENT): GuestbookStateDto => ({
 export const toGuestDto = (guest: GuestbookGuestRow): GuestbookGuestDto => ({
   id: guest.id!,
   nickname: guest.nickname,
-  tableNo: guest.table_no,
   avatar: JSON.parse(guest.avatar) as GuestbookAvatar,
 });
 
@@ -85,22 +81,10 @@ export class GuestbookService {
 
   async publicEvent(joinToken: unknown): Promise<GuestbookPublicEventDto> {
     const event = await this.eventByJoinToken(joinToken);
-    const guests = await this.db.find<ITB_GUESTBOOK_GUEST>(
-      GUESTBOOK_GUEST_TABLE,
-      { event_id: event.id, record_status: RecordStatus.ACTIVE },
-      { columns: ["table_no"] },
-    );
-    const counts = new Map<number, number>();
-    for (const { table_no } of guests) counts.set(table_no, (counts.get(table_no) ?? 0) + 1);
     return {
       guestbookId: event.id!,
       ...toStateDto(event),
-      maxGuestsPerTable: MAX_GUESTS_PER_TABLE,
       maxMessagesPerGuest: MAX_MESSAGES_PER_GUEST,
-      fullTables: [...counts]
-        .filter(([tableNo, count]) => tableNo !== ENTRANCE_TABLE_NO && count >= MAX_GUESTS_PER_TABLE)
-        .map(([tableNo]) => tableNo)
-        .sort((a, b) => a - b),
     };
   }
 
@@ -108,7 +92,7 @@ export class GuestbookService {
   async join(joinToken: unknown, body: GuestbookJoinBody, existingToken?: string): Promise<GuestbookJoinedDto> {
     const { id } = await this.eventByJoinToken(joinToken);
     return guestbookLock(joinLock(id!), async () => {
-      // read again inside the lock: the owner may have changed the tables, rotated the link or deleted it
+      // read again inside the lock: the owner may have closed it, rotated the link or deleted it
       const event = await this.eventByJoinToken(joinToken);
       const existing = existingToken ? await this.findGuest(existingToken) : null;
       if (existing?.event_id === event.id) {
@@ -119,14 +103,13 @@ export class GuestbookService {
       const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
       const total = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
       if (total >= MAX_GUESTS_TOTAL) throw new Exceptions.InvalidRequest("guests", "limit");
-      const tableNo = await this.seatFor(event, body.tableNo);
 
       const guestToken = newSecret();
       const row = await this.db.insert<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
         event_id: event.id!,
         token_hash: sha256Hex(guestToken),
         nickname: body.nickname,
-        table_no: tableNo,
+        table_no: 0, // unused: there are no seats, the column stays
         avatar: JSON.stringify(body.avatar),
         record_status: RecordStatus.ACTIVE,
         created_dt: Date.now(),
@@ -134,18 +117,6 @@ export class GuestbookService {
       this.relay.publish(event.id!, { type: "guest_joined", guest: toGuestDto(row) });
       return { guestToken, ...(await this.meOf(event, row)) };
     });
-  }
-
-  /** The asked-for table, or the entrance when there is none or it is full. */
-  private async seatFor(event: ITB_GUESTBOOK_EVENT, asked: number): Promise<number> {
-    const tableNo = seatOf(asked, event.table_count);
-    if (tableNo === ENTRANCE_TABLE_NO) return tableNo;
-    const seated = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
-      event_id: event.id,
-      record_status: RecordStatus.ACTIVE,
-      table_no: tableNo,
-    });
-    return seated < MAX_GUESTS_PER_TABLE ? tableNo : ENTRANCE_TABLE_NO;
   }
 
   async me(token: string | undefined): Promise<GuestbookMeDto> {

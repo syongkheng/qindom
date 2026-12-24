@@ -11,7 +11,6 @@ export type GuestbookAction = (typeof GUESTBOOK_ACTIONS)[number];
 
 export interface GuestbookJoinBody {
   nickname: string;
-  tableNo: number;
   avatar: GuestbookAvatar;
 }
 
@@ -44,15 +43,12 @@ export interface GuestbookStateDto {
 export interface GuestbookPublicEventDto extends GuestbookStateDto {
   /** Phones key their stored session by it, so one phone can join several guestbooks. */
   guestbookId: number;
-  maxGuestsPerTable: number;
   maxMessagesPerGuest: number;
-  fullTables: number[];
 }
 
 export interface GuestbookGuestDto {
   id: number;
   nickname: string;
-  tableNo: number;
   avatar: GuestbookAvatar;
 }
 
@@ -121,7 +117,6 @@ export interface GuestbookAdminMessageDto {
   id: number;
   guestId: number;
   nickname: string;
-  tableNo: number;
   publicText: string | null;
   privateText: string | null;
   isHidden: boolean;

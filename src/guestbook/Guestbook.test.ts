@@ -26,7 +26,7 @@ import { cleanText, validateAvatar, validateJoinBody, validateMessageBody } from
 import {
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
-  MAX_GUESTS_PER_TABLE,
+  MAX_GUESTS_TOTAL,
   MAX_MESSAGES_PER_GUEST,
   isGuestbookPublicPath,
 } from "./Guestbook.constants.js";
@@ -102,8 +102,7 @@ async function setup(tableCount = 3) {
   const service = new GuestbookService(db, relay);
   const admin = new GuestbookAdminService(db, relay);
   const event = await admin.create(OWNER, { title: "A & B", tableCount, isOpen: true });
-  const join = (tableNo = 1, nickname = "Guest") =>
-    service.join(event.joinToken, validateJoinBody({ nickname, tableNo, avatar: AVATAR }));
+  const join = (nickname = "Guest") => service.join(event.joinToken, validateJoinBody({ nickname, avatar: AVATAR }));
   const wall = fakeSocket();
   relay.sendSnapshot(relay.addWall(wall.socket, event.id)!, await service.wall(event.wallKey));
   return { db, relay, service, admin, event, join, wall, advance: (ms: number) => (time += ms) };
@@ -116,14 +115,14 @@ describe("Guestbook validator", () => {
     assert.throws(() => validateMessageBody({ publicText: "🎉".repeat(101) }), /publicText/);
     assert.ok(validateMessageBody({ privateText: "爱".repeat(500) }).privateText);
     assert.throws(() => validateMessageBody({ privateText: "爱".repeat(501) }), /privateText/);
-    assert.throws(() => validateJoinBody({ nickname: "a".repeat(21), tableNo: 1, avatar: AVATAR }), /nickname/);
+    assert.throws(() => validateJoinBody({ nickname: "a".repeat(21), avatar: AVATAR }), /nickname/);
   });
 
   test("blank or invisible-only text is refused; control and bidi characters are stripped", () => {
     for (const blank of ["", "   ", "\u200B\u200D\uFEFF", "\u3164\u2800", "\u0000\u0007", "\u202E", "\uD800"]) {
       assert.equal(cleanText(blank), "", JSON.stringify(blank));
       assert.throws(() => validateMessageBody({ publicText: blank, privateText: blank }), /publicText/);
-      assert.throws(() => validateJoinBody({ nickname: blank, tableNo: 1, avatar: AVATAR }), /nickname/);
+      assert.throws(() => validateJoinBody({ nickname: blank, avatar: AVATAR }), /nickname/);
     }
     assert.equal(cleanText("hi\u0000\nthere\u202E"), "hi there");
     assert.equal(cleanText("a\r\nb", true), "a\nb");
@@ -169,7 +168,7 @@ describe("Guestbook service", () => {
   test("one avatar per phone: joining again with its token restores it", async () => {
     const { service, event, join } = await setup();
     const first = await join();
-    const body = validateJoinBody({ nickname: "Other", tableNo: 2, avatar: AVATAR });
+    const body = validateJoinBody({ nickname: "Other", avatar: AVATAR });
     const again = await service.join(event.joinToken, body, first.guestToken);
     assert.equal(again.guest.id, first.guest.id);
     assert.equal(again.guest.nickname, "Guest");
@@ -185,42 +184,27 @@ describe("Guestbook service", () => {
     assert.equal((await service.me(guestToken)).messagesRemaining, 0);
   });
 
-  test(`at most ${MAX_GUESTS_PER_TABLE} guests per table; the rest, and unusable tables, join at the entrance`, async () => {
-    const { service, admin, event, join } = await setup();
-    const results = await Promise.all(Array.from({ length: MAX_GUESTS_PER_TABLE + 3 }, () => join(2)));
-    assert.equal(results.filter((r) => r.guest.tableNo === 2).length, MAX_GUESTS_PER_TABLE);
-    assert.equal(results.filter((r) => r.guest.tableNo === 0).length, 3);
-    assert.deepEqual((await service.publicEvent(event.joinToken)).fullTables, [2]);
-    assert.equal((await join(4)).guest.tableNo, 0); // only 3 tables
-    for (const tableNo of [undefined, null, "2", 0, -1, 2.5, 51]) {
-      const body = validateJoinBody({ nickname: "x", tableNo, avatar: AVATAR });
-      assert.equal((await service.join(event.joinToken, body)).guest.tableNo, 0, String(tableNo));
-    }
-    const listed = (await admin.listGuests(OWNER, event.id)).guests;
-    assert.equal(listed.filter((g) => g.tableNo === 0).length, 11);
+  test(`no seats: a table number is ignored and only the ${MAX_GUESTS_TOTAL} total limits joining`, async () => {
+    const { db, service, admin, event, join } = await setup();
+    const body = validateJoinBody({ nickname: "Old link", tableNo: 2, avatar: AVATAR });
+    const { guest } = await service.join(event.joinToken, body);
+    assert.ok(!("tableNo" in guest));
+    const results = await Promise.allSettled(Array.from({ length: MAX_GUESTS_TOTAL + 2 }, () => join()));
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_GUESTS_TOTAL - 1);
+    const rows = await db.find<{ table_no: number }>("tb_guestbook_guest", {});
+    assert.ok(rows.every((r) => r.table_no === 0));
+    assert.ok(!("fullTables" in (await service.publicEvent(event.joinToken))));
+    assert.ok(!("tableNo" in (await admin.listGuests(OWNER, event.id)).guests[0]));
   });
 
   test("closed refuses joins and messages", async () => {
     const { service, admin, event, join } = await setup();
-    const { guestToken } = await join(3);
+    const { guestToken } = await join();
     await admin.update(OWNER, event.id, { isOpen: false });
     await assert.rejects(join(), { code: "guestbook_closed" });
     await assert.rejects(service.postMessage(guestToken, { publicText: "x", privateText: null }), {
       code: "guestbook_closed",
     });
-  });
-
-  test("lowering the table count sends those guests to the entrance, and raising it brings them back", async () => {
-    const { service, admin, event, join } = await setup();
-    const { guestToken } = await join(3);
-    await service.postMessage(guestToken, { publicText: "hi", privateText: null });
-    await admin.update(OWNER, event.id, { tableCount: 2 });
-    assert.equal((await service.wall(event.wallKey)).guests.length, 1);
-    assert.equal((await admin.listGuests(OWNER, event.id)).guests[0].tableNo, 0);
-    assert.equal((await admin.listMessages(OWNER, event.id)).messages[0].tableNo, 0);
-    assert.ok((await admin.exportCsv(OWNER, event.id)).includes('"Entrance","Guest"'));
-    await admin.update(OWNER, event.id, { tableCount: 3 });
-    assert.equal((await admin.listGuests(OWNER, event.id)).guests[0].tableNo, 3);
   });
 
   test("hide, unhide, remove guest and rotate keys", async () => {
@@ -279,10 +263,7 @@ describe("Guestbook ownership and accounts", () => {
     const mine = await join();
     await service.postMessage(mine.guestToken, { publicText: "mine", privateText: SECRET_NOTE });
     const other = await admin.create(STRANGER, { title: "Other", tableCount: 5, isOpen: true });
-    const theirs = await service.join(
-      other.joinToken,
-      validateJoinBody({ nickname: "Theirs", tableNo: 5, avatar: AVATAR }),
-    );
+    const theirs = await service.join(other.joinToken, validateJoinBody({ nickname: "Theirs", avatar: AVATAR }));
     await service.postMessage(theirs.guestToken, { publicText: "theirs", privateText: "their secret" });
     return { ...context, other, mine, theirs };
   }
@@ -390,7 +371,7 @@ describe("Guestbook ownership and accounts", () => {
 
   test("a phone's session belongs to one guestbook: joining another gives a new avatar", async () => {
     const { service, other, mine } = await twoBooks();
-    const body = validateJoinBody({ nickname: "Same phone", tableNo: 1, avatar: AVATAR });
+    const body = validateJoinBody({ nickname: "Same phone", avatar: AVATAR });
     const joined = await service.join(other.joinToken, body, mine.guestToken);
     assert.notEqual(joined.guest.id, mine.guest.id);
     assert.equal(joined.guestbookId, other.id);
@@ -556,7 +537,7 @@ describe("Guestbook HTTP + WebSockets", () => {
     const res = await fetch(`${base}/guestbook/join/${event.joinToken}`, {
       method: "POST",
       headers: headers(),
-      body: JSON.stringify({ nickname: "小明", tableNo: 1, avatar: AVATAR }),
+      body: JSON.stringify({ nickname: "小明", avatar: AVATAR }),
     });
     assert.equal(res.status, 200);
     const { data } = (await res.json()) as { data: { guestToken: string } };
@@ -731,7 +712,7 @@ describe("Guestbook HTTP + WebSockets", () => {
 
   test("a phone's action reaches the wall; bad credentials are closed", async () => {
     const { event, join } = context;
-    const { guestToken, guest } = await join(2);
+    const { guestToken, guest } = await join();
     const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey });
     assert.equal((await wall.next("snapshot")).title, "A & B");
     const phone = await open(GUESTBOOK_WS_PHONE_PATH, { type: "auth", token: guestToken });
