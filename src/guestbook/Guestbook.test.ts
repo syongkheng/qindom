@@ -217,6 +217,25 @@ describe("Guestbook service", () => {
     await assert.rejects(service.publicEvent(event.joinToken), { code: "entity_not_found" });
   });
 
+  test("a guest removed while their change is in flight does not come back on the wall", async () => {
+    const { service, admin, join, wall, db } = await setup();
+    const { guestToken, guest } = await join();
+    const update = db.update.bind(db);
+    db.update = (async (...args: Parameters<typeof update>) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return update(...args);
+    }) as typeof db.update;
+
+    await Promise.allSettled([
+      service.updateAvatar(guestToken, { avatar: validateAvatar(AVATAR) }),
+      new Promise((resolve) => setImmediate(resolve)).then(() => admin.removeGuest(guest.id)),
+    ]);
+    assert.equal(wall.sent.at(-1).type, "guest_removed");
+    await assert.rejects(service.updateAvatar(guestToken, { avatar: validateAvatar(AVATAR) }), {
+      code: "unauthorized_access",
+    });
+  });
+
   test("CSV cells are quoted and formulas neutralised", () => {
     assert.equal(toCsvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
     assert.equal(toCsvCell("a,b"), '"a,b"');
@@ -346,6 +365,33 @@ describe("Guestbook HTTP + WebSockets", () => {
       assert.ok(!log.includes(secret));
     }
     assert.ok(log.includes("/guestbook/join/[Redacted]"));
+  });
+
+  test("public bodies are capped at a few KB, before any token check", async () => {
+    for (const [type, body] of [
+      ["application/json", JSON.stringify({ nickname: "x".repeat(20_000) })],
+      ["application/x-www-form-urlencoded", `nickname=${"x".repeat(20_000)}`],
+    ]) {
+      const res = await fetch(`${base}/guestbook/join/nope`, {
+        method: "POST",
+        headers: headers({ "Content-Type": type }),
+        body,
+      });
+      assert.equal(res.status, 413);
+    }
+  });
+
+  test("a venue that used up the global limit does not lock the organiser out", async () => {
+    const from = { "X-Real-IP": "203.0.113.7" };
+    let last = 0;
+    for (let i = 0; i < 101; i++) {
+      const res = await fetch(`${base}/no-such-route`, { headers: headers(from) });
+      last = res.status;
+      await res.arrayBuffer();
+    }
+    assert.equal(last, 429);
+    const res = await fetch(`${base}/guestbook/admin/event`, { headers: headers(from) });
+    assert.equal(res.status, 401); // reached the sign-in check, not the limiter
   });
 
   test("organiser routes need a login, and SYSTEM_R5", async () => {

@@ -5,7 +5,7 @@ import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import { GUESTBOOK_EVENT_TABLE, GUESTBOOK_GUEST_TABLE, GUESTBOOK_MESSAGE_TABLE } from "./Guestbook.constants.js";
-import { guestbookLock, JOIN_LOCK, newSecret, toGuestDto, toStateDto, toWallMessageDto } from "./Guestbook.service.js";
+import { guestbookLock, guestLock, JOIN_LOCK, newSecret, toGuestDto, toStateDto, toWallMessageDto } from "./Guestbook.service.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
 import {
   GuestbookAdminEventDto,
@@ -149,18 +149,20 @@ export class GuestbookAdminService {
 
   /** Removes the guest and their messages; their phone's session stops working. */
   async removeGuest(guestId: number): Promise<GuestbookDeletedDto> {
-    const where = { id: guestId, record_status: RecordStatus.ACTIVE };
-    const guest = await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, ["id"]);
-    if (!guest) throw new Exceptions.NotFound("Guest not found");
-    const deleted = { record_status: RecordStatus.DELETED, updated_dt: Date.now() };
-    await this.db.update<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, deleted);
-    await this.db.update<ITB_GUESTBOOK_MESSAGE>(
-      GUESTBOOK_MESSAGE_TABLE,
-      { guest_id: guestId, record_status: RecordStatus.ACTIVE },
-      deleted,
-    );
-    this.relay.removeGuest(guestId);
-    return { deleted: true };
+    return guestbookLock(guestLock(guestId), async () => {
+      const where = { id: guestId, record_status: RecordStatus.ACTIVE };
+      const guest = await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, ["id"]);
+      if (!guest) throw new Exceptions.NotFound("Guest not found");
+      const deleted = { record_status: RecordStatus.DELETED, updated_dt: Date.now() };
+      await this.db.update<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, deleted);
+      await this.db.update<ITB_GUESTBOOK_MESSAGE>(
+        GUESTBOOK_MESSAGE_TABLE,
+        { guest_id: guestId, record_status: RecordStatus.ACTIVE },
+        deleted,
+      );
+      this.relay.removeGuest(guestId);
+      return { deleted: true as const };
+    });
   }
 
   private async createEvent(body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {

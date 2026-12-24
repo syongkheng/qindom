@@ -32,6 +32,8 @@ The table number is not a secret: it goes in the fndom QR link next to the join 
 | `publicText`          | 100                                        |
 | `privateText`         | 500 (newlines kept)                        |
 | REST rate             | 3000/min per IP; 60/min per guest token    |
+| Organiser rate        | 300/min per user; 100 failures/min per IP  |
+| Public request body   | 8 KB (413 above it)                        |
 | Actions               | 5/s per guest, extra ones silently dropped |
 
 Text is trimmed and control/bidi characters are removed. Blank or invisible-only counts as empty.
@@ -127,7 +129,7 @@ Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isP
 
 ## Organiser endpoints
 
-`/guestbook/admin/*`: fndom login cookie, `X-CSRF-Token` on POST, role `SYSTEM_R5` (else 401 `token_invalid` / 403). The global 100/min/IP limit applies.
+`/guestbook/admin/*`: fndom login cookie, `X-CSRF-Token` on POST, role `SYSTEM_R5` (else 401 `token_invalid` / 403). Not under the global per-IP limit (see Limits).
 
 - `AdminEvent` = `State` + `{ joinToken, wallKey, guestCount, messageCount, createdAt }`
 - `AdminGuest` = `Guest` + `{ messageCount, createdAt }`

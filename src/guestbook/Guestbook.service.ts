@@ -43,6 +43,8 @@ export type GuestbookGuestRow = Pick<ITB_GUESTBOOK_GUEST, (typeof GUEST_COLUMNS)
 /** Check-then-insert must not interleave (single process), or two joins could both take the last seat. */
 export const guestbookLock = createKeyedLock();
 export const JOIN_LOCK = "join";
+/** One guest's writes, and their removal, happen one at a time. */
+export const guestLock = (guestId: number) => `guest:${guestId}`;
 
 export const newSecret = () => crypto.randomBytes(SECRET_BYTES).toString("hex");
 
@@ -137,21 +139,25 @@ export class GuestbookService {
   async updateAvatar(token: string | undefined, body: GuestbookAvatarBody): Promise<GuestbookMeDto> {
     const { event, guest } = await this.session(token);
     if (!event.is_open) throw new Exceptions.GuestbookClosed();
-    const avatar = JSON.stringify(body.avatar);
-    await this.db.update<ITB_GUESTBOOK_GUEST>(
-      GUESTBOOK_GUEST_TABLE,
-      { id: guest.id, record_status: RecordStatus.ACTIVE },
-      { avatar, updated_dt: Date.now() },
-    );
-    const updated = { ...guest, avatar };
-    this.relay.publish({ type: "guest_updated", guest: toGuestDto(updated) });
-    return this.meOf(event, updated);
+    return guestbookLock(guestLock(guest.id!), async () => {
+      await this.assertStillHere(guest.id!);
+      const avatar = JSON.stringify(body.avatar);
+      await this.db.update<ITB_GUESTBOOK_GUEST>(
+        GUESTBOOK_GUEST_TABLE,
+        { id: guest.id, record_status: RecordStatus.ACTIVE },
+        { avatar, updated_dt: Date.now() },
+      );
+      const updated = { ...guest, avatar };
+      this.relay.publish({ type: "guest_updated", guest: toGuestDto(updated) });
+      return this.meOf(event, updated);
+    });
   }
 
   async postMessage(token: string | undefined, body: GuestbookMessageBody): Promise<GuestbookPostedDto> {
     const { event, guest } = await this.session(token);
     if (!event.is_open) throw new Exceptions.GuestbookClosed();
-    return guestbookLock(`message:${guest.id}`, async () => {
+    return guestbookLock(guestLock(guest.id!), async () => {
+      await this.assertStillHere(guest.id!);
       const sent = await this.db.count<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, {
         guest_id: guest.id,
         record_status: RecordStatus.ACTIVE,
@@ -244,6 +250,13 @@ export class GuestbookService {
         : undefined;
     if (!event) throw new Exceptions.NotFound("Guestbook not found");
     return event;
+  }
+
+  /** Checked inside the guest's lock: the organiser may have removed them since the session was read. */
+  private async assertStillHere(guestId: number): Promise<void> {
+    const where = { id: guestId, record_status: RecordStatus.ACTIVE };
+    const guest = await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, ["id"]);
+    if (!guest) throw new Exceptions.UnauthorizedAccess("Guest session not found");
   }
 
   private async session(token: string | undefined) {

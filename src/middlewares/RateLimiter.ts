@@ -3,7 +3,7 @@ import { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator, Options } from "express-rate-limit";
 import { Time } from "../constants/Time.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
-import { GUEST_TOKEN_HEADER, isGuestbookPublicPath } from "../guestbook/Guestbook.constants.js";
+import { GUEST_TOKEN_HEADER, isGuestbookPath } from "../guestbook/Guestbook.constants.js";
 
 /**
  * Key limiters by the real client IP. nginx sets X-Real-IP to $remote_addr, so
@@ -80,12 +80,12 @@ const limiter = ({
     },
   });
 
-/** Global fallback, all routes except the public guestbook ones, which have their own limiters. */
+/** Global fallback, all routes except the guestbook's, which have their own limiters. */
 export const globalLimiter = limiter({
   windowMs: Time.MINUTE_MS,
   limit: 100,
   message: "Too many requests. Please slow down.",
-  skip: (req) => isGuestbookPublicPath(req.path),
+  skip: (req) => isGuestbookPath(req.path),
 });
 
 /** POST /auth/login */
@@ -215,6 +215,25 @@ export const guestbookTokenLimiter = limiter({
   limit: 60,
   skip: (req) => !req.headers[GUEST_TOKEN_HEADER],
   keyGenerator: (req: Request) => `guestbook-guest:${sha256Hex(String(req.headers[GUEST_TOKEN_HEADER]))}`,
+  message: "Too many requests. Please slow down.",
+});
+
+/**
+ * `/guestbook/admin/*`, outside the global bucket so that nothing else on the venue's Wi-Fi can stop the
+ * organiser pausing or hiding. Per IP only failed requests count (before auth)…
+ */
+export const guestbookAdminFailureLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 100,
+  skipSuccessfulRequests: true,
+  message: "Too many requests. Please slow down.",
+});
+
+/** …and each signed-in user has their own allowance (runs after MandatoryTokenFilter). */
+export const guestbookAdminUserLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 300,
+  keyGenerator: (req: Request) => `guestbook-admin-user:${req.user?.id ?? "none"}`,
   message: "Too many requests. Please slow down.",
 });
 

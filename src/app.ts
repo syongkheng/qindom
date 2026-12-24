@@ -30,6 +30,7 @@ import createDebugController from "./debug/Debug.controller.js";
 import createGuestbookController from "./guestbook/Guestbook.controller.js";
 import createGuestbookAdminController from "./guestbook/GuestbookAdmin.controller.js";
 import { GuestbookRelay } from "./guestbook/Guestbook.relay.js";
+import { isGuestbookPublicPath, PUBLIC_BODY_LIMIT } from "./guestbook/Guestbook.constants.js";
 
 const BODY_LIMIT = "5mb";
 const URLENCODED_PARAMETER_LIMIT = 5000;
@@ -77,11 +78,21 @@ export function createRoutes(
     // fndom contact form (relayed to Telegram)
     ["/contact", mw.contactPublic, createContactController(db)],
     // Organiser first, so /guestbook/admin never falls into the public router
-    ["/guestbook/admin", mw.auth, createGuestbookAdminController(db, guestbookRelay)],
+    ["/guestbook/admin", mw.guestbookAdmin, createGuestbookAdminController(db, guestbookRelay)],
     ["/guestbook", mw.guestbook, createGuestbookController(db, guestbookRelay)],
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)
     ["/debug", isPrd ? mw.auth : mw.std, createDebugController()],
   ];
+}
+
+/** Public guestbook requests need no sign-in, so their bodies are capped before anything large is read. */
+function guestbookBodyLimit(): RequestHandler {
+  const json = express.json({ limit: PUBLIC_BODY_LIMIT });
+  const urlencoded = express.urlencoded({ limit: PUBLIC_BODY_LIMIT, extended: false });
+  return (req, res, next) => {
+    if (!isGuestbookPublicPath(req.path)) return next();
+    json(req, res, (err) => (err ? next(err) : urlencoded(req, res, next)));
+  };
 }
 
 function securityHeaders(isPrd: boolean): RequestHandler {
@@ -118,6 +129,7 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   app.use(securityHeaders(isPrd));
   app.use(globalLimiter);
   app.use(cookieParser());
+  app.use(guestbookBodyLimit());
   app.use(express.json({ limit: BODY_LIMIT }));
   app.use(express.urlencoded({ limit: BODY_LIMIT, extended: true, parameterLimit: URLENCODED_PARAMETER_LIMIT }));
 
