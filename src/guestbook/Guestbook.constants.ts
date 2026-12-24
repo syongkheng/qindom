@@ -6,6 +6,11 @@ export const GUESTBOOK_MESSAGE_TABLE = "tb_guestbook_message";
 export const MAX_GUESTBOOKS_PER_USER = 5;
 export const MAX_GUESTBOOKS_EVER_PER_USER = 50;
 export const MAX_TABLE_COUNT = 50;
+/** `table_no` of a guest with no table: no QR table, or that table was full. */
+export const ENTRANCE_TABLE_NO = 0;
+/** A table the count no longer reaches is the entrance too. Stored numbers are kept, so raising it back reseats them. */
+export const seatOf = (tableNo: number, tableCount: number): number =>
+  tableNo <= tableCount ? tableNo : ENTRANCE_TABLE_NO;
 export const MAX_GUESTS_PER_TABLE = 20;
 export const MAX_GUESTS_TOTAL = 500;
 export const MAX_MESSAGES_PER_GUEST = 3;

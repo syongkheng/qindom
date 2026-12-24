@@ -4,6 +4,7 @@ import {
   AVATAR_COLOURS,
   AVATAR_PARTS,
   COLOUR_PATTERN,
+  ENTRANCE_TABLE_NO,
   MAX_TABLE_COUNT,
   NICKNAME_MAX_LENGTH,
   PRIVATE_TEXT_MAX_LENGTH,
@@ -60,6 +61,12 @@ function integerInRange(value: unknown, field: string, max: number): number {
   return n;
 }
 
+/** The table comes from a QR link nobody types: anything unusable means the entrance, never an error. */
+function tableOrEntrance(value: unknown): number {
+  const n = Number.isInteger(value) ? (value as number) : ENTRANCE_TABLE_NO;
+  return n >= 1 && n <= MAX_TABLE_COUNT ? n : ENTRANCE_TABLE_NO;
+}
+
 /** Rebuilds the avatar from allow-listed part ids and `#rrggbb` colours; unknown keys are dropped. */
 export function validateAvatar(value: unknown): GuestbookAvatar {
   V.required(value, "avatar");
@@ -80,7 +87,7 @@ export function validateAvatar(value: unknown): GuestbookAvatar {
 export function validateJoinBody(body: Record<string, unknown> = {}): GuestbookJoinBody {
   return {
     nickname: requiredField(body.nickname, "nickname", NICKNAME_MAX_LENGTH),
-    tableNo: integerInRange(body.tableNo, "tableNo", MAX_TABLE_COUNT),
+    tableNo: tableOrEntrance(body.tableNo),
     avatar: validateAvatar(body.avatar),
   };
 }

@@ -8,6 +8,7 @@ import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import {
+  ENTRANCE_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
@@ -15,6 +16,7 @@ import {
   MAX_GUESTS_TOTAL,
   MAX_MESSAGES_PER_GUEST,
   SECRET_BYTES,
+  seatOf,
   SECRET_PATTERN,
 } from "./Guestbook.constants.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
@@ -96,7 +98,7 @@ export class GuestbookService {
       maxGuestsPerTable: MAX_GUESTS_PER_TABLE,
       maxMessagesPerGuest: MAX_MESSAGES_PER_GUEST,
       fullTables: [...counts]
-        .filter(([, count]) => count >= MAX_GUESTS_PER_TABLE)
+        .filter(([tableNo, count]) => tableNo !== ENTRANCE_TABLE_NO && count >= MAX_GUESTS_PER_TABLE)
         .map(([tableNo]) => tableNo)
         .sort((a, b) => a - b),
     };
@@ -114,22 +116,17 @@ export class GuestbookService {
       }
 
       if (!event.is_open) throw new Exceptions.GuestbookClosed();
-      if (body.tableNo > event.table_count) throw new Exceptions.InvalidRequest("tableNo", "format");
       const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
       const total = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
       if (total >= MAX_GUESTS_TOTAL) throw new Exceptions.InvalidRequest("guests", "limit");
-      const seated = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
-        ...active,
-        table_no: body.tableNo,
-      });
-      if (seated >= MAX_GUESTS_PER_TABLE) throw new Exceptions.InvalidRequest("tableNo", "limit");
+      const tableNo = await this.seatFor(event, body.tableNo);
 
       const guestToken = newSecret();
       const row = await this.db.insert<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
         event_id: event.id!,
         token_hash: sha256Hex(guestToken),
         nickname: body.nickname,
-        table_no: body.tableNo,
+        table_no: tableNo,
         avatar: JSON.stringify(body.avatar),
         record_status: RecordStatus.ACTIVE,
         created_dt: Date.now(),
@@ -137,6 +134,18 @@ export class GuestbookService {
       this.relay.publish(event.id!, { type: "guest_joined", guest: toGuestDto(row) });
       return { guestToken, ...(await this.meOf(event, row)) };
     });
+  }
+
+  /** The asked-for table, or the entrance when there is none or it is full. */
+  private async seatFor(event: ITB_GUESTBOOK_EVENT, asked: number): Promise<number> {
+    const tableNo = seatOf(asked, event.table_count);
+    if (tableNo === ENTRANCE_TABLE_NO) return tableNo;
+    const seated = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
+      event_id: event.id,
+      record_status: RecordStatus.ACTIVE,
+      table_no: tableNo,
+    });
+    return seated < MAX_GUESTS_PER_TABLE ? tableNo : ENTRANCE_TABLE_NO;
   }
 
   async me(token: string | undefined): Promise<GuestbookMeDto> {

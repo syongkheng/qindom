@@ -2,7 +2,7 @@
 
 Master copy (fndom links here). Backend: `src/guestbook`.
 
-Any signed-in user can create guestbooks (the "owner"); each is its own session. Guests scan a QR (per table, or one general link where they pick the table), pick a nickname and an avatar and leave messages; the LED "wall" page draws the tables and avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
+Any signed-in user can create guestbooks (the "owner"); each is its own session. Guests scan a QR (one per table, which seats them there, or the general link, which puts them at the entrance), pick a nickname and an avatar and leave messages; the LED "wall" page draws the tables and avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
 
 ## Basics
 
@@ -18,7 +18,9 @@ Any signed-in user can create guestbooks (the "owner"); each is its own session.
 | guest token | one phone      | `X-Guest-Token` header / WS auth message | Returned once by join. Keep in `localStorage`. Stored hashed.                                                                            |
 | wall key    | the LED screen | `X-Wall-Key` header / WS auth message    | Read-only. Rotating closes open walls. Never put it in a URL path or query (a `#fragment` in the wall page link is fine: it isn't sent). |
 
-The table number is not a secret: a table QR carries it in the fndom link next to the join token (`?t=`); the general link leaves it out and the guest picks. It is sent in the join body.
+The table number is not a secret: each printed table QR carries it in the fndom link next to the join token (`?t=`). Guests are never asked for it. It is sent in the join body as `tableNo`.
+
+**Entrance:** `tableNo` 0. A guest joins there when `tableNo` is missing or unusable (not a whole number from 1 to `tableCount`), or that table already has 20 guests; this is never an error. The general link has no `?t=`, so it means the entrance. A guest whose stored `tableNo` is above `tableCount` (the owner lowered it) is at the entrance too: guest and wall payloads keep the stored number and clients apply this rule; owner lists and the CSV apply it on the server (CSV shows `Entrance`).
 
 A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take part in several. `guestbookId` is not a secret.
 
@@ -29,7 +31,7 @@ A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take 
 | Guestbooks            | 5 per account, 50 ever (deleted included); 10 creations/hour                     |
 | Sockets               | 5 screens per guestbook, 200 screens and 3000 phones in total (close 1013 above) |
 | Tables                | 1–50                                                                             |
-| Guests                | 20 per table, 500 per guestbook                                                  |
+| Guests                | 20 per table (the entrance has no cap of its own), 500 per guestbook             |
 | Submissions per guest | 3                                                                                |
 | `title`               | 100                                                                              |
 | `nickname`            | 20, required                                                                     |
@@ -77,13 +79,13 @@ Shapes:
 - `OwnMessage` = `{ id, publicText: string|null, hasPrivateText: boolean, createdAt }` (the private note is never sent back)
 - `Me` = `{ guestbookId, guest: Guest, event: State, messages: OwnMessage[], messagesRemaining }`
 
-| Method + path       | Auth        | Body                            | `data`                                                                          | Errors (`data.code`)                                                                                                              |
-| ------------------- | ----------- | ------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /join/:token`  | join token  |                                 | `State` + `{ guestbookId, maxGuestsPerTable, maxMessagesPerGuest, fullTables }` | 404 `entity_not_found`                                                                                                            |
-| `POST /join/:token` | join token  | `{ nickname, tableNo, avatar }` | `Me` + `{ guestToken }`                                                         | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_tableNo` (`typeOfError: "limit"` = table full) / `_guests` |
-| `GET /me`           | guest token |                                 | `Me`                                                                            | 401 `unauthorized_access` (removed or unknown: forget the token)                                                                  |
-| `POST /me/avatar`   | guest token | `{ avatar }`                    | `Me`                                                                            | 401; 403; 400 `invalid_request_avatar`                                                                                            |
-| `POST /me/messages` | guest token | `{ publicText?, privateText? }` | `{ message: OwnMessage, messagesRemaining }`                                    | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit)                                    |
+| Method + path       | Auth        | Body                            | `data`                                                                          | Errors (`data.code`)                                                                           |
+| ------------------- | ----------- | ------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GET /join/:token`  | join token  |                                 | `State` + `{ guestbookId, maxGuestsPerTable, maxMessagesPerGuest, fullTables }` | 404 `entity_not_found`                                                                         |
+| `POST /join/:token` | join token  | `{ nickname, tableNo, avatar }` | `Me` + `{ guestToken }`                                                         | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_guests`                 |
+| `GET /me`           | guest token |                                 | `Me`                                                                            | 401 `unauthorized_access` (removed or unknown: forget the token)                               |
+| `POST /me/avatar`   | guest token | `{ avatar }`                    | `Me`                                                                            | 401; 403; 400 `invalid_request_avatar`                                                         |
+| `POST /me/messages` | guest token | `{ publicText?, privateText? }` | `{ message: OwnMessage, messagesRemaining }`                                    | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit) |
 
 **Rescanning**: if the phone has a stored guest token, call `GET /me` first. `POST /join/:token` with a valid `X-Guest-Token` also returns that guest unchanged instead of creating another.
 
@@ -153,7 +155,7 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 | `GET /`                                |                                               | `{ guestbooks: Summary[], maxGuestbooks }`                                                           |
 | `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`   | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour |
 | `GET /:id`                             |                                               | `AdminEvent`                                                                                         |
-| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused? }` | `AdminEvent`. 400 `invalid_request_tableCount` (`limit`) if a table being removed has guests         |
+| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused? }` | `AdminEvent`. Lowering `tableCount` is always allowed (see Entrance)                                 |
 | `POST /:id/delete`                     | `{}`                                          | `{ deleted: true }`: links and sessions stop, sockets close                                          |
 | `POST /:id/rotate-join-link`           | `{}`                                          | `AdminEvent`                                                                                         |
 | `POST /:id/rotate-wall-key`            | `{}`                                          | `AdminEvent`                                                                                         |

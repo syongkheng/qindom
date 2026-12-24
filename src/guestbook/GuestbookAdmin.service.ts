@@ -5,11 +5,13 @@ import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import {
+  ENTRANCE_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
+  seatOf,
 } from "./Guestbook.constants.js";
 import {
   createLock,
@@ -35,6 +37,7 @@ import {
 } from "./Guestbook.types.js";
 
 const CSV_HEADER = ["Sent at (UTC)", "Table", "Nickname", "Message", "Private note", "Hidden"];
+const CSV_ENTRANCE = "Entrance";
 /** Excel needs the BOM to read UTF-8 (Chinese, emoji). */
 const CSV_BOM = "\uFEFF";
 /** Spreadsheet apps run a cell starting with one of these as a formula. */
@@ -103,15 +106,12 @@ export class GuestbookAdminService {
 
   async update(userId: number, eventId: number, body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
     await this.load(userId, eventId);
-    // The join lock: a join must not land on a table that is being removed.
+    // The join lock: a join reads the table count and the guestbook's existence.
     return guestbookLock(joinLock(eventId), async () => {
       const current = await this.load(userId, eventId);
       const changes: Partial<ITB_GUESTBOOK_EVENT> = {};
       if (body.title !== undefined) changes.title = body.title;
-      if (body.tableCount !== undefined) {
-        await this.assertTablesFit(eventId, body.tableCount);
-        changes.table_count = body.tableCount;
-      }
+      if (body.tableCount !== undefined) changes.table_count = body.tableCount;
       if (body.isOpen !== undefined) changes.is_open = Number(body.isOpen);
       if (body.isPaused !== undefined) changes.is_paused = Number(body.isPaused);
       if (Object.keys(changes).length === 0) return this.toAdminDto(current);
@@ -150,6 +150,7 @@ export class GuestbookAdminService {
     return {
       guests: guests.map((guest) => ({
         ...toGuestDto(guest),
+        tableNo: seatOf(guest.table_no, event.table_count),
         messageCount: messages.filter((m) => m.guest_id === guest.id).length,
         createdAt: Number(guest.created_dt),
       })),
@@ -169,7 +170,7 @@ export class GuestbookAdminService {
             id: m.id!,
             guestId: m.guest_id,
             nickname: guest.nickname,
-            tableNo: guest.table_no,
+            tableNo: seatOf(guest.table_no, event.table_count),
             publicText: m.public_text,
             privateText: m.private_text,
             isHidden: Boolean(m.is_hidden),
@@ -185,7 +186,7 @@ export class GuestbookAdminService {
     const { messages } = await this.listMessages(userId, eventId);
     const rows = messages.map((m) => [
       new Date(m.createdAt).toISOString(),
-      m.tableNo,
+      m.tableNo === ENTRANCE_TABLE_NO ? CSV_ENTRANCE : m.tableNo,
       m.nickname,
       m.publicText ?? "",
       m.privateText ?? "",
@@ -253,11 +254,6 @@ export class GuestbookAdminService {
     const updated = { ...current, ...data };
     this.relay.eventChanged(updated.id!, toStateDto(updated));
     return this.toAdminDto(updated);
-  }
-
-  private async assertTablesFit(eventId: number, tableCount: number): Promise<void> {
-    const guests = await this.activeGuests(eventId);
-    if (guests.some((g) => g.table_no > tableCount)) throw new Exceptions.InvalidRequest("tableCount", "limit");
   }
 
   /** The one way to a guestbook: it must be this user's and not deleted. */

@@ -185,23 +185,42 @@ describe("Guestbook service", () => {
     assert.equal((await service.me(guestToken)).messagesRemaining, 0);
   });
 
-  test(`at most ${MAX_GUESTS_PER_TABLE} guests per table, also when joining at once`, async () => {
-    const { service, event, join } = await setup();
-    const results = await Promise.allSettled(Array.from({ length: MAX_GUESTS_PER_TABLE + 3 }, () => join(2)));
-    assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_GUESTS_PER_TABLE);
+  test(`at most ${MAX_GUESTS_PER_TABLE} guests per table; the rest, and unusable tables, join at the entrance`, async () => {
+    const { service, admin, event, join } = await setup();
+    const results = await Promise.all(Array.from({ length: MAX_GUESTS_PER_TABLE + 3 }, () => join(2)));
+    assert.equal(results.filter((r) => r.guest.tableNo === 2).length, MAX_GUESTS_PER_TABLE);
+    assert.equal(results.filter((r) => r.guest.tableNo === 0).length, 3);
     assert.deepEqual((await service.publicEvent(event.joinToken)).fullTables, [2]);
-    await assert.rejects(join(4), /tableNo/);
+    assert.equal((await join(4)).guest.tableNo, 0); // only 3 tables
+    for (const tableNo of [undefined, null, "2", 0, -1, 2.5, 51]) {
+      const body = validateJoinBody({ nickname: "x", tableNo, avatar: AVATAR });
+      assert.equal((await service.join(event.joinToken, body)).guest.tableNo, 0, String(tableNo));
+    }
+    const listed = (await admin.listGuests(OWNER, event.id)).guests;
+    assert.equal(listed.filter((g) => g.tableNo === 0).length, 11);
   });
 
-  test("closed refuses joins and messages; table count can't drop below an occupied table", async () => {
+  test("closed refuses joins and messages", async () => {
     const { service, admin, event, join } = await setup();
     const { guestToken } = await join(3);
-    await assert.rejects(admin.update(OWNER, event.id, { tableCount: 2 }), /tableCount/);
     await admin.update(OWNER, event.id, { isOpen: false });
     await assert.rejects(join(), { code: "guestbook_closed" });
     await assert.rejects(service.postMessage(guestToken, { publicText: "x", privateText: null }), {
       code: "guestbook_closed",
     });
+  });
+
+  test("lowering the table count sends those guests to the entrance, and raising it brings them back", async () => {
+    const { service, admin, event, join } = await setup();
+    const { guestToken } = await join(3);
+    await service.postMessage(guestToken, { publicText: "hi", privateText: null });
+    await admin.update(OWNER, event.id, { tableCount: 2 });
+    assert.equal((await service.wall(event.wallKey)).guests.length, 1);
+    assert.equal((await admin.listGuests(OWNER, event.id)).guests[0].tableNo, 0);
+    assert.equal((await admin.listMessages(OWNER, event.id)).messages[0].tableNo, 0);
+    assert.ok((await admin.exportCsv(OWNER, event.id)).includes('"Entrance","Guest"'));
+    await admin.update(OWNER, event.id, { tableCount: 3 });
+    assert.equal((await admin.listGuests(OWNER, event.id)).guests[0].tableNo, 3);
   });
 
   test("hide, unhide, remove guest and rotate keys", async () => {
