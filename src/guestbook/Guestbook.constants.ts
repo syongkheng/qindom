@@ -13,8 +13,8 @@ export const NICKNAME_MAX_LENGTH = 20;
 export const PUBLIC_TEXT_MAX_LENGTH = 100;
 export const PRIVATE_TEXT_MAX_LENGTH = 500;
 
-/** Guests only send a nickname, an avatar and short messages. */
-export const PUBLIC_BODY_LIMIT = "8kb";
+/** Guests send a nickname, an avatar and short messages; the organiser a few settings. */
+export const GUESTBOOK_BODY_LIMIT = "8kb";
 
 /** Join token and wall key: 24 random bytes as 48 hex chars (hex, because the column collation ignores case). */
 export const SECRET_BYTES = 24;
@@ -35,7 +35,7 @@ export const COLOUR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
 /**
  * Guest and wall requests: everything under /guestbook except /guestbook/admin. They aren't pushed to
- * the Telegram request log and only take small bodies.
+ * the Telegram request log.
  */
 export const isGuestbookPath = (path: string): boolean => /^\/guestbook(\/|$)/i.test(path);
 

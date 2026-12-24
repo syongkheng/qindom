@@ -13,6 +13,8 @@ import { CameraRelay } from "../camera/Camera.relay.js";
 import { ErrorHandler } from "../middlewares/ErrorHandler.js";
 import { logger } from "../utils/logging/Logger.js";
 import { sanitizePath } from "../utils/logging/LogSanitizer.js";
+import { signToken } from "../token/Token.service.js";
+import mysqlDb from "../config/db/mysql.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { TelegramLogSender } from "../utils/logging/TelegramLogSender.js";
 import { GuestbookService } from "./Guestbook.service.js";
@@ -392,6 +394,59 @@ describe("Guestbook HTTP + WebSockets", () => {
     assert.equal(last, 429);
     const res = await fetch(`${base}/guestbook/admin/event`, { headers: headers(from) });
     assert.equal(res.status, 401); // reached the sign-in check, not the limiter
+  });
+
+  describe("on a venue address that is out of allowance", () => {
+    const from = { "X-Real-IP": "203.0.113.9" };
+    const previousSecret = process.env.JWT_SECRET;
+    let cookie = "";
+
+    before(async () => {
+      process.env.JWT_SECRET = "guestbook-test-secret";
+      cookie = `jwt_token=${signToken({ id: 1, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 })}`;
+      mock.method(mysqlDb, "findOne", async () => undefined);
+      for (const path of ["/no-such-route", "/guestbook/admin/event"]) {
+        let last = 0;
+        for (let i = 0; i < 101; i++) {
+          const res = await fetch(`${base}${path}`, { headers: headers(from) });
+          last = res.status;
+          await res.arrayBuffer();
+        }
+        assert.equal(last, 429, path);
+      }
+    });
+
+    after(() => {
+      if (previousSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = previousSecret;
+    });
+
+    // 401 here is the revocation lookup (mocked: no such user) — the request got past the limiter.
+    test("a signed session still reaches the organiser's auth check", async () => {
+      const res = await fetch(`${base}/guestbook/admin/event`, { headers: headers({ ...from, Cookie: cookie }) });
+      assert.equal(res.status, 401);
+    });
+
+    test("session verification has its own per-user limit; login keeps the global one", async () => {
+      const post = (path: string, extra: Record<string, string> = {}) =>
+        fetch(`${base}${path}`, { method: "POST", headers: headers({ ...from, ...extra }), body: "{}" });
+      assert.equal((await post("/auth/verification")).status, 429);
+      assert.equal((await post("/auth/verification", { Cookie: "jwt_token=forged" })).status, 429);
+      assert.equal((await post("/auth/login", { Cookie: cookie })).status, 429);
+      for (let i = 0; i < 60; i++) {
+        assert.equal((await post("/auth/verification", { Cookie: cookie })).status, 401);
+      }
+      assert.equal((await post("/auth/verification", { Cookie: cookie })).status, 429);
+    });
+  });
+
+  test("organiser bodies are capped too, before the sign-in check", async () => {
+    const res = await fetch(`${base}/guestbook/admin/event`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ title: "x".repeat(20_000) }),
+    });
+    assert.equal(res.status, 413);
   });
 
   test("organiser routes need a login, and SYSTEM_R5", async () => {

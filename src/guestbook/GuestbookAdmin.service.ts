@@ -5,7 +5,15 @@ import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import { GUESTBOOK_EVENT_TABLE, GUESTBOOK_GUEST_TABLE, GUESTBOOK_MESSAGE_TABLE } from "./Guestbook.constants.js";
-import { guestbookLock, guestLock, JOIN_LOCK, newSecret, toGuestDto, toStateDto, toWallMessageDto } from "./Guestbook.service.js";
+import {
+  guestbookLock,
+  guestLock,
+  JOIN_LOCK,
+  newSecret,
+  toGuestDto,
+  toStateDto,
+  toWallMessageDto,
+} from "./Guestbook.service.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
 import {
   GuestbookAdminEventDto,

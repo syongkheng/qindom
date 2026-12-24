@@ -3,6 +3,8 @@ import { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator, Options } from "express-rate-limit";
 import { Time } from "../constants/Time.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
+import { verifyToken } from "../token/Token.service.js";
+import { JWT_COOKIE } from "../utils/AuthCookieUtilities.js";
 import { GUEST_TOKEN_HEADER, isGuestbookPath } from "../guestbook/Guestbook.constants.js";
 
 /**
@@ -80,12 +82,41 @@ const limiter = ({
     },
   });
 
-/** Global fallback, all routes except the guestbook's, which have their own limiters. */
+/**
+ * The user named by a session cookie whose JWT signature and expiry check out, else null. Only for
+ * choosing a bucket: it doesn't check revocation, so it never stands in for the auth filters.
+ */
+function signedSessionUser(req: Request): string | null {
+  const token = req.cookies?.[JWT_COOKIE];
+  if (typeof token !== "string" || !token) return null;
+  try {
+    const { username, system } = verifyToken(token);
+    return `${username}_${system}`;
+  } catch {
+    return null;
+  }
+}
+
+const isSessionCheck = (req: Request) => /^\/auth\/verification\/?$/i.test(req.path);
+
+/**
+ * Global fallback for all routes except the guestbook's, which have their own limiters, and a signed-in
+ * session check (`sessionCheckLimiter`), so a shared address can't make a signed-in user look signed out.
+ */
 export const globalLimiter = limiter({
   windowMs: Time.MINUTE_MS,
   limit: 100,
   message: "Too many requests. Please slow down.",
-  skip: (req) => isGuestbookPath(req.path),
+  skip: (req) => isGuestbookPath(req.path) || (isSessionCheck(req) && signedSessionUser(req) !== null),
+});
+
+/** POST /auth/verification with a signed session, per user (without one, the global limiter counts it). */
+export const sessionCheckLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 60,
+  skip: (req) => signedSessionUser(req) === null,
+  keyGenerator: (req: Request) => `session-check-user:${signedSessionUser(req)}`,
+  message: "Too many requests. Please slow down.",
 });
 
 /** POST /auth/login */
@@ -220,12 +251,14 @@ export const guestbookTokenLimiter = limiter({
 
 /**
  * `/guestbook/admin/*`, outside the global bucket so that nothing else on the venue's Wi-Fi can stop the
- * organiser pausing or hiding. Per IP only failed requests count (before auth)…
+ * organiser pausing or hiding. Per IP only failed requests without a signed session count (before auth),
+ * so anonymous noise never blocks a signed-in organiser…
  */
 export const guestbookAdminFailureLimiter = limiter({
   windowMs: Time.MINUTE_MS,
   limit: 100,
   skipSuccessfulRequests: true,
+  skip: (req) => signedSessionUser(req) !== null,
   message: "Too many requests. Please slow down.",
 });
 

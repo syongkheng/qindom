@@ -1,6 +1,6 @@
 ## Middlewares
 
-The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware stack"): CORS → security headers → `globalLimiter` → cookieParser / body parsers → the route's preset chain → router → 404 catch-all (registry `Exceptions.NotFound`) → `ErrorHandler`.
+The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware stack"): CORS → security headers → cookieParser → `globalLimiter` → body parsers → the route's preset chain → router → 404 catch-all (registry `Exceptions.NotFound`) → `ErrorHandler`.
 
 Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add per-route `MandatoryTokenFilter` / `OptionalTokenFilter` / limiters only when some of their routes need them.
 
@@ -57,7 +57,7 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 
 | Limiter                  | Limit / window | Notes                                                                                 |
 | ------------------------ | -------------- | ------------------------------------------------------------------------------------- |
-| `globalLimiter`          | 100 / 1 min    | every route except public `/guestbook/*`                                              |
+| `globalLimiter`          | 100 / 1 min    | every route except `/guestbook/*` and `POST /auth/verification` with a signed session |
 | `loginLimiter`           | 10 / 15 min    |                                                                                       |
 | `preflightLimiter`       | 30 / 15 min    | `/auth/preflight` (account existence)                                                 |
 | `passwordCheckLimiter`   | 10 / 15 min    | failures only, keyed on `req.user.id`; `/auth/password/validate` + `/update` share it |
@@ -73,6 +73,8 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `cameraClaimIpLimiter`   | 10 / 15 min    | failures only                                                                         |
 | `cameraClaimUserLimiter` | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
 | `guestbookIpLimiter`     | 3000 / 1 min   | public `/guestbook/*` (one venue Wi-Fi IP); these paths skip `globalLimiter`          |
+| `guestbookAdmin*`        | 300 / 1 min    | per user; anonymous failures 100 / 1 min per IP                                       |
+| `sessionCheckLimiter`    | 60 / 1 min     | per user, `POST /auth/verification` with a signed session                             |
 | `guestbookTokenLimiter`  | 60 / 1 min     | keyed on the hashed `X-Guest-Token`                                                   |
 
 Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs, limit })` is a small synchronous fixed-window counter with the same key (X-Real-IP, IPv6 /56, socket address): `allow(req)` counts the attempt and returns whether it is within the limit. Used for `/camera/ws/phone`: `CAMERA_PHONE_UPGRADE_LIMIT` 60 per `CAMERA_PHONE_UPGRADE_WINDOW_MS` 15 min → 429 on the upgrade before any DB lookup.

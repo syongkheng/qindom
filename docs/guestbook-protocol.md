@@ -32,8 +32,8 @@ The table number is not a secret: it goes in the fndom QR link next to the join 
 | `publicText`          | 100                                        |
 | `privateText`         | 500 (newlines kept)                        |
 | REST rate             | 3000/min per IP; 60/min per guest token    |
-| Organiser rate        | 300/min per user; 100 failures/min per IP  |
-| Public request body   | 8 KB (413 above it)                        |
+| Organiser rate        | 300/min per user; 100 anonymous fails/IP   |
+| Request body          | 8 KB, organiser too (413 above it)         |
 | Actions               | 5/s per guest, extra ones silently dropped |
 
 Text is trimmed and control/bidi characters are removed. Blank or invisible-only counts as empty.
