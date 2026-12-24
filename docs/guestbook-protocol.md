@@ -128,14 +128,17 @@ Send `{ "type": "auth", "key": "<wall key>" }`. The server answers `{ "type": "s
 | `{ type: "message_removed", messageId }`                         | hidden or deleted: take it down now            |
 | `{ type: "event_updated", title, tableCount, isOpen, isPaused }` |                                                |
 | `{ type: "action", guestId, action }`                            | see below                                      |
+| `{ type: "cue", cue }`                                           | the owner is playing a moment, see below       |
 
 Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know. Reconnecting gives a fresh snapshot. The wall sends nothing after auth.
 
 `action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`. Positions live only on the wall. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
 
+`cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening) or `stop`. Moments are live only: nothing is stored, and a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons, which send nothing to the server.
+
 ### Phone
 
-Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`. The server only pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }`. Unknown messages are ignored.
+Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`. The server pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }` and `{ type: "cue", cue }` (to tell the guest what is on the screen). Unknown messages are ignored.
 
 ## Owner endpoints
 
@@ -157,6 +160,7 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 | `POST /:id/delete`                     | `{}`                                          | `{ deleted: true }`: links and sessions stop, sockets close                                          |
 | `POST /:id/rotate-join-link`           | `{}`                                          | `AdminEvent`                                                                                         |
 | `POST /:id/rotate-wall-key`            | `{}`                                          | `AdminEvent`                                                                                         |
+| `POST /:id/cue`                        | `{ cue }`                                     | `{ screens }`: how many open walls got it (0 = none). 400 `invalid_request_cue`                      |
 | `GET /:id/guests`                      |                                               | `{ guests: AdminGuest[] }`                                                                           |
 | `POST /:id/guests/:guestId/delete`     | `{}`                                          | `{ deleted: true }` (their messages go too)                                                          |
 | `GET /:id/messages`                    |                                               | `{ messages: AdminMessage[] }`                                                                       |

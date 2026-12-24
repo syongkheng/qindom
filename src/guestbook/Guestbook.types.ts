@@ -7,6 +7,25 @@ export type GuestbookAvatar = { [K in keyof typeof AVATAR_PARTS]: (typeof AVATAR
 export const GUESTBOOK_ACTIONS = ["up", "down", "left", "right", "say_hi", "say_greeting"] as const;
 export type GuestbookAction = (typeof GUESTBOOK_ACTIONS)[number];
 
+/**
+ * Wedding moments the owner plays on the screen, plus the evening lights and stop. Keep in sync with
+ * fndom and docs/guestbook-protocol.md.
+ */
+export const GUESTBOOK_CUES = [
+  "march",
+  "rings",
+  "kiss",
+  "toast",
+  "cake",
+  "dance",
+  "bouquet",
+  "photo",
+  "finale",
+  "lights",
+  "stop",
+] as const;
+export type GuestbookCue = (typeof GUESTBOOK_CUES)[number];
+
 // ── Request bodies ──
 
 export interface GuestbookJoinBody {
@@ -21,6 +40,10 @@ export interface GuestbookAvatarBody {
 export interface GuestbookMessageBody {
   publicText: string | null;
   privateText: string | null;
+}
+
+export interface GuestbookCueBody {
+  cue: GuestbookCue;
 }
 
 /** A field absent = unchanged; creating a guestbook needs `title` and `tableCount`. */
@@ -129,6 +152,11 @@ export interface GuestbookAdminGuestListDto {
 
 export interface GuestbookAdminMessageListDto {
   messages: GuestbookAdminMessageDto[];
+}
+
+export interface GuestbookCueDto {
+  /** Open screens the moment was sent to; 0 = nobody is watching. */
+  screens: number;
 }
 
 export interface GuestbookUpdatedDto {

@@ -22,7 +22,13 @@ import { GuestbookAdminService, toCsvCell } from "./GuestbookAdmin.service.js";
 import createGuestbookAdminController from "./GuestbookAdmin.controller.js";
 import { GuestbookRelay, GuestbookSocket, MAX_ACTIONS_PER_SECOND, MAX_WALLS_PER_ROOM } from "./Guestbook.relay.js";
 import { attachGuestbookWebSockets, GUESTBOOK_WS_PHONE_PATH, GUESTBOOK_WS_WALL_PATH } from "./Guestbook.ws.js";
-import { cleanText, validateAvatar, validateJoinBody, validateMessageBody } from "./Guestbook.validator.js";
+import {
+  cleanText,
+  validateAvatar,
+  validateCueBody,
+  validateJoinBody,
+  validateMessageBody,
+} from "./Guestbook.validator.js";
 import {
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
@@ -286,7 +292,7 @@ describe("Guestbook ownership and accounts", () => {
       const res = await fetch(url + path, {
         method,
         headers: { "x-user": String(user), "Content-Type": "application/json" },
-        body: method === "POST" ? JSON.stringify({ title: "hijacked", isOpen: false }) : undefined,
+        body: method === "POST" ? JSON.stringify({ title: "hijacked", isOpen: false, cue: "toast" }) : undefined,
       });
       return { status: res.status, text: await res.text() };
     };
@@ -299,6 +305,7 @@ describe("Guestbook ownership and accounts", () => {
       ["POST", "/delete"],
       ["POST", "/rotate-join-link"],
       ["POST", "/rotate-wall-key"],
+      ["POST", "/cue"],
       ["GET", "/guests"],
       ["POST", "/guests/1/delete"],
       ["GET", "/messages"],
@@ -445,6 +452,38 @@ describe("Guestbook relay", () => {
       wall.sent.map((m) => m.type),
       ["snapshot", "guest_removed"],
     );
+  });
+});
+
+describe("Guestbook moments", () => {
+  test("a moment reaches the owner's screens and phones, and says how many screens", async () => {
+    const { relay, admin, event, wall } = await setup();
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, event.id, 7);
+
+    assert.deepEqual(await admin.cue(OWNER, event.id, "toast"), { screens: 1 });
+    assert.deepEqual(wall.sent.at(-1), { type: "cue", cue: "toast" });
+    assert.deepEqual(phone.sent.at(-1), { type: "cue", cue: "toast" });
+
+    await assert.rejects(admin.cue(STRANGER, event.id, "stop"), { code: "entity_not_found" });
+    assert.deepEqual(wall.sent.at(-1), { type: "cue", cue: "toast" });
+  });
+
+  test("a moment is live only: a screen still loading misses it, and paused does not stop it", async () => {
+    const { relay, admin, event, wall } = await setup();
+    const loading = fakeSocket();
+    relay.addWall(loading.socket, event.id);
+    await admin.update(OWNER, event.id, { isPaused: true });
+    assert.deepEqual(await admin.cue(OWNER, event.id, "march"), { screens: 1 });
+    assert.equal(wall.sent.filter((m) => m.type === "cue").length, 1);
+    assert.equal(loading.sent.length, 0);
+  });
+
+  test("only known moments are accepted", () => {
+    assert.deepEqual(validateCueBody({ cue: "bouquet", screens: 9 }), { cue: "bouquet" });
+    for (const cue of [undefined, "", "dance ", "drop", 3, ["kiss"]]) {
+      assert.throws(() => validateCueBody({ cue }), /cue/);
+    }
   });
 });
 

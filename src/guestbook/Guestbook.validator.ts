@@ -13,6 +13,9 @@ import {
 import {
   GuestbookAvatar,
   GuestbookAvatarBody,
+  GuestbookCueBody,
+  GUESTBOOK_CUES,
+  GuestbookCue,
   GuestbookEventBody,
   GuestbookJoinBody,
   GuestbookMessageBody,
@@ -107,6 +110,11 @@ export function validateEventBody(body: Record<string, unknown> = {}): Guestbook
     event[key] = body[key] as boolean;
   }
   return event;
+}
+
+export function validateCueBody(body: Record<string, unknown> = {}): GuestbookCueBody {
+  V.oneOf(body.cue, GUESTBOOK_CUES, "cue");
+  return { cue: body.cue as GuestbookCue };
 }
 
 export function validateIdParam(value: unknown): number {

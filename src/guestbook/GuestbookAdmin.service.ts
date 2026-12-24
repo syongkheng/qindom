@@ -29,6 +29,8 @@ import {
   GuestbookAdminMessageDto,
   GuestbookAdminMessageListDto,
   GuestbookAdminSummaryDto,
+  GuestbookCue,
+  GuestbookCueDto,
   GuestbookDeletedDto,
   GuestbookEventBody,
   GuestbookUpdatedDto,
@@ -139,6 +141,12 @@ export class GuestbookAdminService {
     const event = await this.updateEvent(await this.load(userId, eventId), { wall_key: newSecret() });
     this.relay.disconnectWalls(eventId);
     return event;
+  }
+
+  /** Plays a moment on every open screen of this guestbook. */
+  async cue(userId: number, eventId: number, cue: GuestbookCue): Promise<GuestbookCueDto> {
+    await this.load(userId, eventId);
+    return { screens: this.relay.cue(eventId, cue) };
   }
 
   async listGuests(userId: number, eventId: number): Promise<GuestbookAdminGuestListDto> {

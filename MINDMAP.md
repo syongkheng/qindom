@@ -82,7 +82,7 @@ Express 5 + TypeScript + MySQL (db `wuxi`) via Knex. Native ESM (`"type": "modul
 Wedding digital guestbook: any signed-in user creates and owns their sessions (5 per account). Contract: `docs/guestbook-protocol.md`; module notes: `src/guestbook/README.md`.
 
 - Public (`mw.guestbook`, no account): `GET|POST /join/:token`, `GET /me`, `POST /me/avatar`, `POST /me/messages` (`X-Guest-Token`), `GET /wall` (`X-Wall-Key`). `privateText` is never in guest, wall or socket payloads. One join link/QR per guestbook; there are no seats (`tableNo` is ignored, `table_no` stays 0, `tableCount` is wall scenery).
-- Owner (`mw.auth`, any role; someone else's id is 404): `GET|POST /admin/events`, `GET|POST /admin/events/:id`, `/:id/delete`, rotate join link / wall key, `/:id/guests|messages|export`, hide/unhide/delete messages, remove guests.
+- Owner (`mw.auth`, any role; someone else's id is 404): `GET|POST /admin/events`, `GET|POST /admin/events/:id`, `/:id/delete`, rotate join link / wall key, `/:id/guests|messages|export`, hide/unhide/delete messages, remove guests, `POST /:id/cue` (plays a wedding moment on open walls and phones; not stored).
 - WebSockets `/guestbook/ws/wall|phone` (`Guestbook.ws.ts`, in-memory `Guestbook.relay.ts`), auth by first message + Origin check. Camera and guestbook share one `upgrade` dispatcher (`utils/WebSocketUtilities.ts`).
 - DB: `tb_guestbook_event`, `tb_guestbook_guest`, `tb_guestbook_message` (migration `20261224000000`).
 

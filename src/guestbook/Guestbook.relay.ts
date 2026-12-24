@@ -1,5 +1,11 @@
 import { Time } from "../constants/Time.js";
-import { GUESTBOOK_ACTIONS, GuestbookAction, GuestbookStateDto, GuestbookWallDto } from "./Guestbook.types.js";
+import {
+  GUESTBOOK_ACTIONS,
+  GuestbookAction,
+  GuestbookCue,
+  GuestbookStateDto,
+  GuestbookWallDto,
+} from "./Guestbook.types.js";
 
 export const GUESTBOOK_CLOSE_REPLACED = 4000;
 export const GUESTBOOK_CLOSE_UNAUTHORISED = 4401;
@@ -164,6 +170,24 @@ export class GuestbookRelay {
     this.publish(eventId, { type: "event_updated", ...state });
     const text = JSON.stringify({ type: "event_updated", ...state });
     for (const phone of this.rooms.get(eventId)?.phones.values() ?? []) this.send(phone.socket, text);
+  }
+
+  /**
+   * A moment the owner plays. Live only, so a screen still loading or far behind misses it rather than
+   * playing it late. Phones hear it too, to say what is on the screen. Returns how many screens got it.
+   */
+  cue(eventId: number, cue: GuestbookCue): number {
+    const room = this.rooms.get(eventId);
+    if (!room) return 0;
+    const text = JSON.stringify({ type: "cue", cue });
+    let screens = 0;
+    for (const wall of room.walls) {
+      if (wall.queue || wall.socket.bufferedAmount > MAX_WALL_BUFFER) continue;
+      this.send(wall.socket, text);
+      screens++;
+    }
+    for (const phone of room.phones.values()) this.send(phone.socket, text);
+    return screens;
   }
 
   /** The guestbook was deleted. */
