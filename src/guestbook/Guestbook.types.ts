@@ -24,7 +24,7 @@ export interface GuestbookMessageBody {
   privateText: string | null;
 }
 
-/** A field absent = unchanged; creating the guestbook needs `title` and `tableCount`. */
+/** A field absent = unchanged; creating a guestbook needs `title` and `tableCount`. */
 export interface GuestbookEventBody {
   title?: string;
   tableCount?: number;
@@ -42,6 +42,8 @@ export interface GuestbookStateDto {
 }
 
 export interface GuestbookPublicEventDto extends GuestbookStateDto {
+  /** Phones key their stored session by it, so one phone can join several guestbooks. */
+  guestbookId: number;
   maxGuestsPerTable: number;
   maxMessagesPerGuest: number;
   fullTables: number[];
@@ -62,6 +64,7 @@ export interface GuestbookOwnMessageDto {
 }
 
 export interface GuestbookMeDto {
+  guestbookId: number;
   guest: GuestbookGuestDto;
   event: GuestbookStateDto;
   messages: GuestbookOwnMessageDto[];
@@ -89,18 +92,24 @@ export interface GuestbookWallDto extends GuestbookStateDto {
   messages: GuestbookWallMessageDto[];
 }
 
-// ── Organiser responses ──
+// ── Owner responses ──
 
-export interface GuestbookAdminEventDto extends GuestbookStateDto {
-  joinToken: string;
-  wallKey: string;
+/** One row of the owner's list: no secrets. */
+export interface GuestbookAdminSummaryDto extends GuestbookStateDto {
+  id: number;
   guestCount: number;
   messageCount: number;
   createdAt: number;
 }
 
-export interface GuestbookAdminEventResultDto {
-  event: GuestbookAdminEventDto | null;
+export interface GuestbookAdminEventDto extends GuestbookAdminSummaryDto {
+  joinToken: string;
+  wallKey: string;
+}
+
+export interface GuestbookAdminListDto {
+  guestbooks: GuestbookAdminSummaryDto[];
+  maxGuestbooks: number;
 }
 
 export interface GuestbookAdminGuestDto extends GuestbookGuestDto {

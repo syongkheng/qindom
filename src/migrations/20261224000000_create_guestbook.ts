@@ -1,13 +1,14 @@
 import type { Knex } from "knex";
 
-// Wedding digital guestbook. Exactly one active event (virtual `singleton` + UNIQUE). Guests have no
-// account: only the SHA-256 of their session token is stored. The join token and wall key are stored as
+// Wedding digital guestbook. Each event belongs to the signed-in user who created it (`user_id`);
+// an account can have several. Guests have no account: only the SHA-256 of their session token is stored. The join token and wall key are stored as
 // issued because the organiser needs to see the QR / wall link again. Data is kept until the organiser
 // deletes it (soft delete).
 export async function up(knex: Knex): Promise<void> {
   await knex.raw(`
     CREATE TABLE IF NOT EXISTS tb_guestbook_event (
       id            INT UNSIGNED      NOT NULL AUTO_INCREMENT,
+      user_id       BIGINT            NOT NULL,
       title         VARCHAR(100)      NOT NULL,
       table_count   SMALLINT UNSIGNED NOT NULL,
       is_open       TINYINT(1)        NOT NULL DEFAULT 0,
@@ -17,11 +18,10 @@ export async function up(knex: Knex): Promise<void> {
       record_status CHAR(1)           NOT NULL DEFAULT 'A',
       created_dt    BIGINT            NOT NULL,
       updated_dt    BIGINT            DEFAULT NULL,
-      singleton     TINYINT           GENERATED ALWAYS AS (IF(record_status = 'A', 1, NULL)) VIRTUAL,
       PRIMARY KEY (id),
-      UNIQUE KEY uk_guestbook_event_singleton (singleton),
       UNIQUE KEY uk_guestbook_event_join_token (join_token),
-      UNIQUE KEY uk_guestbook_event_wall_key (wall_key)
+      UNIQUE KEY uk_guestbook_event_wall_key (wall_key),
+      KEY idx_guestbook_event_owner (user_id, record_status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
   await knex.raw(`

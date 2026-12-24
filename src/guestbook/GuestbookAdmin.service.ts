@@ -4,11 +4,18 @@ import { RecordStatus } from "../constants/RecordStatus.js";
 import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
-import { GUESTBOOK_EVENT_TABLE, GUESTBOOK_GUEST_TABLE, GUESTBOOK_MESSAGE_TABLE } from "./Guestbook.constants.js";
 import {
+  GUESTBOOK_EVENT_TABLE,
+  GUESTBOOK_GUEST_TABLE,
+  GUESTBOOK_MESSAGE_TABLE,
+  MAX_GUESTBOOKS_EVER_PER_USER,
+  MAX_GUESTBOOKS_PER_USER,
+} from "./Guestbook.constants.js";
+import {
+  createLock,
   guestbookLock,
   guestLock,
-  JOIN_LOCK,
+  joinLock,
   newSecret,
   toGuestDto,
   toStateDto,
@@ -17,10 +24,11 @@ import {
 import type { GuestbookRelay } from "./Guestbook.relay.js";
 import {
   GuestbookAdminEventDto,
-  GuestbookAdminEventResultDto,
   GuestbookAdminGuestListDto,
+  GuestbookAdminListDto,
   GuestbookAdminMessageDto,
   GuestbookAdminMessageListDto,
+  GuestbookAdminSummaryDto,
   GuestbookDeletedDto,
   GuestbookEventBody,
   GuestbookUpdatedDto,
@@ -38,29 +46,70 @@ export function toCsvCell(value: string | number): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-/** The organiser's side of the one guestbook. */
+/**
+ * The owner's side. Every method takes the signed-in user's id and reaches a guestbook only through
+ * `load`, so someone else's id (admins' included) is the same 404 as one that doesn't exist. Guest and
+ * message ids are only looked up within that guestbook.
+ */
 export class GuestbookAdminService {
   constructor(
     private db: KnexSqlUtilities,
     private relay: GuestbookRelay,
   ) {}
 
-  async getEvent(): Promise<GuestbookAdminEventResultDto> {
-    const event = await this.findEvent();
-    return { event: event ? await this.toAdminDto(event) : null };
+  async list(userId: number): Promise<GuestbookAdminListDto> {
+    const events = await this.db.find<ITB_GUESTBOOK_EVENT>(
+      GUESTBOOK_EVENT_TABLE,
+      { user_id: userId, record_status: RecordStatus.ACTIVE },
+      { orderBy: "id" },
+    );
+    return {
+      guestbooks: await Promise.all(events.map((event) => this.toSummaryDto(event))),
+      maxGuestbooks: MAX_GUESTBOOKS_PER_USER,
+    };
   }
 
-  /** Creates the guestbook on the first save, updates it afterwards. */
-  async saveEvent(body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
-    // The join lock: a join must not land on a table that is being removed.
-    return guestbookLock(JOIN_LOCK, async () => {
-      const current = await this.findEvent();
-      if (!current) return this.createEvent(body);
+  async get(userId: number, eventId: number): Promise<GuestbookAdminEventDto> {
+    return this.toAdminDto(await this.load(userId, eventId));
+  }
 
+  async create(userId: number, body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
+    const { title, tableCount } = body;
+    if (title === undefined) throw new Exceptions.InvalidRequest("title", "mandatory");
+    if (tableCount === undefined) throw new Exceptions.InvalidRequest("tableCount", "mandatory");
+    return guestbookLock(createLock(userId), async () => {
+      const count = (where: Partial<ITB_GUESTBOOK_EVENT>) =>
+        this.db.count<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, where);
+      if (
+        (await count({ user_id: userId, record_status: RecordStatus.ACTIVE })) >= MAX_GUESTBOOKS_PER_USER ||
+        (await count({ user_id: userId })) >= MAX_GUESTBOOKS_EVER_PER_USER
+      ) {
+        throw new Exceptions.InvalidRequest("guestbooks", "limit");
+      }
+      const row = await this.db.insert<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, {
+        user_id: userId,
+        title,
+        table_count: tableCount,
+        is_open: Number(body.isOpen ?? false),
+        is_paused: Number(body.isPaused ?? false),
+        join_token: newSecret(),
+        wall_key: newSecret(),
+        record_status: RecordStatus.ACTIVE,
+        created_dt: Date.now(),
+      });
+      return this.toAdminDto(row);
+    });
+  }
+
+  async update(userId: number, eventId: number, body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
+    await this.load(userId, eventId);
+    // The join lock: a join must not land on a table that is being removed.
+    return guestbookLock(joinLock(eventId), async () => {
+      const current = await this.load(userId, eventId);
       const changes: Partial<ITB_GUESTBOOK_EVENT> = {};
       if (body.title !== undefined) changes.title = body.title;
       if (body.tableCount !== undefined) {
-        await this.assertTablesFit(current.id!, body.tableCount);
+        await this.assertTablesFit(eventId, body.tableCount);
         changes.table_count = body.tableCount;
       }
       if (body.isOpen !== undefined) changes.is_open = Number(body.isOpen);
@@ -70,18 +119,33 @@ export class GuestbookAdminService {
     });
   }
 
-  async rotateJoinLink(): Promise<GuestbookAdminEventDto> {
-    return this.updateEvent(await this.loadEvent(), { join_token: newSecret() });
+  /** Soft delete: its links stop working at once and every open screen and phone is disconnected. */
+  async remove(userId: number, eventId: number): Promise<GuestbookDeletedDto> {
+    await this.load(userId, eventId);
+    return guestbookLock(joinLock(eventId), async () => {
+      await this.load(userId, eventId);
+      await this.db.update<ITB_GUESTBOOK_EVENT>(
+        GUESTBOOK_EVENT_TABLE,
+        { id: eventId, user_id: userId, record_status: RecordStatus.ACTIVE },
+        { record_status: RecordStatus.DELETED, updated_dt: Date.now() },
+      );
+      this.relay.closeRoom(eventId);
+      return { deleted: true as const };
+    });
   }
 
-  async rotateWallKey(): Promise<GuestbookAdminEventDto> {
-    const event = await this.updateEvent(await this.loadEvent(), { wall_key: newSecret() });
-    this.relay.disconnectWalls();
+  async rotateJoinLink(userId: number, eventId: number): Promise<GuestbookAdminEventDto> {
+    return this.updateEvent(await this.load(userId, eventId), { join_token: newSecret() });
+  }
+
+  async rotateWallKey(userId: number, eventId: number): Promise<GuestbookAdminEventDto> {
+    const event = await this.updateEvent(await this.load(userId, eventId), { wall_key: newSecret() });
+    this.relay.disconnectWalls(eventId);
     return event;
   }
 
-  async listGuests(): Promise<GuestbookAdminGuestListDto> {
-    const event = await this.loadEvent();
+  async listGuests(userId: number, eventId: number): Promise<GuestbookAdminGuestListDto> {
+    const event = await this.load(userId, eventId);
     const [guests, messages] = [await this.activeGuests(event.id!), await this.activeMessages(event.id!)];
     return {
       guests: guests.map((guest) => ({
@@ -92,8 +156,8 @@ export class GuestbookAdminService {
     };
   }
 
-  async listMessages(): Promise<GuestbookAdminMessageListDto> {
-    const event = await this.loadEvent();
+  async listMessages(userId: number, eventId: number): Promise<GuestbookAdminMessageListDto> {
+    const event = await this.load(userId, eventId);
     const guests = new Map((await this.activeGuests(event.id!)).map((g) => [g.id!, g]));
     const messages = await this.activeMessages(event.id!);
     return {
@@ -117,8 +181,8 @@ export class GuestbookAdminService {
   }
 
   /** Every message with its private note, for the couple. */
-  async exportCsv(): Promise<string> {
-    const { messages } = await this.listMessages();
+  async exportCsv(userId: number, eventId: number): Promise<string> {
+    const { messages } = await this.listMessages(userId, eventId);
     const rows = messages.map((m) => [
       new Date(m.createdAt).toISOString(),
       m.tableNo,
@@ -130,64 +194,50 @@ export class GuestbookAdminService {
     return CSV_BOM + [CSV_HEADER, ...rows].map((row) => row.map(toCsvCell).join(",")).join("\r\n") + "\r\n";
   }
 
-  async setHidden(messageId: number, hidden: boolean): Promise<GuestbookUpdatedDto> {
-    const message = await this.loadMessage(messageId);
+  async setHidden(userId: number, eventId: number, messageId: number, hidden: boolean): Promise<GuestbookUpdatedDto> {
+    await this.load(userId, eventId);
+    const message = await this.loadMessage(eventId, messageId);
     await this.db.update<ITB_GUESTBOOK_MESSAGE>(
       GUESTBOOK_MESSAGE_TABLE,
-      { id: messageId, record_status: RecordStatus.ACTIVE },
+      { id: messageId, event_id: eventId, record_status: RecordStatus.ACTIVE },
       { is_hidden: Number(hidden), updated_dt: Date.now() },
     );
-    if (hidden) this.relay.publish({ type: "message_removed", messageId });
+    if (hidden) this.relay.publish(eventId, { type: "message_removed", messageId });
     else if (message.public_text) {
-      this.relay.publish({ type: "message_added", message: toWallMessageDto(message) });
+      this.relay.publish(eventId, { type: "message_added", message: toWallMessageDto(message) });
     }
     return { updated: true };
   }
 
-  async deleteMessage(messageId: number): Promise<GuestbookDeletedDto> {
-    await this.loadMessage(messageId);
+  async deleteMessage(userId: number, eventId: number, messageId: number): Promise<GuestbookDeletedDto> {
+    await this.load(userId, eventId);
+    await this.loadMessage(eventId, messageId);
     await this.db.update<ITB_GUESTBOOK_MESSAGE>(
       GUESTBOOK_MESSAGE_TABLE,
-      { id: messageId, record_status: RecordStatus.ACTIVE },
+      { id: messageId, event_id: eventId, record_status: RecordStatus.ACTIVE },
       { record_status: RecordStatus.DELETED, updated_dt: Date.now() },
     );
-    this.relay.publish({ type: "message_removed", messageId });
+    this.relay.publish(eventId, { type: "message_removed", messageId });
     return { deleted: true };
   }
 
   /** Removes the guest and their messages; their phone's session stops working. */
-  async removeGuest(guestId: number): Promise<GuestbookDeletedDto> {
+  async removeGuest(userId: number, eventId: number, guestId: number): Promise<GuestbookDeletedDto> {
+    await this.load(userId, eventId);
     return guestbookLock(guestLock(guestId), async () => {
-      const where = { id: guestId, record_status: RecordStatus.ACTIVE };
+      const where = { id: guestId, event_id: eventId, record_status: RecordStatus.ACTIVE };
       const guest = await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, ["id"]);
       if (!guest) throw new Exceptions.NotFound("Guest not found");
       const deleted = { record_status: RecordStatus.DELETED, updated_dt: Date.now() };
       await this.db.update<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, deleted);
       await this.db.update<ITB_GUESTBOOK_MESSAGE>(
         GUESTBOOK_MESSAGE_TABLE,
-        { guest_id: guestId, record_status: RecordStatus.ACTIVE },
+        { guest_id: guestId, event_id: eventId, record_status: RecordStatus.ACTIVE },
         deleted,
       );
-      this.relay.removeGuest(guestId);
+      this.relay.removeGuest(eventId, guestId);
       return { deleted: true as const };
     });
-  }
-
-  private async createEvent(body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
-    if (body.title === undefined) throw new Exceptions.InvalidRequest("title", "mandatory");
-    if (body.tableCount === undefined) throw new Exceptions.InvalidRequest("tableCount", "mandatory");
-    const row = await this.db.insert<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, {
-      title: body.title,
-      table_count: body.tableCount,
-      is_open: Number(body.isOpen ?? false),
-      is_paused: Number(body.isPaused ?? false),
-      join_token: newSecret(),
-      wall_key: newSecret(),
-      record_status: RecordStatus.ACTIVE,
-      created_dt: Date.now(),
-    });
-    this.relay.eventChanged(toStateDto(row));
-    return this.toAdminDto(row);
   }
 
   private async updateEvent(
@@ -197,11 +247,11 @@ export class GuestbookAdminService {
     const data = { ...changes, updated_dt: Date.now() };
     await this.db.update<ITB_GUESTBOOK_EVENT>(
       GUESTBOOK_EVENT_TABLE,
-      { id: current.id, record_status: RecordStatus.ACTIVE },
+      { id: current.id, user_id: current.user_id, record_status: RecordStatus.ACTIVE },
       data,
     );
     const updated = { ...current, ...data };
-    this.relay.eventChanged(toStateDto(updated));
+    this.relay.eventChanged(updated.id!, toStateDto(updated));
     return this.toAdminDto(updated);
   }
 
@@ -210,25 +260,26 @@ export class GuestbookAdminService {
     if (guests.some((g) => g.table_no > tableCount)) throw new Exceptions.InvalidRequest("tableCount", "limit");
   }
 
-  private findEvent(): Promise<ITB_GUESTBOOK_EVENT | undefined> {
-    return this.db.findOne<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, { record_status: RecordStatus.ACTIVE });
-  }
-
-  private async loadEvent(): Promise<ITB_GUESTBOOK_EVENT> {
-    const event = await this.findEvent();
-    if (!event) throw new Exceptions.NotFound("The guestbook hasn't been set up yet");
+  /** The one way to a guestbook: it must be this user's and not deleted. */
+  private async load(userId: number, eventId: number): Promise<ITB_GUESTBOOK_EVENT> {
+    const event = await this.db.findOne<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, {
+      id: eventId,
+      user_id: userId,
+      record_status: RecordStatus.ACTIVE,
+    });
+    if (!event) throw new Exceptions.NotFound("Guestbook not found");
     return event;
   }
 
-  private async loadMessage(id: number): Promise<ITB_GUESTBOOK_MESSAGE> {
+  private async loadMessage(eventId: number, id: number): Promise<ITB_GUESTBOOK_MESSAGE> {
     const message = await this.db.findOne<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, {
       id,
+      event_id: eventId,
       record_status: RecordStatus.ACTIVE,
     });
     if (!message) throw new Exceptions.NotFound("Message not found");
     return message;
   }
-
   private activeGuests(eventId: number): Promise<ITB_GUESTBOOK_GUEST[]> {
     return this.db.find<ITB_GUESTBOOK_GUEST>(
       GUESTBOOK_GUEST_TABLE,
@@ -245,15 +296,18 @@ export class GuestbookAdminService {
     );
   }
 
-  private async toAdminDto(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookAdminEventDto> {
+  private async toSummaryDto(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookAdminSummaryDto> {
     const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
     return {
+      id: event.id!,
       ...toStateDto(event),
-      joinToken: event.join_token,
-      wallKey: event.wall_key,
       guestCount: await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active),
       messageCount: await this.db.count<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, active),
       createdAt: Number(event.created_dt),
     };
+  }
+
+  private async toAdminDto(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookAdminEventDto> {
+    return { ...(await this.toSummaryDto(event)), joinToken: event.join_token, wallKey: event.wall_key };
   }
 }

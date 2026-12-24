@@ -2,7 +2,7 @@
 
 Master copy (fndom links here). Backend: `src/guestbook`.
 
-One guestbook, run by the organiser (`SYSTEM_R5`). Guests scan a per-table QR, pick a nickname and an avatar and leave messages; the LED "wall" page draws the tables and avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
+Any signed-in user can create guestbooks (the "owner"); each is its own session. Guests scan a QR (per table, or one general link where they pick the table), pick a nickname and an avatar and leave messages; the LED "wall" page draws the tables and avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
 
 ## Basics
 
@@ -12,29 +12,33 @@ One guestbook, run by the organiser (`SYSTEM_R5`). Guests scan a per-table QR, p
 
 ### Secrets
 
-| Secret      | Given to       | Sent as                                   | Notes                                                             |
-| ----------- | -------------- | ----------------------------------------- | ----------------------------------------------------------------- |
-| join token  | QR codes       | path segment of `/guestbook/join/:token`  | 48 hex chars. Rotating blocks new joins; existing guests stay.    |
-| guest token | one phone      | `X-Guest-Token` header / WS auth message  | Returned once by join. Keep in `localStorage`. Stored hashed.     |
-| wall key    | the LED screen | `X-Wall-Key` header / WS auth message     | Read-only. Rotating closes open walls. Never put it in a URL path or query (a `#fragment` in the wall page link is fine: it isn't sent). |
+| Secret      | Given to       | Sent as                                  | Notes                                                                                                                                    |
+| ----------- | -------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| join token  | QR codes, link | path segment of `/guestbook/join/:token` | 48 hex chars. Rotating blocks new joins; existing guests stay.                                                                           |
+| guest token | one phone      | `X-Guest-Token` header / WS auth message | Returned once by join. Keep in `localStorage`. Stored hashed.                                                                            |
+| wall key    | the LED screen | `X-Wall-Key` header / WS auth message    | Read-only. Rotating closes open walls. Never put it in a URL path or query (a `#fragment` in the wall page link is fine: it isn't sent). |
 
-The table number is not a secret: it goes in the fndom QR link next to the join token and is sent in the join body.
+The table number is not a secret: a table QR carries it in the fndom link next to the join token (`?t=`); the general link leaves it out and the guest picks. It is sent in the join body.
+
+A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take part in several. `guestbookId` is not a secret.
 
 ### Limits
 
-| What                  | Value                                      |
-| --------------------- | ------------------------------------------ |
-| Tables                | 1–50                                       |
-| Guests                | 20 per table, 500 in total                 |
-| Submissions per guest | 3                                          |
-| `title`               | 100                                        |
-| `nickname`            | 20, required                               |
-| `publicText`          | 100                                        |
-| `privateText`         | 500 (newlines kept)                        |
-| REST rate             | 3000/min per IP; 60/min per guest token    |
-| Organiser rate        | 300/min per user; 100 anonymous fails/IP   |
-| Request body          | 8 KB, organiser too (413 above it)         |
-| Actions               | 5/s per guest, extra ones silently dropped |
+| What                  | Value                                                                            |
+| --------------------- | -------------------------------------------------------------------------------- |
+| Guestbooks            | 5 per account, 50 ever (deleted included); 10 creations/hour                     |
+| Sockets               | 5 screens per guestbook, 200 screens and 3000 phones in total (close 1013 above) |
+| Tables                | 1–50                                                                             |
+| Guests                | 20 per table, 500 per guestbook                                                  |
+| Submissions per guest | 3                                                                                |
+| `title`               | 100                                                                              |
+| `nickname`            | 20, required                                                                     |
+| `publicText`          | 100                                                                              |
+| `privateText`         | 500 (newlines kept)                                                              |
+| REST rate             | 3000/min per IP; 60/min per guest token                                          |
+| Owner rate            | 300/min per user; 100 anonymous fails/IP                                         |
+| Request body          | 8 KB, owner too (413 above it)                                                   |
+| Actions               | 5/s per guest, extra ones silently dropped                                       |
 
 Text is trimmed and control/bidi characters are removed. Blank or invisible-only counts as empty.
 
@@ -62,6 +66,8 @@ The server returns colours lower-cased. The part lists live in `Guestbook.consta
 - **Closed** (`isOpen: false`): no joining, avatar changes or messages (403 `guestbook_closed`). Viewing and moving still work.
 - **Paused** (`isPaused: true`): actions are ignored. Joins and messages are still accepted and pushed; the wall should hold its speech bubbles while paused.
 
+Open, paused, realtime messages and every limit except the account's own are per guestbook.
+
 ## Guest endpoints
 
 Shapes:
@@ -69,15 +75,15 @@ Shapes:
 - `State` = `{ title, tableCount, isOpen, isPaused }`
 - `Guest` = `{ id, nickname, tableNo, avatar }`
 - `OwnMessage` = `{ id, publicText: string|null, hasPrivateText: boolean, createdAt }` (the private note is never sent back)
-- `Me` = `{ guest: Guest, event: State, messages: OwnMessage[], messagesRemaining }`
+- `Me` = `{ guestbookId, guest: Guest, event: State, messages: OwnMessage[], messagesRemaining }`
 
-| Method + path          | Auth        | Body                             | `data`                                                             | Errors (`data.code`)                                                                                      |
-| ---------------------- | ----------- | -------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `GET /join/:token`     | join token  |                                  | `State` + `{ maxGuestsPerTable, maxMessagesPerGuest, fullTables }` | 404 `entity_not_found`                                                                                    |
-| `POST /join/:token`    | join token  | `{ nickname, tableNo, avatar }`  | `Me` + `{ guestToken }`                                            | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_tableNo` (`typeOfError: "limit"` = table full) / `_guests` |
-| `GET /me`              | guest token |                                  | `Me`                                                               | 401 `unauthorized_access` (removed or unknown: forget the token)                                          |
-| `POST /me/avatar`      | guest token | `{ avatar }`                     | `Me`                                                               | 401; 403; 400 `invalid_request_avatar`                                                                    |
-| `POST /me/messages`    | guest token | `{ publicText?, privateText? }`  | `{ message: OwnMessage, messagesRemaining }`                       | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit)            |
+| Method + path       | Auth        | Body                            | `data`                                                                          | Errors (`data.code`)                                                                                                              |
+| ------------------- | ----------- | ------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /join/:token`  | join token  |                                 | `State` + `{ guestbookId, maxGuestsPerTable, maxMessagesPerGuest, fullTables }` | 404 `entity_not_found`                                                                                                            |
+| `POST /join/:token` | join token  | `{ nickname, tableNo, avatar }` | `Me` + `{ guestToken }`                                                         | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_tableNo` (`typeOfError: "limit"` = table full) / `_guests` |
+| `GET /me`           | guest token |                                 | `Me`                                                                            | 401 `unauthorized_access` (removed or unknown: forget the token)                                                                  |
+| `POST /me/avatar`   | guest token | `{ avatar }`                    | `Me`                                                                            | 401; 403; 400 `invalid_request_avatar`                                                                                            |
+| `POST /me/messages` | guest token | `{ publicText?, privateText? }` | `{ message: OwnMessage, messagesRemaining }`                                    | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit)                                    |
 
 **Rescanning**: if the phone has a stored guest token, call `GET /me` first. `POST /join/:token` with a valid `X-Guest-Token` also returns that guest unchanged instead of creating another.
 
@@ -87,7 +93,10 @@ Shapes:
 
 ```json
 {
-  "title": "…", "tableCount": 12, "isOpen": true, "isPaused": false,
+  "title": "…",
+  "tableCount": 12,
+  "isOpen": true,
+  "isPaused": false,
   "guests": [{ "id": 1, "nickname": "…", "tableNo": 3, "avatar": {} }],
   "messages": [{ "id": 1, "guestId": 1, "publicText": "…", "createdAt": 0 }]
 }
@@ -99,25 +108,26 @@ Shapes:
 
 `wss://<api>/guestbook/ws/wall` and `wss://<api>/guestbook/ws/phone`. The `Origin` must be in `ALLOWED_ORIGINS` (else 403 on the upgrade). JSON text frames only, client frames ≤ 1 KB. The first message must be the auth message, within 5 s. The server pings every 25 s.
 
-| Close code | Meaning                                              | Client should           |
-| ---------- | ---------------------------------------------------- | ----------------------- |
-| 4000       | this guest opened a newer socket                     | stop, don't reconnect   |
-| 4401       | bad or rotated key, removed guest, auth missing/late | don't retry the same secret blindly (for a phone, check `GET /me`) |
-| 1011       | server error                                         | reconnect with back-off |
+| Close code | Meaning                                                                 | Client should                                                      |
+| ---------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 4000       | this guest opened a newer socket                                        | stop, don't reconnect                                              |
+| 4401       | bad or rotated key, removed guest, deleted guestbook, auth missing/late | don't retry the same secret blindly (for a phone, check `GET /me`) |
+| 1013       | too many screens or phones connected                                    | reconnect with back-off                                            |
+| 1011       | server error                                                            | reconnect with back-off                                            |
 
 ### Wall
 
 Send `{ "type": "auth", "key": "<wall key>" }`. The server answers `{ "type": "snapshot", ...snapshot }`, then:
 
-| Message                                                   | Meaning                                           |
-| --------------------------------------------------------- | ------------------------------------------------- |
-| `{ type: "guest_joined", guest }`                         | new avatar                                        |
-| `{ type: "guest_updated", guest }`                        | avatar changed                                    |
-| `{ type: "guest_removed", guestId }`                      | drop the avatar and its messages                  |
-| `{ type: "message_added", message }`                      | new (or unhidden) message: show for about 10 s    |
-| `{ type: "message_removed", messageId }`                  | hidden or deleted: take it down now               |
-| `{ type: "event_updated", title, tableCount, isOpen, isPaused }` |                                            |
-| `{ type: "action", guestId, action }`                     | see below                                         |
+| Message                                                          | Meaning                                        |
+| ---------------------------------------------------------------- | ---------------------------------------------- |
+| `{ type: "guest_joined", guest }`                                | new avatar                                     |
+| `{ type: "guest_updated", guest }`                               | avatar changed                                 |
+| `{ type: "guest_removed", guestId }`                             | drop the avatar and its messages               |
+| `{ type: "message_added", message }`                             | new (or unhidden) message: show for about 10 s |
+| `{ type: "message_removed", messageId }`                         | hidden or deleted: take it down now            |
+| `{ type: "event_updated", title, tableCount, isOpen, isPaused }` |                                                |
+| `{ type: "action", guestId, action }`                            | see below                                      |
 
 Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know. Reconnecting gives a fresh snapshot. The wall sends nothing after auth.
 
@@ -127,33 +137,39 @@ Upsert by id (a change made while the snapshot was loading may arrive again afte
 
 Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`. The server only pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }`. Unknown messages are ignored.
 
-## Organiser endpoints
+## Owner endpoints
 
-`/guestbook/admin/*`: fndom login cookie, `X-CSRF-Token` on POST, role `SYSTEM_R5` (else 401 `token_invalid` / 403). Not under the global per-IP limit (see Limits).
+`/guestbook/admin/*`: fndom login cookie and `X-CSRF-Token` on POST; any role (else 401 `token_invalid` / 403 `csrf_invalid`). Not under the global per-IP limit (see Limits).
 
-- `AdminEvent` = `State` + `{ joinToken, wallKey, guestCount, messageCount, createdAt }`
+Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:messageId` must belong to it. Anything else, including someone else's guestbook (admins too), is 404 `entity_not_found`.
+
+- `Summary` = `State` + `{ id, guestCount, messageCount, createdAt }`
+- `AdminEvent` = `Summary` + `{ joinToken, wallKey }`
 - `AdminGuest` = `Guest` + `{ messageCount, createdAt }`
 - `AdminMessage` = `{ id, guestId, nickname, tableNo, publicText, privateText, isHidden, createdAt }`
 
-| Method + path                    | Body                                          | `data`                                                             |
-| -------------------------------- | --------------------------------------------- | ------------------------------------------------------------------ |
-| `GET /event`                     |                                               | `{ event: AdminEvent \| null }` (null = not set up)                 |
-| `POST /event`                    | `{ title?, tableCount?, isOpen?, isPaused? }` | `AdminEvent`. The first save creates it and needs `title` + `tableCount` (closed unless `isOpen`). 400 `invalid_request_tableCount` (`limit`) if a table being removed has guests. |
-| `POST /event/rotate-join-link`   | `{}`                                          | `AdminEvent`                                                       |
-| `POST /event/rotate-wall-key`    | `{}`                                          | `AdminEvent`                                                       |
-| `GET /guests`                    |                                               | `{ guests: AdminGuest[] }`                                         |
-| `POST /guests/:id/delete`        | `{}`                                          | `{ deleted: true }` (their messages go too)                        |
-| `GET /messages`                  |                                               | `{ messages: AdminMessage[] }`                                     |
-| `POST /messages/:id/hide`        | `{}`                                          | `{ updated: true }`                                                |
-| `POST /messages/:id/unhide`      | `{}`                                          | `{ updated: true }`                                                |
-| `POST /messages/:id/delete`      | `{}`                                          | `{ deleted: true }`                                                |
-| `GET /export`                    |                                               | CSV file (UTF-8 with BOM), private notes included, not the envelope |
+| Method + path (under `/events`)        | Body                                          | `data`                                                                                               |
+| -------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `GET /`                                |                                               | `{ guestbooks: Summary[], maxGuestbooks }`                                                           |
+| `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`   | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour |
+| `GET /:id`                             |                                               | `AdminEvent`                                                                                         |
+| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused? }` | `AdminEvent`. 400 `invalid_request_tableCount` (`limit`) if a table being removed has guests         |
+| `POST /:id/delete`                     | `{}`                                          | `{ deleted: true }`: links and sessions stop, sockets close                                          |
+| `POST /:id/rotate-join-link`           | `{}`                                          | `AdminEvent`                                                                                         |
+| `POST /:id/rotate-wall-key`            | `{}`                                          | `AdminEvent`                                                                                         |
+| `GET /:id/guests`                      |                                               | `{ guests: AdminGuest[] }`                                                                           |
+| `POST /:id/guests/:guestId/delete`     | `{}`                                          | `{ deleted: true }` (their messages go too)                                                          |
+| `GET /:id/messages`                    |                                               | `{ messages: AdminMessage[] }`                                                                       |
+| `POST /:id/messages/:messageId/hide`   | `{}`                                          | `{ updated: true }`                                                                                  |
+| `POST /:id/messages/:messageId/unhide` | `{}`                                          | `{ updated: true }`                                                                                  |
+| `POST /:id/messages/:messageId/delete` | `{}`                                          | `{ deleted: true }`                                                                                  |
+| `GET /:id/export`                      |                                               | CSV file (UTF-8 with BOM), private notes included, not the envelope                                  |
 
 A deleted message no longer counts towards its guest's 3.
 
 ## Data and deletion
 
 - Stored: nickname, table number, avatar part ids/colours, messages and private notes. No photo, name, email or IP.
-- Kept until the organiser deletes it; there is no automatic purge.
-- "Delete" in the organiser screen is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables).
-- The guestbook isn't linked to any fndom account, so deleting an account doesn't touch it. Guests have no self-service delete; they ask the organiser.
+- Kept until the owner deletes it; there is no automatic purge.
+- "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables).
+- Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.

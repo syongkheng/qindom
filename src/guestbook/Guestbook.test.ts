@@ -20,13 +20,21 @@ import { TelegramLogSender } from "../utils/logging/TelegramLogSender.js";
 import { GuestbookService } from "./Guestbook.service.js";
 import { GuestbookAdminService, toCsvCell } from "./GuestbookAdmin.service.js";
 import createGuestbookAdminController from "./GuestbookAdmin.controller.js";
-import { GuestbookRelay, GuestbookSocket, MAX_ACTIONS_PER_SECOND } from "./Guestbook.relay.js";
+import { GuestbookRelay, GuestbookSocket, MAX_ACTIONS_PER_SECOND, MAX_WALLS_PER_ROOM } from "./Guestbook.relay.js";
 import { attachGuestbookWebSockets, GUESTBOOK_WS_PHONE_PATH, GUESTBOOK_WS_WALL_PATH } from "./Guestbook.ws.js";
 import { cleanText, validateAvatar, validateJoinBody, validateMessageBody } from "./Guestbook.validator.js";
-import { MAX_GUESTS_PER_TABLE, MAX_MESSAGES_PER_GUEST, isGuestbookPublicPath } from "./Guestbook.constants.js";
+import {
+  MAX_GUESTBOOKS_EVER_PER_USER,
+  MAX_GUESTBOOKS_PER_USER,
+  MAX_GUESTS_PER_TABLE,
+  MAX_MESSAGES_PER_GUEST,
+  isGuestbookPublicPath,
+} from "./Guestbook.constants.js";
 
 const SECRET_NOTE = "only for the couple 秘密";
 const ORIGIN = "https://app.example";
+const OWNER = 1;
+const STRANGER = 2;
 const AVATAR = {
   hair: "bob",
   top: "suit",
@@ -93,11 +101,11 @@ async function setup(tableCount = 3) {
   const relay = new GuestbookRelay(() => time);
   const service = new GuestbookService(db, relay);
   const admin = new GuestbookAdminService(db, relay);
-  const event = await admin.saveEvent({ title: "A & B", tableCount, isOpen: true });
+  const event = await admin.create(OWNER, { title: "A & B", tableCount, isOpen: true });
   const join = (tableNo = 1, nickname = "Guest") =>
     service.join(event.joinToken, validateJoinBody({ nickname, tableNo, avatar: AVATAR }));
   const wall = fakeSocket();
-  relay.sendSnapshot(relay.addWall(wall.socket), await service.wall(event.wallKey));
+  relay.sendSnapshot(relay.addWall(wall.socket, event.id)!, await service.wall(event.wallKey));
   return { db, relay, service, admin, event, join, wall, advance: (ms: number) => (time += ms) };
 }
 
@@ -136,11 +144,11 @@ describe("Guestbook service", () => {
     const { service, admin, event, join, wall, relay } = await setup();
     const { guestToken, guest } = await join();
     const phone = fakeSocket();
-    relay.addPhone(phone.socket, guest.id);
+    relay.addPhone(phone.socket, event.id, guest.id);
 
     const posted = await service.postMessage(guestToken, { publicText: "Congrats", privateText: SECRET_NOTE });
     await service.postMessage(guestToken, { publicText: null, privateText: SECRET_NOTE });
-    await admin.setHidden(1, false);
+    await admin.setHidden(OWNER, event.id, 1, false);
 
     const everything = JSON.stringify([
       posted,
@@ -154,8 +162,8 @@ describe("Guestbook service", () => {
     assert.ok(!everything.includes("privateText"));
     // The private-only submission is not pushed; the organiser still gets it.
     assert.equal(wall.sent.filter((m) => m.type === "message_added" && m.message.id === 2).length, 0);
-    assert.equal((await admin.listMessages()).messages[1].privateText, SECRET_NOTE);
-    assert.ok((await admin.exportCsv()).includes(SECRET_NOTE));
+    assert.equal((await admin.listMessages(OWNER, event.id)).messages[1].privateText, SECRET_NOTE);
+    assert.ok((await admin.exportCsv(OWNER, event.id)).includes(SECRET_NOTE));
   });
 
   test("one avatar per phone: joining again with its token restores it", async () => {
@@ -186,10 +194,10 @@ describe("Guestbook service", () => {
   });
 
   test("closed refuses joins and messages; table count can't drop below an occupied table", async () => {
-    const { service, admin, join } = await setup();
+    const { service, admin, event, join } = await setup();
     const { guestToken } = await join(3);
-    await assert.rejects(admin.saveEvent({ tableCount: 2 }), /tableCount/);
-    await admin.saveEvent({ isOpen: false });
+    await assert.rejects(admin.update(OWNER, event.id, { tableCount: 2 }), /tableCount/);
+    await admin.update(OWNER, event.id, { isOpen: false });
     await assert.rejects(join(), { code: "guestbook_closed" });
     await assert.rejects(service.postMessage(guestToken, { publicText: "x", privateText: null }), {
       code: "guestbook_closed",
@@ -200,27 +208,27 @@ describe("Guestbook service", () => {
     const { service, admin, event, join, wall, relay } = await setup();
     const { guestToken, guest } = await join();
     await service.postMessage(guestToken, { publicText: "hi", privateText: null });
-    await admin.setHidden(1, true);
+    await admin.setHidden(OWNER, event.id, 1, true);
     assert.deepEqual((await service.wall(event.wallKey)).messages, []);
     assert.deepEqual(wall.sent.at(-1), { type: "message_removed", messageId: 1 });
 
     const phone = fakeSocket();
-    relay.addPhone(phone.socket, guest.id);
-    await admin.removeGuest(guest.id);
+    relay.addPhone(phone.socket, event.id, guest.id);
+    await admin.removeGuest(OWNER, event.id, guest.id);
     assert.deepEqual(phone.closed, [4401]);
     await assert.rejects(service.me(guestToken), { code: "unauthorized_access" });
-    assert.deepEqual((await admin.listMessages()).messages, []);
+    assert.deepEqual((await admin.listMessages(OWNER, event.id)).messages, []);
 
-    const rotated = await admin.rotateWallKey();
+    const rotated = await admin.rotateWallKey(OWNER, event.id);
     assert.deepEqual(wall.closed, [4401]);
     await assert.rejects(service.wall(event.wallKey), { code: "unauthorized_access" });
     assert.ok(await service.wall(rotated.wallKey));
-    await admin.rotateJoinLink();
+    await admin.rotateJoinLink(OWNER, event.id);
     await assert.rejects(service.publicEvent(event.joinToken), { code: "entity_not_found" });
   });
 
   test("a guest removed while their change is in flight does not come back on the wall", async () => {
-    const { service, admin, join, wall, db } = await setup();
+    const { service, admin, event, join, wall, db } = await setup();
     const { guestToken, guest } = await join();
     const update = db.update.bind(db);
     db.update = (async (...args: Parameters<typeof update>) => {
@@ -230,7 +238,7 @@ describe("Guestbook service", () => {
 
     await Promise.allSettled([
       service.updateAvatar(guestToken, { avatar: validateAvatar(AVATAR) }),
-      new Promise((resolve) => setImmediate(resolve)).then(() => admin.removeGuest(guest.id)),
+      new Promise((resolve) => setImmediate(resolve)).then(() => admin.removeGuest(OWNER, event.id, guest.id)),
     ]);
     assert.equal(wall.sent.at(-1).type, "guest_removed");
     await assert.rejects(service.updateAvatar(guestToken, { avatar: validateAvatar(AVATAR) }), {
@@ -244,10 +252,177 @@ describe("Guestbook service", () => {
   });
 });
 
+describe("Guestbook ownership and accounts", () => {
+  /** Two guestbooks: OWNER's (with a guest and a message) and STRANGER's (likewise). */
+  async function twoBooks() {
+    const context = await setup();
+    const { admin, service, join } = context;
+    const mine = await join();
+    await service.postMessage(mine.guestToken, { publicText: "mine", privateText: SECRET_NOTE });
+    const other = await admin.create(STRANGER, { title: "Other", tableCount: 5, isOpen: true });
+    const theirs = await service.join(
+      other.joinToken,
+      validateJoinBody({ nickname: "Theirs", tableNo: 5, avatar: AVATAR }),
+    );
+    await service.postMessage(theirs.guestToken, { publicText: "theirs", privateText: "their secret" });
+    return { ...context, other, mine, theirs };
+  }
+
+  const notFound = { code: "entity_not_found" };
+
+  test("another account gets 404 from every owner route, and nothing changes", async () => {
+    const { db, relay, admin, event } = await twoBooks();
+    const app = express();
+    app.use(express.json(), (req, _res, next) => {
+      const id = Number(req.headers["x-user"]);
+      req.user = { id, username: "u", system: "s", roles: ["SYSTEM_R5"], lastLoggedInDt: null };
+      next();
+    });
+    app.use(createGuestbookAdminController(db, relay), ErrorHandler);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/events`;
+    const call = async (user: number, method: string, path: string) => {
+      const res = await fetch(url + path, {
+        method,
+        headers: { "x-user": String(user), "Content-Type": "application/json" },
+        body: method === "POST" ? JSON.stringify({ title: "hijacked", isOpen: false }) : undefined,
+      });
+      return { status: res.status, text: await res.text() };
+    };
+
+    const before = await admin.get(OWNER, event.id);
+    const messages = await admin.listMessages(OWNER, event.id);
+    const routes: [string, string][] = [
+      ["GET", ""],
+      ["POST", ""],
+      ["POST", "/delete"],
+      ["POST", "/rotate-join-link"],
+      ["POST", "/rotate-wall-key"],
+      ["GET", "/guests"],
+      ["POST", "/guests/1/delete"],
+      ["GET", "/messages"],
+      ["POST", "/messages/1/hide"],
+      ["POST", "/messages/1/unhide"],
+      ["POST", "/messages/1/delete"],
+      ["GET", "/export"],
+    ];
+    const missing = await call(STRANGER, "GET", "/999");
+    for (const [method, path] of routes) {
+      const res = await call(STRANGER, method, `/${event.id}${path}`);
+      assert.equal(res.status, 404, `${method} ${path}`);
+      assert.equal(JSON.parse(res.text).data.message, JSON.parse(missing.text).data.message, `${method} ${path}`);
+      assert.ok(!res.text.includes(SECRET_NOTE) && !res.text.includes(before.joinToken));
+    }
+    assert.deepEqual(await admin.get(OWNER, event.id), before);
+    assert.deepEqual(await admin.listMessages(OWNER, event.id), messages);
+
+    const list = await call(STRANGER, "GET", "");
+    assert.equal(list.status, 200);
+    assert.ok(!list.text.includes("A & B") && !list.text.includes("Token") && !list.text.includes("wallKey"));
+    assert.equal((await call(OWNER, "GET", `/${event.id}/export`)).status, 200);
+    server.closeAllConnections();
+    server.close();
+  });
+
+  test("guest and message ids of another guestbook are not reachable through your own", async () => {
+    const { admin, event, other, theirs, service } = await twoBooks();
+    const theirMessage = theirs.guest.id === 2 ? 2 : 0;
+    assert.equal(theirMessage, 2);
+    await assert.rejects(admin.removeGuest(OWNER, event.id, theirs.guest.id), notFound);
+    await assert.rejects(admin.setHidden(OWNER, event.id, theirMessage, true), notFound);
+    await assert.rejects(admin.deleteMessage(OWNER, event.id, theirMessage), notFound);
+    assert.equal((await service.me(theirs.guestToken)).messages.length, 1);
+    assert.equal((await admin.listMessages(STRANGER, other.id)).messages[0].isHidden, false);
+    assert.ok(!(await admin.exportCsv(OWNER, event.id)).includes("their secret"));
+    assert.deepEqual(
+      (await admin.listGuests(OWNER, event.id)).guests.map((g) => g.id),
+      [1],
+    );
+  });
+
+  test("realtime changes and limits stay within their guestbook", async () => {
+    const { relay, admin, service, event, other, mine, theirs, wall } = await twoBooks();
+    const theirWall = fakeSocket();
+    relay.sendSnapshot(relay.addWall(theirWall.socket, other.id)!, await service.wall(other.wallKey));
+    assert.deepEqual(
+      theirWall.sent[0].guests.map((g: { nickname: string }) => g.nickname),
+      ["Theirs"],
+    );
+    const myPhone = fakeSocket();
+    const conn = relay.addPhone(myPhone.socket, event.id, mine.guest.id)!;
+    const theirPhone = fakeSocket();
+    relay.addPhone(theirPhone.socket, other.id, theirs.guest.id);
+    const heard = theirWall.sent.length;
+
+    relay.onAction(conn, "up");
+    await admin.update(OWNER, event.id, { isPaused: true });
+    await admin.setHidden(OWNER, event.id, 1, true);
+    assert.equal(theirWall.sent.length, heard);
+    assert.equal(theirPhone.sent.filter((m) => m.type === "event_updated").length, 0);
+
+    const before = wall.sent.length;
+    await admin.rotateWallKey(STRANGER, other.id);
+    await admin.remove(STRANGER, other.id);
+    assert.deepEqual(theirPhone.closed, [4401]);
+    assert.deepEqual([wall.closed, myPhone.closed], [[], []]);
+    assert.equal(wall.sent.length, before);
+  });
+
+  test("a phone's session belongs to one guestbook: joining another gives a new avatar", async () => {
+    const { service, other, mine } = await twoBooks();
+    const body = validateJoinBody({ nickname: "Same phone", tableNo: 1, avatar: AVATAR });
+    const joined = await service.join(other.joinToken, body, mine.guestToken);
+    assert.notEqual(joined.guest.id, mine.guest.id);
+    assert.equal(joined.guestbookId, other.id);
+    assert.equal((await service.me(mine.guestToken)).guest.nickname, "Guest");
+  });
+
+  test("deleting a guestbook ends its links and sessions and leaves the others", async () => {
+    const { admin, service, event, other, mine, theirs, wall, relay } = await twoBooks();
+    await admin.remove(OWNER, event.id);
+    assert.deepEqual(wall.closed, [4401]);
+    assert.equal(relay.roomCount, 0);
+    await assert.rejects(service.publicEvent(event.joinToken), notFound);
+    await assert.rejects(service.wall(event.wallKey), { code: "unauthorized_access" });
+    await assert.rejects(service.me(mine.guestToken), { code: "unauthorized_access" });
+    assert.equal(await service.authenticateGuest(mine.guestToken), null);
+    await assert.rejects(admin.get(OWNER, event.id), notFound);
+    assert.deepEqual((await admin.list(OWNER)).guestbooks, []);
+    assert.ok(await service.me(theirs.guestToken));
+    assert.ok(await admin.get(STRANGER, other.id));
+  });
+
+  test(`at most ${MAX_GUESTBOOKS_PER_USER} guestbooks per account, also when created at once`, async () => {
+    const { admin } = await setup(); // already owns one
+    const create = () => admin.create(OWNER, { title: "More", tableCount: 1 });
+    const results = await Promise.allSettled(Array.from({ length: MAX_GUESTBOOKS_PER_USER + 2 }, create));
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_GUESTBOOKS_PER_USER - 1);
+    await assert.rejects(create(), { code: "invalid_request_guestbooks" });
+    assert.ok(await admin.create(STRANGER, { title: "Theirs", tableCount: 1 }));
+    await admin.remove(OWNER, 1);
+    assert.ok(await create());
+    await assert.rejects(admin.create(STRANGER, { tableCount: 1 }), /title/);
+  });
+
+  test("deleted guestbooks still count towards the lifetime cap", async () => {
+    const { admin, event } = await setup();
+    let id = event.id;
+    for (let i = 1; i < MAX_GUESTBOOKS_EVER_PER_USER; i++) {
+      await admin.remove(OWNER, id);
+      id = (await admin.create(OWNER, { title: "Again", tableCount: 1 })).id;
+    }
+    await admin.remove(OWNER, id);
+    await assert.rejects(admin.create(OWNER, { title: "Again", tableCount: 1 }), {
+      code: "invalid_request_guestbooks",
+    });
+  });
+});
+
 describe("Guestbook relay", () => {
   test("actions are relayed, throttled per guest and ignored while paused", async () => {
-    const { relay, admin, wall, advance } = await setup();
-    const phone = relay.addPhone(fakeSocket().socket, 7);
+    const { relay, admin, event, wall, advance } = await setup();
+    const phone = relay.addPhone(fakeSocket().socket, event.id, 7)!;
     const actions = () => wall.sent.filter((m) => m.type === "action").length;
 
     for (let i = 0; i < MAX_ACTIONS_PER_SECOND + 5; i++) relay.onAction(phone, "up");
@@ -255,7 +430,7 @@ describe("Guestbook relay", () => {
     assert.equal(actions(), MAX_ACTIONS_PER_SECOND);
 
     advance(1000);
-    await admin.saveEvent({ isPaused: true });
+    await admin.update(OWNER, event.id, { isPaused: true });
     relay.onAction(phone, "say_hi");
     assert.equal(actions(), MAX_ACTIONS_PER_SECOND);
   });
@@ -263,13 +438,31 @@ describe("Guestbook relay", () => {
   test("changes made while the snapshot loads are sent after it", () => {
     const relay = new GuestbookRelay();
     const wall = fakeSocket();
-    const conn = relay.addWall(wall.socket);
-    relay.publish({ type: "guest_removed", guestId: 1 });
+    const conn = relay.addWall(wall.socket, 1)!;
+    relay.publish(1, { type: "guest_removed", guestId: 1 });
     relay.sendSnapshot(conn, { title: "t", tableCount: 1, isOpen: true, isPaused: false, guests: [], messages: [] });
     assert.deepEqual(
       wall.sent.map((m) => m.type),
       ["snapshot", "guest_removed"],
     );
+  });
+});
+
+describe("Guestbook relay memory", () => {
+  test("rooms exist only while connected, screens are capped, and pause survives an empty room", () => {
+    const relay = new GuestbookRelay();
+    relay.eventChanged(1, { title: "t", tableCount: 1, isOpen: true, isPaused: true });
+    assert.equal(relay.roomCount, 0);
+    const walls = Array.from({ length: MAX_WALLS_PER_ROOM + 1 }, () => fakeSocket());
+    const conns = walls.map((w) => relay.addWall(w.socket, 1));
+    assert.equal(conns.at(-1), null);
+    assert.deepEqual(walls.at(-1)!.closed, [1013]);
+    const phone = fakeSocket();
+    const conn = relay.addPhone(phone.socket, 1, 7)!;
+    assert.deepEqual(phone.sent, [{ type: "ready", isPaused: true }]);
+    for (const c of conns) if (c) relay.removeWall(c);
+    relay.removePhone(conn);
+    assert.equal(relay.roomCount, 0);
   });
 });
 
@@ -392,7 +585,7 @@ describe("Guestbook HTTP + WebSockets", () => {
       await res.arrayBuffer();
     }
     assert.equal(last, 429);
-    const res = await fetch(`${base}/guestbook/admin/event`, { headers: headers(from) });
+    const res = await fetch(`${base}/guestbook/admin/events`, { headers: headers(from) });
     assert.equal(res.status, 401); // reached the sign-in check, not the limiter
   });
 
@@ -405,7 +598,7 @@ describe("Guestbook HTTP + WebSockets", () => {
       process.env.JWT_SECRET = "guestbook-test-secret";
       cookie = `jwt_token=${signToken({ id: 1, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 })}`;
       mock.method(mysqlDb, "findOne", async () => undefined);
-      for (const path of ["/no-such-route", "/guestbook/admin/event"]) {
+      for (const path of ["/no-such-route", "/guestbook/admin/events"]) {
         let last = 0;
         for (let i = 0; i < 101; i++) {
           const res = await fetch(`${base}${path}`, { headers: headers(from) });
@@ -423,7 +616,7 @@ describe("Guestbook HTTP + WebSockets", () => {
 
     // 401 here is the revocation lookup (mocked: no such user) — the request got past the limiter.
     test("a signed session still reaches the organiser's auth check", async () => {
-      const res = await fetch(`${base}/guestbook/admin/event`, { headers: headers({ ...from, Cookie: cookie }) });
+      const res = await fetch(`${base}/guestbook/admin/events`, { headers: headers({ ...from, Cookie: cookie }) });
       assert.equal(res.status, 401);
     });
 
@@ -441,7 +634,7 @@ describe("Guestbook HTTP + WebSockets", () => {
   });
 
   test("organiser bodies are capped too, before the sign-in check", async () => {
-    const res = await fetch(`${base}/guestbook/admin/event`, {
+    const res = await fetch(`${base}/guestbook/admin/events`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({ title: "x".repeat(20_000) }),
@@ -449,24 +642,53 @@ describe("Guestbook HTTP + WebSockets", () => {
     assert.equal(res.status, 413);
   });
 
-  test("organiser routes need a login, and SYSTEM_R5", async () => {
-    assert.equal((await fetch(`${base}/guestbook/admin/event`, { headers: headers() })).status, 401);
+  test("owner routes need a login", async () => {
+    for (const path of ["/events", "/events/1", "/events/1/messages", "/events/1/export"]) {
+      assert.equal((await fetch(`${base}/guestbook/admin${path}`, { headers: headers() })).status, 401, path);
+    }
+    const res = await fetch(`${base}/guestbook/admin/events`, { method: "POST", headers: headers(), body: "{}" });
+    assert.equal(res.status, 401);
+  });
 
+  test("any signed-in account can create, but only with the CSRF header", async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = "guestbook-test-secret";
+    const token = signToken({ id: 3, username: "new", system: "fndom", roles: [], lastLoggedInDt: 1 });
+    const user = mock.method(mysqlDb, "findOne", async () => ({ id: 3, token, roles: "[]" }));
+    const post = (extra: Record<string, string>) =>
+      fetch(`${base}/guestbook/admin/events`, {
+        method: "POST",
+        headers: headers({ Cookie: `jwt_token=${token}; csrf_token=abc`, ...extra }),
+        body: JSON.stringify({ title: "Mine", tableCount: 2 }),
+      });
+    assert.equal((await post({})).status, 403);
+    assert.equal((await post({ "X-CSRF-Token": "abd" })).status, 403);
+    const ok = await post({ "X-CSRF-Token": "abc" });
+    assert.equal(ok.status, 200);
+    assert.equal(((await ok.json()) as { data: { title: string } }).data.title, "Mine");
+    user.mock.restore();
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  });
+
+  test("creating is rate limited per account", async () => {
     const app = express();
-    app.use((req, _res, next) => {
-      req.user = { id: 1, username: "u", system: "s", roles: [String(req.headers["x-role"])], lastLoggedInDt: null };
+    app.use(express.json(), (req, _res, next) => {
+      req.user = { id: 77, username: "u", system: "s", roles: [], lastLoggedInDt: null };
       next();
     });
     app.use(createGuestbookAdminController(context.db, context.relay), ErrorHandler);
-    const admin = app.listen(0, "127.0.0.1");
-    await new Promise((resolve) => admin.once("listening", resolve));
-    const url = `http://127.0.0.1:${(admin.address() as AddressInfo).port}/export`;
-    assert.equal((await fetch(url, { headers: { "x-role": "HOUSE_R5" } })).status, 403);
-    const ok = await fetch(url, { headers: { "x-role": "SYSTEM_R5" } });
-    assert.equal(ok.status, 200);
-    assert.match(ok.headers.get("content-type")!, /text\/csv/);
-    admin.closeAllConnections();
-    admin.close();
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/events`;
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i++) {
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      statuses.push(res.status);
+    }
+    assert.deepEqual(statuses, [...Array(10).fill(400), 429]);
+    server.closeAllConnections();
+    server.close();
   });
 
   /** Opens a socket and collects what it receives. */

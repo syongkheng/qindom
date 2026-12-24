@@ -42,7 +42,10 @@ export type GuestbookGuestRow = Pick<ITB_GUESTBOOK_GUEST, (typeof GUEST_COLUMNS)
 
 /** Check-then-insert must not interleave (single process), or two joins could both take the last seat. */
 export const guestbookLock = createKeyedLock();
-export const JOIN_LOCK = "join";
+/** A guestbook's joins, table count changes and deletion happen one at a time. */
+export const joinLock = (eventId: number) => `join:${eventId}`;
+/** One account's creations happen one at a time, so the cap holds. */
+export const createLock = (userId: number) => `create:${userId}`;
 /** One guest's writes, and their removal, happen one at a time. */
 export const guestLock = (guestId: number) => `guest:${guestId}`;
 
@@ -88,6 +91,7 @@ export class GuestbookService {
     const counts = new Map<number, number>();
     for (const { table_no } of guests) counts.set(table_no, (counts.get(table_no) ?? 0) + 1);
     return {
+      guestbookId: event.id!,
       ...toStateDto(event),
       maxGuestsPerTable: MAX_GUESTS_PER_TABLE,
       maxMessagesPerGuest: MAX_MESSAGES_PER_GUEST,
@@ -98,12 +102,16 @@ export class GuestbookService {
     };
   }
 
-  /** A phone that already has a live session gets it back (rescan, double tap) instead of a second avatar. */
+  /** A phone that already has a live session here gets it back (rescan, double tap) instead of a second avatar. */
   async join(joinToken: unknown, body: GuestbookJoinBody, existingToken?: string): Promise<GuestbookJoinedDto> {
-    const event = await this.eventByJoinToken(joinToken);
-    return guestbookLock(JOIN_LOCK, async () => {
+    const { id } = await this.eventByJoinToken(joinToken);
+    return guestbookLock(joinLock(id!), async () => {
+      // read again inside the lock: the owner may have changed the tables, rotated the link or deleted it
+      const event = await this.eventByJoinToken(joinToken);
       const existing = existingToken ? await this.findGuest(existingToken) : null;
-      if (existing) return { guestToken: existingToken!, ...(await this.meOf(event, existing)) };
+      if (existing?.event_id === event.id) {
+        return { guestToken: existingToken!, ...(await this.meOf(event, existing!)) };
+      }
 
       if (!event.is_open) throw new Exceptions.GuestbookClosed();
       if (body.tableNo > event.table_count) throw new Exceptions.InvalidRequest("tableNo", "format");
@@ -126,7 +134,7 @@ export class GuestbookService {
         record_status: RecordStatus.ACTIVE,
         created_dt: Date.now(),
       });
-      this.relay.publish({ type: "guest_joined", guest: toGuestDto(row) });
+      this.relay.publish(event.id!, { type: "guest_joined", guest: toGuestDto(row) });
       return { guestToken, ...(await this.meOf(event, row)) };
     });
   }
@@ -148,7 +156,7 @@ export class GuestbookService {
         { avatar, updated_dt: Date.now() },
       );
       const updated = { ...guest, avatar };
-      this.relay.publish({ type: "guest_updated", guest: toGuestDto(updated) });
+      this.relay.publish(event.id!, { type: "guest_updated", guest: toGuestDto(updated) });
       return this.meOf(event, updated);
     });
   }
@@ -174,7 +182,7 @@ export class GuestbookService {
         created_dt: Date.now(),
       });
       // A private-only submission has nothing for the wall.
-      if (row.public_text) this.relay.publish({ type: "message_added", message: toWallMessageDto(row) });
+      if (row.public_text) this.relay.publish(event.id!, { type: "message_added", message: toWallMessageDto(row) });
       return { message: toOwnMessageDto(row), messagesRemaining: MAX_MESSAGES_PER_GUEST - sent - 1 };
     });
   }
@@ -191,13 +199,13 @@ export class GuestbookService {
   }
 
   /** WebSocket auth for a phone. Also syncs the relay's paused flag (it starts false after a restart). */
-  async authenticateGuest(token: string): Promise<number | null> {
+  async authenticateGuest(token: string): Promise<{ eventId: number; guestId: number } | null> {
     const guest = await this.findGuest(token);
     if (!guest) return null;
-    const event = await this.activeEvent();
+    const event = await this.activeEvent(guest.event_id);
     if (!event) return null;
-    this.relay.setPaused(Boolean(event.is_paused));
-    return guest.id!;
+    this.relay.setPaused(event.id!, Boolean(event.is_paused));
+    return { eventId: event.id!, guestId: guest.id! };
   }
 
   async authenticateWall(wallKey: unknown): Promise<ITB_GUESTBOOK_EVENT | null> {
@@ -207,7 +215,7 @@ export class GuestbookService {
       record_status: RecordStatus.ACTIVE,
     });
     if (!event) return null;
-    this.relay.setPaused(Boolean(event.is_paused));
+    this.relay.setPaused(event.id!, Boolean(event.is_paused));
     return event;
   }
 
@@ -236,8 +244,8 @@ export class GuestbookService {
     };
   }
 
-  private async activeEvent(): Promise<ITB_GUESTBOOK_EVENT | undefined> {
-    return this.db.findOne<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, { record_status: RecordStatus.ACTIVE });
+  private async activeEvent(id: number): Promise<ITB_GUESTBOOK_EVENT | undefined> {
+    return this.db.findOne<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, { id, record_status: RecordStatus.ACTIVE });
   }
 
   private async eventByJoinToken(joinToken: unknown): Promise<ITB_GUESTBOOK_EVENT> {
@@ -252,7 +260,7 @@ export class GuestbookService {
     return event;
   }
 
-  /** Checked inside the guest's lock: the organiser may have removed them since the session was read. */
+  /** Checked inside the guest's lock: the owner may have removed them since the session was read. */
   private async assertStillHere(guestId: number): Promise<void> {
     const where = { id: guestId, record_status: RecordStatus.ACTIVE };
     const guest = await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, where, ["id"]);
@@ -261,8 +269,8 @@ export class GuestbookService {
 
   private async session(token: string | undefined) {
     const guest = token ? await this.findGuest(token) : null;
-    const event = guest ? await this.activeEvent() : undefined;
-    if (!guest || !event || guest.event_id !== event.id) {
+    const event = guest ? await this.activeEvent(guest.event_id) : undefined;
+    if (!guest || !event) {
       throw new Exceptions.UnauthorizedAccess("Guest session not found");
     }
     return { event, guest };
@@ -275,6 +283,7 @@ export class GuestbookService {
       { columns: ["id", "public_text", "private_text", "created_dt"], orderBy: "id" },
     );
     return {
+      guestbookId: event.id!,
       guest: toGuestDto(guest),
       event: toStateDto(event),
       messages: rows.map(toOwnMessageDto),

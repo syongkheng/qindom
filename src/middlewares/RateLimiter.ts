@@ -251,8 +251,8 @@ export const guestbookTokenLimiter = limiter({
 
 /**
  * `/guestbook/admin/*`, outside the global bucket so that nothing else on the venue's Wi-Fi can stop the
- * organiser pausing or hiding. Per IP only failed requests without a signed session count (before auth),
- * so anonymous noise never blocks a signed-in organiser…
+ * owner pausing or hiding. Per IP only failed requests without a signed session count (before auth),
+ * so anonymous noise never blocks a signed-in owner…
  */
 export const guestbookAdminFailureLimiter = limiter({
   windowMs: Time.MINUTE_MS,
@@ -268,6 +268,14 @@ export const guestbookAdminUserLimiter = limiter({
   limit: 300,
   keyGenerator: (req: Request) => `guestbook-admin-user:${req.user?.id ?? "none"}`,
   message: "Too many requests. Please slow down.",
+});
+
+/** Creating guestbooks, per user: any account may, so a script can't churn through rows. */
+export const guestbookCreateLimiter = limiter({
+  windowMs: Time.HOUR_MS,
+  limit: 10,
+  keyGenerator: (req: Request) => `guestbook-create-user:${req.user?.id ?? "none"}`,
+  message: "Too many new guestbooks. Please try again later.",
 });
 
 // ── Raw WebSocket upgrades ───────────────────────────────────────────────────

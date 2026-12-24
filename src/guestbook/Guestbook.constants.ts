@@ -2,6 +2,9 @@ export const GUESTBOOK_EVENT_TABLE = "tb_guestbook_event";
 export const GUESTBOOK_GUEST_TABLE = "tb_guestbook_guest";
 export const GUESTBOOK_MESSAGE_TABLE = "tb_guestbook_message";
 
+/** Live guestbooks per account, and ever created (deleted ones keep their rows). */
+export const MAX_GUESTBOOKS_PER_USER = 5;
+export const MAX_GUESTBOOKS_EVER_PER_USER = 50;
 export const MAX_TABLE_COUNT = 50;
 export const MAX_GUESTS_PER_TABLE = 20;
 export const MAX_GUESTS_TOTAL = 500;
@@ -13,7 +16,7 @@ export const NICKNAME_MAX_LENGTH = 20;
 export const PUBLIC_TEXT_MAX_LENGTH = 100;
 export const PRIVATE_TEXT_MAX_LENGTH = 500;
 
-/** Guests send a nickname, an avatar and short messages; the organiser a few settings. */
+/** Guests send a nickname, an avatar and short messages; the owner a few settings. */
 export const GUESTBOOK_BODY_LIMIT = "8kb";
 
 /** Join token and wall key: 24 random bytes as 48 hex chars (hex, because the column collation ignores case). */
@@ -34,7 +37,7 @@ export const AVATAR_COLOURS = ["skinColor", "hairColor", "topColor", "bottomColo
 export const COLOUR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
 /**
- * Guest and wall requests: everything under /guestbook except /guestbook/admin. They aren't pushed to
+ * Guest and wall requests: everything under /guestbook except the owner's /guestbook/admin. They aren't pushed to
  * the Telegram request log.
  */
 export const isGuestbookPath = (path: string): boolean => /^\/guestbook(\/|$)/i.test(path);

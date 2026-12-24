@@ -36,7 +36,7 @@ async function startServer() {
   const cameraRelay = new CameraRelay();
   const cameraService = new CameraService(db, cameraRelay, new PairingCodeStore());
 
-  const guestbookRelay = new GuestbookRelay(); // one in-memory room
+  const guestbookRelay = new GuestbookRelay(); // in-memory rooms, one per guestbook
   const app = createApp({ db, cameraService, guestbookRelay, allowedOrigins });
 
   const server = app.listen(port, () => {

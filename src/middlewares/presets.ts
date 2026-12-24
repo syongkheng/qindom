@@ -21,7 +21,7 @@ export const mw = {
   contactPublic: [RestRequestLogger, RequestHeaderFilter],
   // Guests and the wall: no account; venue-sized IP limit (the global limiter skips these paths).
   guestbook: [RestRequestLogger, guestbookIpLimiter, RequestHeaderFilter],
-  // The organiser: `auth` with its own limits instead of the global one.
+  // Guestbook owners: `auth` with its own limits instead of the global one.
   guestbookAdmin: [
     RestRequestLogger,
     guestbookAdminFailureLimiter,

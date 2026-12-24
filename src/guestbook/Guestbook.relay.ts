@@ -7,6 +7,11 @@ export const GUESTBOOK_CLOSE_UNAUTHORISED = 4401;
 export const MAX_ACTIONS_PER_SECOND = 5;
 /** A wall whose socket buffer exceeds this gets no actions until it drains. */
 const MAX_WALL_BUFFER = 1024 * 1024;
+/** Sockets held in memory: screens per guestbook, then screens and phones across all of them. */
+export const MAX_WALLS_PER_ROOM = 5;
+export const MAX_WALL_SOCKETS = 200;
+export const MAX_PHONE_SOCKETS = 3000;
+export const GUESTBOOK_CLOSE_BUSY = 1013;
 
 /** The slice of a `ws` WebSocket the relay needs — lets tests use fakes. */
 export interface GuestbookSocket {
@@ -17,120 +22,195 @@ export interface GuestbookSocket {
 
 export interface WallConnection {
   socket: GuestbookSocket;
+  eventId: number;
   /** Messages held back until the snapshot has been sent; null once it has. */
   queue: string[] | null;
 }
 
 export interface PhoneConnection {
   socket: GuestbookSocket;
+  eventId: number;
   guestId: number;
 }
 
+interface Room {
+  walls: Set<WallConnection>;
+  phones: Map<number, PhoneConnection>;
+}
+
 /**
- * The one guestbook room, in memory (single PM2 process). Walls get every change; phones send only an
- * action enum and hear about open/paused changes. Nothing with `privateText` ever goes through here.
+ * One room per guestbook, in memory (single PM2 process); a room exists only while something is connected
+ * to it. Walls get every change; phones send only an action enum and hear about open/paused changes.
+ * Nothing with `privateText` ever goes through here.
  */
 export class GuestbookRelay {
-  private readonly walls = new Set<WallConnection>();
-  private readonly phones = new Map<number, PhoneConnection>();
+  private readonly rooms = new Map<number, Room>();
   private readonly throttle = new Map<number, { hits: number; resetAt: number }>();
-  private paused = false;
+  /** Guestbooks that are paused, whether or not anyone is connected. */
+  private readonly paused = new Set<number>();
+  private wallCount = 0;
+  private phoneCount = 0;
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  setPaused(paused: boolean): void {
-    this.paused = paused;
+  get roomCount(): number {
+    return this.rooms.size;
+  }
+
+  setPaused(eventId: number, paused: boolean): void {
+    if (paused) this.paused.add(eventId);
+    else this.paused.delete(eventId);
   }
 
   // ---- walls ----
 
-  addWall(socket: GuestbookSocket): WallConnection {
-    const conn: WallConnection = { socket, queue: [] };
-    this.walls.add(conn);
+  /** Null (and the socket closed) when there is no room for another screen. */
+  addWall(socket: GuestbookSocket, eventId: number): WallConnection | null {
+    const room = this.rooms.get(eventId);
+    if ((room?.walls.size ?? 0) >= MAX_WALLS_PER_ROOM || this.wallCount >= MAX_WALL_SOCKETS) {
+      this.close(socket, GUESTBOOK_CLOSE_BUSY, "too many screens");
+      return null;
+    }
+    const conn: WallConnection = { socket, eventId, queue: [] };
+    this.room(eventId).walls.add(conn);
+    this.wallCount++;
     return conn;
   }
 
   /** Sends the snapshot, then whatever changed while it was being read (the wall upserts by id). */
   sendSnapshot(conn: WallConnection, snapshot: GuestbookWallDto): void {
-    if (!this.walls.has(conn)) return;
+    if (!this.rooms.get(conn.eventId)?.walls.has(conn)) return;
     this.send(conn.socket, JSON.stringify({ type: "snapshot", ...snapshot }));
     for (const text of conn.queue ?? []) this.send(conn.socket, text);
     conn.queue = null;
   }
 
   removeWall(conn: WallConnection): void {
-    this.walls.delete(conn);
+    const room = this.rooms.get(conn.eventId);
+    if (!room?.walls.delete(conn)) return;
+    this.wallCount--;
+    this.drop(conn.eventId, room);
   }
 
-  publish(message: { type: string; [key: string]: unknown }): void {
+  publish(eventId: number, message: { type: string; [key: string]: unknown }): void {
     const text = JSON.stringify(message);
-    for (const wall of this.walls) {
+    for (const wall of this.rooms.get(eventId)?.walls ?? []) {
       if (wall.queue) wall.queue.push(text);
       else this.send(wall.socket, text);
     }
   }
 
   /** The wall key was rotated: every open wall must use the new link. */
-  disconnectWalls(): void {
-    for (const wall of this.walls) this.close(wall.socket, GUESTBOOK_CLOSE_UNAUTHORISED, "wall key changed");
-    this.walls.clear();
+  disconnectWalls(eventId: number): void {
+    const room = this.rooms.get(eventId);
+    if (!room) return;
+    for (const wall of room.walls) this.close(wall.socket, GUESTBOOK_CLOSE_UNAUTHORISED, "wall key changed");
+    this.wallCount -= room.walls.size;
+    room.walls.clear();
+    this.drop(eventId, room);
   }
 
   // ---- phones ----
 
-  /** One socket per guest: a newer one replaces the older. */
-  addPhone(socket: GuestbookSocket, guestId: number): PhoneConnection {
-    const previous = this.phones.get(guestId);
+  /** One socket per guest: a newer one replaces the older. Null when the server has no room for more. */
+  addPhone(socket: GuestbookSocket, eventId: number, guestId: number): PhoneConnection | null {
+    const previous = this.rooms.get(eventId)?.phones.get(guestId);
+    if (!previous && this.phoneCount >= MAX_PHONE_SOCKETS) {
+      this.close(socket, GUESTBOOK_CLOSE_BUSY, "too many phones");
+      return null;
+    }
     if (previous) this.close(previous.socket, GUESTBOOK_CLOSE_REPLACED, "replaced");
-    const conn = { socket, guestId };
-    this.phones.set(guestId, conn);
-    this.send(socket, JSON.stringify({ type: "ready", isPaused: this.paused }));
+    else this.phoneCount++;
+    const conn = { socket, eventId, guestId };
+    this.room(eventId).phones.set(guestId, conn);
+    this.send(socket, JSON.stringify({ type: "ready", isPaused: this.paused.has(eventId) }));
     return conn;
   }
 
   removePhone(conn: PhoneConnection): void {
-    if (this.phones.get(conn.guestId) === conn) this.phones.delete(conn.guestId);
+    const room = this.rooms.get(conn.eventId);
+    if (room?.phones.get(conn.guestId) !== conn) return;
+    this.forgetPhone(room, conn.guestId);
+    this.drop(conn.eventId, room);
   }
 
   onAction(conn: PhoneConnection, action: unknown): void {
-    if (this.phones.get(conn.guestId) !== conn) return;
+    const room = this.rooms.get(conn.eventId);
+    if (room?.phones.get(conn.guestId) !== conn) return;
     if (!GUESTBOOK_ACTIONS.includes(action as GuestbookAction)) return;
-    if (!this.allow(conn.guestId) || this.paused) return;
+    if (!this.allow(conn.guestId) || this.paused.has(conn.eventId)) return;
     const text = JSON.stringify({ type: "action", guestId: conn.guestId, action });
-    for (const wall of this.walls) {
+    for (const wall of room.walls) {
       // Actions are only worth showing live: never queued, dropped for a slow wall.
       if (!wall.queue && wall.socket.bufferedAmount <= MAX_WALL_BUFFER) this.send(wall.socket, text);
     }
   }
 
-  /** The organiser removed this guest. */
-  removeGuest(guestId: number): void {
-    const phone = this.phones.get(guestId);
-    if (phone) {
-      this.phones.delete(guestId);
+  /** The owner removed this guest. */
+  removeGuest(eventId: number, guestId: number): void {
+    const room = this.rooms.get(eventId);
+    const phone = room?.phones.get(guestId);
+    if (room && phone) {
+      this.forgetPhone(room, guestId);
       this.close(phone.socket, GUESTBOOK_CLOSE_UNAUTHORISED, "removed");
+      this.drop(eventId, room);
     }
-    this.publish({ type: "guest_removed", guestId });
+    this.publish(eventId, { type: "guest_removed", guestId });
   }
 
   /** Title, table count, open or paused changed. */
-  eventChanged(state: GuestbookStateDto): void {
-    this.paused = state.isPaused;
-    this.publish({ type: "event_updated", ...state });
+  eventChanged(eventId: number, state: GuestbookStateDto): void {
+    this.setPaused(eventId, state.isPaused);
+    this.publish(eventId, { type: "event_updated", ...state });
     const text = JSON.stringify({ type: "event_updated", ...state });
-    for (const phone of this.phones.values()) this.send(phone.socket, text);
+    for (const phone of this.rooms.get(eventId)?.phones.values() ?? []) this.send(phone.socket, text);
+  }
+
+  /** The guestbook was deleted. */
+  closeRoom(eventId: number): void {
+    this.paused.delete(eventId);
+    this.disconnectWalls(eventId);
+    const room = this.rooms.get(eventId);
+    if (!room) return;
+    for (const [guestId, phone] of room.phones) {
+      this.forgetPhone(room, guestId);
+      this.close(phone.socket, GUESTBOOK_CLOSE_UNAUTHORISED, "deleted");
+    }
+    this.drop(eventId, room);
   }
 
   // ---- internals ----
+
+  private room(eventId: number): Room {
+    let room = this.rooms.get(eventId);
+    if (!room) {
+      room = { walls: new Set(), phones: new Map() };
+      this.rooms.set(eventId, room);
+    }
+    return room;
+  }
+
+  private drop(eventId: number, room: Room): void {
+    if (!room.walls.size && !room.phones.size) this.rooms.delete(eventId);
+  }
+
+  private forgetPhone(room: Room, guestId: number): void {
+    if (room.phones.delete(guestId)) this.phoneCount--;
+  }
 
   private allow(guestId: number): boolean {
     const time = this.now();
     let bucket = this.throttle.get(guestId);
     if (!bucket || bucket.resetAt <= time) {
+      if (this.throttle.size >= MAX_PHONE_SOCKETS) this.sweepThrottle(time);
       bucket = { hits: 0, resetAt: time + Time.SECOND_MS };
       this.throttle.set(guestId, bucket);
     }
     return ++bucket.hits <= MAX_ACTIONS_PER_SECOND;
+  }
+
+  private sweepThrottle(time: number): void {
+    for (const [guestId, bucket] of this.throttle) if (bucket.resetAt <= time) this.throttle.delete(guestId);
   }
 
   private send(socket: GuestbookSocket, text: string): void {

@@ -77,7 +77,7 @@ export function createRoutes(
     ["/camera", mw.std, createCameraController(cameraService)], // auth per route
     // fndom contact form (relayed to Telegram)
     ["/contact", mw.contactPublic, createContactController(db)],
-    // Organiser first, so /guestbook/admin never falls into the public router
+    // Owners first, so /guestbook/admin never falls into the public router
     ["/guestbook/admin", mw.guestbookAdmin, createGuestbookAdminController(db, guestbookRelay)],
     ["/guestbook", mw.guestbook, createGuestbookController(db, guestbookRelay)],
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)

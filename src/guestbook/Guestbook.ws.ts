@@ -120,9 +120,10 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
 
   const onPhone = (ws: WebSocket) =>
     accept(ws, "phone", async (auth) => {
-      const guestId = typeof auth.token === "string" ? await service.authenticateGuest(auth.token) : null;
-      if (guestId === null || ws.readyState !== WebSocket.OPEN) return null;
-      const conn = relay.addPhone(ws, guestId);
+      const guest = typeof auth.token === "string" ? await service.authenticateGuest(auth.token) : null;
+      if (!guest || ws.readyState !== WebSocket.OPEN) return null;
+      const conn = relay.addPhone(ws, guest.eventId, guest.guestId);
+      if (!conn) return () => {}; // full: the relay closed it, and the phone tries again later
       ws.on("close", () => relay.removePhone(conn));
       return (message) => {
         if (message.type === "action") relay.onAction(conn, message.action);
@@ -134,7 +135,8 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
       const event = await service.authenticateWall(auth.key);
       if (!event || ws.readyState !== WebSocket.OPEN) return null;
       // Registered before the snapshot is read, so no change falls between the two.
-      const conn = relay.addWall(ws);
+      const conn = relay.addWall(ws, event.id!);
+      if (!conn) return () => {};
       ws.on("close", () => relay.removeWall(conn));
       relay.sendSnapshot(conn, await service.wallSnapshot(event));
       return () => {}; // walls only listen
