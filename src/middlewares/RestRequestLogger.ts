@@ -26,6 +26,14 @@ const TELEGRAM_SILENT_ROUTES: { method: string; path: string }[] = [
   { method: "POST", path: "/camera/device/register" }, // every phone app launch
 ];
 
+/**
+ * Ties this request's log line to a record by its public id (for example a wedding's uuid), for
+ * routes whose path had to be redacted because it holds personal data.
+ */
+export function setLogRef(res: Response, ref: string): void {
+  res.locals.logRef = ref;
+}
+
 const pathWithoutQuery = (req: Request) => req.originalUrl.split("?")[0];
 
 function isTelegramSilentRoute(req: Request, statusCode: number): boolean {
@@ -64,7 +72,8 @@ async function resolveTelegramTargets(req: Request, statusCode: number): Promise
 async function logRequest(req: Request, res: Response, startedAt: number): Promise<void> {
   const failed = res.statusCode >= MIN_ERROR_STATUS;
   const errorCode = res.locals.errorCode ? ` ${res.locals.errorCode}` : "";
-  const line = `${req.requestId} ${req.method} ${sanitizePath(req.originalUrl)} ${res.statusCode}${errorCode} ${Date.now() - startedAt}ms ${clientIp(req)}`;
+  const ref = res.locals.logRef ? ` ref=${res.locals.logRef}` : "";
+  const line = `${req.requestId} ${req.method} ${sanitizePath(req.originalUrl)}${ref} ${res.statusCode}${errorCode} ${Date.now() - startedAt}ms ${clientIp(req)}`;
   logger[failed ? "warn" : "info"](LOG_TAG, line);
   TelegramLogSender.send(await resolveTelegramTargets(req, res.statusCode), line);
 }

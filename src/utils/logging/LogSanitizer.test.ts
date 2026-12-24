@@ -95,6 +95,21 @@ describe("sanitizePath", () => {
     assert.equal(sanitizePath("/x/alice%40example.com"), "/x/a****@example.com");
   });
 
+  test("couple site slugs, custom domains and invite or pass codes never reach a log line", () => {
+    assert.equal(sanitizePath("/couple-site/sites/amy-and-ben"), "/couple-site/sites/[Redacted]");
+    assert.equal(sanitizePath("/couple-site/sites/amy-and-ben/rsvp"), "/couple-site/sites/[Redacted]/rsvp");
+    assert.equal(
+      sanitizePath("/couple-site/sites/amy-and-ben/invites/ABCD2345"),
+      "/couple-site/sites/[Redacted]/invites/[Redacted]",
+    );
+    assert.equal(
+      sanitizePath("/couple-site/sites/Amy-And-Ben/passes/ABCD2345"),
+      "/couple-site/sites/[Redacted]/passes/[Redacted]",
+    );
+    assert.equal(sanitizePath("/couple-site/sites/by-domain/amyandben.com"), "/couple-site/sites/by-domain/[Redacted]");
+    assert.equal(sanitizePath("/couple-site/interest"), "/couple-site/interest");
+  });
+
   test("similar but different paths are left alone", () => {
     for (const path of ["/house/share", "/house/view/", "/house/viewer/abc"]) assert.equal(sanitizePath(path), path);
   });
@@ -117,5 +132,12 @@ describe("logger (PM2 lines)", () => {
     logger.warn("Mailer", "SMTP 550 for alice@example.com, otp=123456");
     assert.match(lines[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \| WARN  \| Mailer {25}\| /);
     assert.ok(lines[0].endsWith("SMTP 550 for a****@example.com, otp=[Redacted]"), lines[0]);
+  });
+});
+
+describe("station token header", () => {
+  test("x-station-token values are redacted wherever they appear in text", () => {
+    const out = sanitizeText("headers: x-station-token: AbCdEf0123456789_-xyz, accept: json");
+    assert.ok(!out.includes("AbCdEf0123456789"), out);
   });
 });

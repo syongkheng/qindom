@@ -16,10 +16,15 @@ throw new Exceptions.NotFound("No log entries found for that Request ID");
 | `UnauthorizedAccess(message?)`                               | 401  | `unauthorized_access`                                 | yes                |
 | `InvalidLoginCredentials`                                    | 401  | `invalid_login_credentials`                           |                    |
 | `ForbiddenAccess(message?)`                                  | 403  | `forbidden_access`                                    | yes                |
+| `FeatureLocked(message?)`                                    | 403  | `feature_locked`                                      | yes                |
 | `EmailNotVerified`                                           | 403  | `email_not_verified`                                  |                    |
 | `NotFound(message?)`                                         | 404  | `entity_not_found`                                    | yes                |
 | `EmailAlreadyRegistered`                                     | 409  | `email_already_registered`                            |                    |
 | `UsernameAlreadyTaken`                                       | 409  | `username_already_taken`                              |                    |
+| `SlugTaken`                                                  | 409  | `slug_already_taken`                                  |                    |
+| `RsvpClosed`                                                 | 409  | `rsvp_closed`                                         |                    |
+| `InvalidStatusTransition(message?)`                          | 409  | `invalid_status_transition`                           | yes                |
+| `SeatingVersionConflict`                                     | 409  | `seating_version_conflict`                            |                    |
 | `UnsupportedMediaType`                                       | 415  | `unsupported_media_type`                              |                    |
 | `MaxVerifyAttempts`                                          | 429  | `max_verify_attempts`                                 |                    |
 | `Unknown`                                                    | 500  | `unknown`                                             |                    |

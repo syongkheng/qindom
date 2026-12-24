@@ -75,7 +75,15 @@ export function sanitizeText(text: string): string {
 }
 
 // Case-insensitive: Express routes paths case-insensitively. These segments grant access, so they are secrets.
-const SECRET_PATH_SEGMENTS: RegExp[] = [/(\/house\/view\/)[^/]+/gi, /(\/house\/share\/)[^/]+/gi];
+const SECRET_PATH_SEGMENTS: RegExp[] = [
+  /(\/house\/view\/)[^/]+/gi,
+  /(\/house\/share\/)[^/]+/gi,
+  // Twofold: invite and pass codes open a guest's details; slugs and custom domains are made of the
+  // couple's names. The request line carries the wedding's public id instead (`setLogRef`).
+  /(\/couple-site\/sites\/[^/]+\/(?:invites|passes)\/)[^/]+/gi,
+  /(\/couple-site\/sites\/by-domain\/)[^/]+/gi,
+  /(\/couple-site\/sites\/)(?!by-domain\/|\[Redacted\])[^/]+/gi,
+];
 const CARD_LABEL_SEGMENT = /(\/applepay\/card-label\/)([^/]+)/gi;
 
 function safeDecode(segment: string): string {

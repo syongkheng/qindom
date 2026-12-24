@@ -97,6 +97,13 @@ export class EmailNotVerifiedException extends BaseException {
   }
 }
 
+/** The wedding hasn't unlocked this feature (Big Day Pass). Keep the code stable: Twofold maps it to copy. */
+export class FeatureLockedException extends BaseException {
+  constructor(message = "This feature is not unlocked for this wedding") {
+    super("feature_locked", message, 403);
+  }
+}
+
 // ── 404 Not Found ───────────────────────────────────────────────
 
 export class EntityNotFoundException extends BaseException {
@@ -116,6 +123,31 @@ export class EmailAlreadyRegisteredException extends BaseException {
 export class UsernameAlreadyTakenException extends BaseException {
   constructor() {
     super("username_already_taken", "This username is already taken.", 409);
+  }
+}
+
+export class SlugTakenException extends BaseException {
+  constructor() {
+    super("slug_already_taken", "This site address is already taken.", 409);
+  }
+}
+
+export class RsvpClosedException extends BaseException {
+  constructor() {
+    super("rsvp_closed", "RSVPs are closed for this wedding.", 409);
+  }
+}
+
+export class InvalidStatusTransitionException extends BaseException {
+  constructor(message = "This status change is not allowed.") {
+    super("invalid_status_transition", message, 409);
+  }
+}
+
+/** The seating `version` the client sent is out of date; nothing was written. */
+export class SeatingVersionConflictException extends BaseException {
+  constructor() {
+    super("seating_version_conflict", "The seating plan changed since you loaded it.", 409);
   }
 }
 
@@ -177,10 +209,15 @@ export const Exceptions = {
   UnauthorizedAccess: UnauthorizedAccessException,
   InvalidLoginCredentials: InvalidLoginCredentialsException,
   ForbiddenAccess: ForbiddenAccessException,
+  FeatureLocked: FeatureLockedException,
   EmailNotVerified: EmailNotVerifiedException,
   NotFound: EntityNotFoundException,
   EmailAlreadyRegistered: EmailAlreadyRegisteredException,
   UsernameAlreadyTaken: UsernameAlreadyTakenException,
+  SlugTaken: SlugTakenException,
+  RsvpClosed: RsvpClosedException,
+  InvalidStatusTransition: InvalidStatusTransitionException,
+  SeatingVersionConflict: SeatingVersionConflictException,
   UnsupportedMediaType: UnsupportedMediaTypeException,
   MaxVerifyAttempts: MaxVerifyAttemptsException,
   Unknown: UnknownException,

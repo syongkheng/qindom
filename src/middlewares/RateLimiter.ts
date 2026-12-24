@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator, Options } from "express-rate-limit";
 import { Time } from "../constants/Time.js";
+import { sha256Hex } from "../utils/HashUtilities.js";
 
 /**
  * Key limiters by the real client IP. nginx sets X-Real-IP to $remote_addr, so
@@ -26,6 +27,8 @@ export function countAsFailedAttempt(res: Response): void {
 const isSuccessfulRequest = (_req: Request, res: Response) =>
   res.statusCode < MIN_FAILED_STATUS && res.locals.failedAttempt !== true;
 
+const isNotFlagged = (_req: Request, res: Response) => res.locals.failedAttempt !== true;
+
 interface LimiterConfig {
   windowMs: number;
   /** Requests allowed per key per window. */
@@ -34,6 +37,8 @@ interface LimiterConfig {
   message: string;
   /** Count only failed requests (status >= 400, or flagged with `countAsFailedAttempt`). */
   skipSuccessfulRequests?: boolean;
+  /** Count only requests flagged with `countAsFailedAttempt`, whatever the status (implies `skipSuccessfulRequests`). */
+  onlyFlagged?: boolean;
   keyGenerator?: Options["keyGenerator"];
 }
 
@@ -51,13 +56,14 @@ const limiter = ({
   limit,
   message,
   skipSuccessfulRequests = false,
+  onlyFlagged = false,
   keyGenerator = clientIpKey,
 }: LimiterConfig) =>
   rateLimit({
     windowMs,
     limit,
-    skipSuccessfulRequests,
-    requestWasSuccessful: isSuccessfulRequest,
+    skipSuccessfulRequests: skipSuccessfulRequests || onlyFlagged,
+    requestWasSuccessful: onlyFlagged ? isNotFlagged : isSuccessfulRequest,
     keyGenerator,
     standardHeaders: false,
     legacyHeaders: false,
@@ -194,6 +200,50 @@ export const contactLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,
   limit: 3,
   message: "Too many messages. Please try again in 15 minutes.",
+});
+
+/** Header carrying an usher station's token (never in a path, so it never reaches the request log). */
+export const STATION_TOKEN_HEADER = "x-station-token";
+
+/** All of `/couple-site` (public Twofold sites, RSVP, usher stations). */
+export const coupleSiteLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 120,
+  message: "Too many requests. Please slow down.",
+});
+
+/** POST /couple-site/sites/:slug/rsvp: anyone can overwrite a reply, so submissions are capped per IP. */
+export const coupleRsvpLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 20,
+  message: "Too many RSVP submissions. Please try again in 15 minutes.",
+});
+
+/** POST /couple-site/interest: every new row sends a Telegram notice to the owner. */
+export const coupleInterestLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 5,
+  message: "Too many requests. Please try again in 15 minutes.",
+});
+
+/** /couple-site/station/*: per station token (hashed), so one busy station can't starve another. */
+export const coupleStationLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 300,
+  keyGenerator: (req: Request) => `couple-station:${sha256Hex(String(req.headers[STATION_TOKEN_HEADER] ?? ""))}`,
+  message: "Too many requests. Please slow down.",
+});
+
+/**
+ * /couple-site/station/*: only token failures (missing, unknown or revoked, flagged by the station auth
+ * middleware) per IP, so tokens can't be guessed. Other 4xx (a mis-scanned QR, a bad count) don't count:
+ * every usher at a venue shares one IP.
+ */
+export const coupleStationAuthLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 20,
+  onlyFlagged: true,
+  message: "Too many failed attempts. Please try again in 15 minutes.",
 });
 
 // ── Raw WebSocket upgrades ───────────────────────────────────────────────────

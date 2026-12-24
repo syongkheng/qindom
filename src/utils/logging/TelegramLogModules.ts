@@ -30,6 +30,8 @@ export const TELEGRAM_LOG_MODULES: TelegramLogModule[] = [
   { key: "ss-api-key", label: "Siri Shortcuts API Keys", prefix: "/ss-key" },
   { key: "wedding", label: "Wedding", prefix: "/wedding" },
   { key: "camera", label: "Camera Relay", prefix: "/camera" },
+  { key: "couple", label: "Twofold dashboard", prefix: "/couple" },
+  { key: "couple-site", label: "Twofold public sites", prefix: "/couple-site" },
   { key: "contact", label: "Contact Form", prefix: "/contact" },
   { key: "debug", label: "Debug (status-code test)", prefix: "/debug" },
 ];

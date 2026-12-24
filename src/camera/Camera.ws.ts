@@ -12,6 +12,7 @@ import {
   UpgradeLimiter,
 } from "../middlewares/RateLimiter.js";
 import { Time } from "../constants/Time.js";
+import { isOriginInList } from "../config/cors.js";
 import { CameraService } from "./Camera.service.js";
 import { CameraRelay } from "./Camera.relay.js";
 import { CameraDeviceIdentity } from "./Camera.types.js";
@@ -237,7 +238,7 @@ export function attachCameraWebSockets(server: Server, deps: CameraWebSocketDeps
 
   async function handleDashboard(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const origin = req.headers.origin;
-    if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(socket, HttpStatus.FORBIDDEN);
+    if (!origin || !isOriginInList(origin, allowedOrigins)) return rejectUpgrade(socket, HttpStatus.FORBIDDEN);
     const user = await resolveUser(readCookie(req, JWT_COOKIE));
     if (!user) return rejectUpgrade(socket, HttpStatus.UNAUTHORIZED);
     upgrade(req, socket, head, "dashboard", (ws) => onDashboardSocket(ws, user.id));
