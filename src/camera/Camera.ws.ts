@@ -3,6 +3,7 @@ import type { Duplex } from "stream";
 import { WebSocketServer, WebSocket, RawData } from "ws";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { clientIp } from "../utils/RequestUtilities.js";
+import { HttpStatus, registerUpgradeRoutes, rejectUpgrade, toBuffer } from "../utils/WebSocketUtilities.js";
 import { JWT_COOKIE } from "../utils/AuthCookieUtilities.js";
 import { resolveSessionUser } from "../middlewares/TokenFilter.js";
 import {
@@ -30,18 +31,6 @@ export const CAMERA_HEARTBEAT_MS = 25 * Time.SECOND_MS;
 /** Room for a full frame plus the WebSocket framing; anything larger closes the socket (1009). */
 const WS_MAX_PAYLOAD_BYTES = CAMERA_MAX_FRAME_BYTES + 1024;
 const BEARER_PREFIX = "Bearer ";
-/** Base for parsing the request path only; the host is never used. */
-const URL_PARSE_BASE = "http://localhost";
-
-const HttpStatus = {
-  BAD_REQUEST: { code: 400, reason: "Bad Request" },
-  UNAUTHORIZED: { code: 401, reason: "Unauthorized" },
-  FORBIDDEN: { code: 403, reason: "Forbidden" },
-  NOT_FOUND: { code: 404, reason: "Not Found" },
-  TOO_MANY_REQUESTS: { code: 429, reason: "Too Many Requests" },
-  INTERNAL: { code: 500, reason: "Internal Server Error" },
-} as const;
-type HttpStatus = (typeof HttpStatus)[keyof typeof HttpStatus];
 
 /** Session user lookup for the dashboard socket (defaults to the same check as MandatoryTokenFilter). */
 export type SessionUserResolver = (token: string | undefined) => Promise<{ id: number } | null>;
@@ -75,23 +64,6 @@ function guard(what: string, fn: () => void): void {
   }
 }
 
-function rejectUpgrade(socket: Duplex, status: HttpStatus): void {
-  try {
-    socket.write(`HTTP/1.1 ${status.code} ${status.reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-  } finally {
-    socket.destroy();
-  }
-}
-
-/** The request path, or null when the URL can't be parsed (e.g. `//`). */
-function upgradePath(url: string | undefined): string | null {
-  try {
-    return new URL(url ?? "/", URL_PARSE_BASE).pathname;
-  } catch {
-    return null;
-  }
-}
-
 function readCookie(req: IncomingMessage, name: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const index = part.indexOf("=");
@@ -111,12 +83,6 @@ function readBearerToken(req: IncomingMessage): string {
   return header.startsWith(BEARER_PREFIX) ? header.slice(BEARER_PREFIX.length).trim() : "";
 }
 
-function toBuffer(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data;
-  if (Array.isArray(data)) return Buffer.concat(data);
-  return Buffer.from(data);
-}
-
 /** Text frames over the JSON limit are dropped before decoding. */
 const toText = (data: RawData): string | null => {
   const buffer = toBuffer(data);
@@ -124,7 +90,8 @@ const toText = (data: RawData): string | null => {
 };
 
 /**
- * Handles HTTP upgrades for the camera relay on the Express server:
+ * Handles HTTP upgrades for the camera relay on the Express server (shared dispatcher in
+ * utils/WebSocketUtilities.ts):
  *  - /camera/ws/phone      — `Authorization: Bearer <device token>`; 60 upgrades / 15 min per IP,
  *    over that → 429 before any DB lookup
  *  - /camera/ws/dashboard  — session cookie + Origin in ALLOWED_ORIGINS (browsers
@@ -251,26 +218,18 @@ export function attachCameraWebSockets(server: Server, deps: CameraWebSocketDeps
     });
   };
 
-  const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    try {
-      socket.on("error", () => socket.destroy());
-      const path = upgradePath(req.url);
-      if (path === CAMERA_WS_PHONE_PATH) {
-        if (!phoneUpgradeLimiter.allow(req)) return rejectUpgrade(socket, HttpStatus.TOO_MANY_REQUESTS);
-        run("phone", handlePhone(req, socket, head), socket);
-      } else if (path === CAMERA_WS_DASHBOARD_PATH) run("dashboard", handleDashboard(req, socket, head), socket);
-      else rejectUpgrade(socket, path === null ? HttpStatus.BAD_REQUEST : HttpStatus.NOT_FOUND);
-    } catch (err) {
-      logError("upgrade", err);
-      socket.destroy();
-    }
-  };
-  server.on("upgrade", onUpgrade);
+  const unregister = registerUpgradeRoutes(server, {
+    [CAMERA_WS_PHONE_PATH]: (req, socket, head) => {
+      if (!phoneUpgradeLimiter.allow(req)) return rejectUpgrade(socket, HttpStatus.TOO_MANY_REQUESTS);
+      run("phone", handlePhone(req, socket, head), socket);
+    },
+    [CAMERA_WS_DASHBOARD_PATH]: (req, socket, head) => run("dashboard", handleDashboard(req, socket, head), socket),
+  });
 
   return {
     close() {
       clearInterval(heartbeat);
-      server.off("upgrade", onUpgrade);
+      unregister();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
     },

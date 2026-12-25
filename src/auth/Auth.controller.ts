@@ -9,6 +9,7 @@ import {
   preflightLimiter,
   registerLimiter,
   resendVerifyLimiter,
+  sessionCheckLimiter,
   verifyEmailLimiter,
 } from "../middlewares/RateLimiter.js";
 import { getUser, route } from "../utils/RequestUtilities.js";
@@ -110,6 +111,7 @@ export default function createAuthController(db: KnexSqlUtilities): Router {
   // Validates the session cookie (MandatoryTokenFilter already checked it; roles come from the DB row).
   router.post(
     "/verification",
+    sessionCheckLimiter,
     MandatoryTokenFilter,
     route("AuthController.POST /verification", "Failed to verify token", async (req, cr) => {
       const { username, roles } = getUser(req);

@@ -27,6 +27,10 @@ import createWeddingController from "./wedding/Wedding.controller.js";
 import createCameraController from "./camera/Camera.controller.js";
 import createContactController from "./contact/Contact.controller.js";
 import createDebugController from "./debug/Debug.controller.js";
+import createGuestbookController from "./guestbook/Guestbook.controller.js";
+import createGuestbookAdminController from "./guestbook/GuestbookAdmin.controller.js";
+import { GuestbookRelay } from "./guestbook/Guestbook.relay.js";
+import { isGuestbookPath, GUESTBOOK_BODY_LIMIT } from "./guestbook/Guestbook.constants.js";
 
 const BODY_LIMIT = "5mb";
 const URLENCODED_PARAMETER_LIMIT = 5000;
@@ -38,6 +42,8 @@ export type RouteEntry = [prefix: string, preset: RequestHandler[], router: Rout
 export interface AppDependencies {
   db: KnexSqlUtilities;
   cameraService: CameraService;
+  /** The guestbook room, shared with its WebSockets (index.ts). */
+  guestbookRelay?: GuestbookRelay;
   /** From `ALLOWED_ORIGINS`; index.ts passes the same list to the camera WebSocket origin check. */
   allowedOrigins: readonly string[];
 }
@@ -48,7 +54,12 @@ export interface AppOptions {
 }
 
 /** The route table: `[prefix, preset, router]`, mounted in this order. Presets live only in `middlewares/presets.ts`. */
-export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService, isPrd = IS_PRD): RouteEntry[] {
+export function createRoutes(
+  db: KnexSqlUtilities,
+  cameraService: CameraService,
+  isPrd = IS_PRD,
+  guestbookRelay = new GuestbookRelay(),
+): RouteEntry[] {
   return [
     ["/connectivity", mw.std, createConnectivityController(db)],
     ["/analytics", mw.std, createAnalyticsController(db)], // /collect, /report, /systems, /admin/*
@@ -66,9 +77,22 @@ export function createRoutes(db: KnexSqlUtilities, cameraService: CameraService,
     ["/camera", mw.std, createCameraController(cameraService)], // auth per route
     // fndom contact form (relayed to Telegram)
     ["/contact", mw.contactPublic, createContactController(db)],
+    // Owners first, so /guestbook/admin never falls into the public router
+    ["/guestbook/admin", mw.guestbookAdmin, createGuestbookAdminController(db, guestbookRelay)],
+    ["/guestbook", mw.guestbook, createGuestbookController(db, guestbookRelay)],
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)
     ["/debug", isPrd ? mw.auth : mw.std, createDebugController()],
   ];
+}
+
+/** Guestbook bodies are tiny, so they are capped before anything large is read, signed in or not. */
+function guestbookBodyLimit(): RequestHandler {
+  const json = express.json({ limit: GUESTBOOK_BODY_LIMIT });
+  const urlencoded = express.urlencoded({ limit: GUESTBOOK_BODY_LIMIT, extended: false });
+  return (req, res, next) => {
+    if (!isGuestbookPath(req.path)) return next();
+    json(req, res, (err) => (err ? next(err) : urlencoded(req, res, next)));
+  };
 }
 
 function securityHeaders(isPrd: boolean): RequestHandler {
@@ -103,12 +127,14 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   // CORS first, so preflight OPTIONS requests are answered (204) before the rate limiter.
   app.use(cors(createCorsOptions(deps.allowedOrigins)));
   app.use(securityHeaders(isPrd));
-  app.use(globalLimiter);
+  // cookies before the limiter: it reads the session to choose a bucket
   app.use(cookieParser());
+  app.use(globalLimiter);
+  app.use(guestbookBodyLimit());
   app.use(express.json({ limit: BODY_LIMIT }));
   app.use(express.urlencoded({ limit: BODY_LIMIT, extended: true, parameterLimit: URLENCODED_PARAMETER_LIMIT }));
 
-  for (const [prefix, preset, router] of createRoutes(deps.db, deps.cameraService, isPrd)) {
+  for (const [prefix, preset, router] of createRoutes(deps.db, deps.cameraService, isPrd, deps.guestbookRelay)) {
     app.use(prefix, preset, router);
   }
 

@@ -8,6 +8,7 @@ import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubs
 import { resolveModuleKey } from "../utils/logging/TelegramLogModules.js";
 import { clientIp } from "../utils/RequestUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
+import { isGuestbookPublicPath } from "../guestbook/Guestbook.constants.js";
 
 const LOG_TAG = "RestRequestLogger";
 const REQUEST_ID_PREFIX = "req_";
@@ -17,6 +18,7 @@ const REQUEST_ID_BYTES = 6;
 export const REQUEST_ID_HEADER = "X-Request-Id";
 /** 4xx and 5xx always alert every subscribed chat; muting only ever hides successes. */
 const MIN_ERROR_STATUS = 400;
+const MIN_SERVER_ERROR_STATUS = 500;
 
 const telegramLogSubscriptionService = new TelegramLogSubscriptionService(db);
 
@@ -29,8 +31,10 @@ const TELEGRAM_SILENT_ROUTES: { method: string; path: string }[] = [
 const pathWithoutQuery = (req: Request) => req.originalUrl.split("?")[0];
 
 function isTelegramSilentRoute(req: Request, statusCode: number): boolean {
-  if (statusCode >= MIN_ERROR_STATUS) return false;
   const path = pathWithoutQuery(req);
+  // Hundreds of guests: only our own failures (5xx) from the public guestbook are worth an alert.
+  if (isGuestbookPublicPath(path)) return statusCode < MIN_SERVER_ERROR_STATUS;
+  if (statusCode >= MIN_ERROR_STATUS) return false;
   return TELEGRAM_SILENT_ROUTES.some((r) => r.method === req.method && r.path === path);
 }
 

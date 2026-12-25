@@ -2,6 +2,10 @@ import type { IncomingMessage } from "node:http";
 import { Request, Response } from "express";
 import rateLimit, { ipKeyGenerator, Options } from "express-rate-limit";
 import { Time } from "../constants/Time.js";
+import { sha256Hex } from "../utils/HashUtilities.js";
+import { verifyToken } from "../token/Token.service.js";
+import { JWT_COOKIE } from "../utils/AuthCookieUtilities.js";
+import { GUEST_TOKEN_HEADER, isGuestbookPath } from "../guestbook/Guestbook.constants.js";
 
 /**
  * Key limiters by the real client IP. nginx sets X-Real-IP to $remote_addr, so
@@ -35,6 +39,7 @@ interface LimiterConfig {
   /** Count only failed requests (status >= 400, or flagged with `countAsFailedAttempt`). */
   skipSuccessfulRequests?: boolean;
   keyGenerator?: Options["keyGenerator"];
+  skip?: (req: Request) => boolean;
 }
 
 export const TOO_MANY_REQUESTS = 429;
@@ -52,6 +57,7 @@ const limiter = ({
   message,
   skipSuccessfulRequests = false,
   keyGenerator = clientIpKey,
+  skip,
 }: LimiterConfig) =>
   rateLimit({
     windowMs,
@@ -59,6 +65,7 @@ const limiter = ({
     skipSuccessfulRequests,
     requestWasSuccessful: isSuccessfulRequest,
     keyGenerator,
+    ...(skip ? { skip } : {}),
     standardHeaders: false,
     legacyHeaders: false,
     handler: (req, res) => {
@@ -75,10 +82,40 @@ const limiter = ({
     },
   });
 
-/** Global fallback, all routes. */
+/**
+ * The user named by a session cookie whose JWT signature and expiry check out, else null. Only for
+ * choosing a bucket: it doesn't check revocation, so it never stands in for the auth filters.
+ */
+function signedSessionUser(req: Request): string | null {
+  const token = req.cookies?.[JWT_COOKIE];
+  if (typeof token !== "string" || !token) return null;
+  try {
+    const { username, system } = verifyToken(token);
+    return `${username}_${system}`;
+  } catch {
+    return null;
+  }
+}
+
+const isSessionCheck = (req: Request) => /^\/auth\/verification\/?$/i.test(req.path);
+
+/**
+ * Global fallback for all routes except the guestbook's, which have their own limiters, and a signed-in
+ * session check (`sessionCheckLimiter`), so a shared address can't make a signed-in user look signed out.
+ */
 export const globalLimiter = limiter({
   windowMs: Time.MINUTE_MS,
   limit: 100,
+  message: "Too many requests. Please slow down.",
+  skip: (req) => isGuestbookPath(req.path) || (isSessionCheck(req) && signedSessionUser(req) !== null),
+});
+
+/** POST /auth/verification with a signed session, per user (without one, the global limiter counts it). */
+export const sessionCheckLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 60,
+  skip: (req) => signedSessionUser(req) === null,
+  keyGenerator: (req: Request) => `session-check-user:${signedSessionUser(req)}`,
   message: "Too many requests. Please slow down.",
 });
 
@@ -194,6 +231,51 @@ export const contactLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,
   limit: 3,
   message: "Too many messages. Please try again in 15 minutes.",
+});
+
+/** Public `/guestbook/*` per IP: generous, because a venue's Wi-Fi puts every guest on one address. */
+export const guestbookIpLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 3000,
+  message: "Too many requests. Please slow down.",
+});
+
+/** …and per guest session token (requests without one are only counted by the IP limiter). */
+export const guestbookTokenLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 60,
+  skip: (req) => !req.headers[GUEST_TOKEN_HEADER],
+  keyGenerator: (req: Request) => `guestbook-guest:${sha256Hex(String(req.headers[GUEST_TOKEN_HEADER]))}`,
+  message: "Too many requests. Please slow down.",
+});
+
+/**
+ * `/guestbook/admin/*`, outside the global bucket so that nothing else on the venue's Wi-Fi can stop the
+ * owner pausing or hiding. Per IP only failed requests without a signed session count (before auth),
+ * so anonymous noise never blocks a signed-in owner…
+ */
+export const guestbookAdminFailureLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 100,
+  skipSuccessfulRequests: true,
+  skip: (req) => signedSessionUser(req) !== null,
+  message: "Too many requests. Please slow down.",
+});
+
+/** …and each signed-in user has their own allowance (runs after MandatoryTokenFilter). */
+export const guestbookAdminUserLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 300,
+  keyGenerator: (req: Request) => `guestbook-admin-user:${req.user?.id ?? "none"}`,
+  message: "Too many requests. Please slow down.",
+});
+
+/** Creating guestbooks, per user: any account may, so a script can't churn through rows. */
+export const guestbookCreateLimiter = limiter({
+  windowMs: Time.HOUR_MS,
+  limit: 10,
+  keyGenerator: (req: Request) => `guestbook-create-user:${req.user?.id ?? "none"}`,
+  message: "Too many new guestbooks. Please try again later.",
 });
 
 // ── Raw WebSocket upgrades ───────────────────────────────────────────────────
