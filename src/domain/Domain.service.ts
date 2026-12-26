@@ -15,6 +15,8 @@ import { LOCKED_NAMES, isLabel, isLockedName } from "./Domain.validator.js";
 
 const LOG_TAG = "Domains";
 const SUFFIX = `.${APEX_DOMAIN}`;
+/** Record types that send visitors somewhere. */
+const ADDRESS_TYPES: readonly string[] = ["A", "AAAA", "CNAME"];
 
 /** A provider call that failed has already been logged (Domain.providers). */
 async function attempt<T>(work: Promise<T>): Promise<T | null> {
@@ -103,8 +105,8 @@ export class DomainService {
   }
 
   /**
-   * Safe to repeat. DNS goes first, and Vercel keeps the name until our record is gone. Only CNAMEs
-   * pointing at our target are deleted.
+   * Safe to repeat. DNS goes first, and only CNAMEs pointing at our target are deleted. Vercel keeps the
+   * name while any address record remains, so nothing is left pointing at a name the project gave up.
    */
   async remove(actorId: number, name: string): Promise<DomainChangeDto> {
     const config = this.requireConfig();
@@ -113,7 +115,7 @@ export class DomainService {
     let vercel: DomainStepStatus = DomainStepStatus.SKIPPED;
 
     const cloudflare = await attempt(this.deleteOurRecords(zone, hostname));
-    if (cloudflare) {
+    if (cloudflare === DomainStepStatus.DONE) {
       const removed = await attempt(new VercelProject(config, this.fetchImpl).remove(hostname).then(() => true));
       vercel = removed ? DomainStepStatus.DONE : DomainStepStatus.FAILED;
     }
@@ -128,7 +130,8 @@ export class DomainService {
   private async deleteOurRecords(zone: CloudflareZone, hostname: string): Promise<DomainStepStatus> {
     const records = await zone.records(hostname);
     for (const record of records.filter(isOurRecord)) await zone.deleteRecord(record.id);
-    return records.every(isOurRecord) ? DomainStepStatus.DONE : DomainStepStatus.KEPT;
+    const stillPointed = records.some((r) => !isOurRecord(r) && ADDRESS_TYPES.includes(r.type));
+    return stillPointed ? DomainStepStatus.KEPT : DomainStepStatus.DONE;
   }
 
   private requireConfig(): DomainConfig {

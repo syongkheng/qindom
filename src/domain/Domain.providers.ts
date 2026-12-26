@@ -73,7 +73,9 @@ async function call(
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    return { status: res.status, ok: res.ok, body: await res.json() };
+    // a delete is judged by its status (and `success`), so an empty body doesn't turn it into a failure
+    const json = method === "DELETE" ? await res.json().catch(() => null) : await res.json();
+    return { status: res.status, ok: res.ok, body: json };
   } catch (err) {
     logger.warn(LOG_TAG, `${provider} ${method} failed: ${err instanceof Error ? err.name : "unknown error"}`);
     throw new Exceptions.ExternalRequest(provider);
@@ -127,15 +129,21 @@ export class VercelProject {
     return found;
   }
 
-  /** `conflict`: the name belongs to another project or account. Already on this project counts as added. */
-  async add(hostname: string): Promise<"done" | "conflict"> {
-    const has = async () => (await this.list()).some((d) => d.name === hostname);
-    if (await has()) return "done";
+  /**
+   * `conflict`: the name belongs to another project or account. A name already on this project isn't added
+   * again. `unverified`: it is on the project, but Vercel won't serve it yet.
+   */
+  async add(hostname: string): Promise<"done" | "unverified" | "conflict"> {
+    const stateOf = (domain: { verified?: unknown }) => (domain.verified === true ? "done" : "unverified");
+    const existing = async () => (await this.list()).find((d) => d.name === hostname);
+    const found = await existing();
+    if (found) return stateOf(found);
     const answer = await this.call(this.url(this.domainsPath("v10")), "POST", { name: hostname });
-    if (answer.ok) return "done";
+    if (answer.ok) return stateOf(answer.body ?? {});
     if (answer.status !== HTTP_CONFLICT) throw refused("Vercel", "POST", answer);
     // added between the two calls (a double submit)
-    return (await has()) ? "done" : "conflict";
+    const added = await existing();
+    return added ? stateOf(added) : "conflict";
   }
 
   /** Already gone counts as removed. */
@@ -169,7 +177,9 @@ export class CloudflareZone {
   private async call(path: string, method: "GET" | "POST" | "DELETE" = "GET", body?: unknown): Promise<Answer> {
     const url = `${CLOUDFLARE_API}${path}`;
     const answer = await call(this.fetchImpl, "Cloudflare", url, this.config.cloudflareToken, method, body);
-    if (!answer.ok || answer.body?.success !== true) throw refused("Cloudflare", method, answer);
+    // a delete answers without `success`, so only an explicit false fails it
+    const succeeded = method === "DELETE" ? answer.body?.success !== false : answer.body?.success === true;
+    if (!answer.ok || !succeeded) throw refused("Cloudflare", method, answer);
     return answer;
   }
 

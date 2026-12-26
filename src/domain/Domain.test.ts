@@ -28,6 +28,9 @@ let calls: { method: string; url: string; body?: any }[] = [];
 let failing: RegExp[] = [];
 let failure: "status" | "throw" = "status";
 let conflict = false;
+let verified = true;
+/** Cloudflare's delete answer has no `success`. */
+let deleteAnswer: (id?: string) => Response;
 
 const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 const success = (result: unknown) => answer(200, { success: true, result, result_info: { total_pages: 1 } });
@@ -51,7 +54,7 @@ const fakeFetch = (async (input: string | URL | Request, init: RequestInit = {})
     if (method === "GET") return answer(200, { domains: vercel, pagination: { next: null } });
     if (method === "POST") {
       if (conflict) return answer(409, { error: { code: "domain_already_in_use" } });
-      vercel.push({ name: body.name, verified: true });
+      vercel.push({ name: body.name, verified });
       return answer(200, vercel.at(-1));
     }
     const name = decodeURIComponent(url.pathname.split("/").at(-1)!);
@@ -69,8 +72,9 @@ const fakeFetch = (async (input: string | URL | Request, init: RequestInit = {})
     dns.push({ id: `rec${calls.length}`, ...body });
     return success(dns.at(-1));
   }
-  dns = dns.filter((r) => r.id !== url.pathname.split("/").at(-1));
-  return success({});
+  const id = url.pathname.split("/").at(-1);
+  dns = dns.filter((r) => r.id !== id);
+  return deleteAnswer(id);
 }) as typeof fetch;
 
 const record = (name: string, over: Partial<DnsRecord> = {}): DnsRecord => ({
@@ -135,6 +139,8 @@ beforeEach(() => {
   failing = [];
   failure = "status";
   conflict = false;
+  verified = true;
+  deleteAnswer = (id) => answer(200, { result: { id } });
   logs.length = 0;
 });
 
@@ -283,7 +289,7 @@ describe("/domains", () => {
       record("other"),
     ];
     const res = await request("POST", "/couple/delete");
-    assert.deepEqual([res.data.vercel, res.data.cloudflare], ["done", "kept"]);
+    assert.deepEqual([res.data.vercel, res.data.cloudflare], ["done", "done"]);
     assert.deepEqual(
       dns.map((r) => r.id),
       ["id-couple-TXT", "id-other-CNAME"],
@@ -295,11 +301,58 @@ describe("/domains", () => {
     assert.deepEqual([again.data.vercel, again.data.cloudflare], ["done", "done"]);
   });
 
-  test("never deletes a CNAME that points somewhere else", async () => {
-    dns = [record("couple", { content: "cname.vercel-dns.com" })];
-    await request("POST", "/couple/delete");
-    assert.equal(dns.length, 1);
-    assert.ok(writes().every((c) => !c.url.includes("cloudflare")));
+  test("Vercel keeps the name while another address record remains", async () => {
+    for (const other of [
+      record("couple", { content: "cname.vercel-dns.com" }),
+      record("couple", { type: "A", content: "1.2.3.4" }),
+      record("couple", { type: "AAAA", content: "::1" }),
+    ]) {
+      vercel = [{ name: "couple.awense.com", verified: true }];
+      dns = [other];
+      calls = [];
+      const res = await request("POST", "/couple/delete");
+      assert.deepEqual([res.data.vercel, res.data.cloudflare], ["skipped", "kept"], other.type);
+      assert.deepEqual(dns, [other]);
+      assert.ok(calls.every((c) => !c.url.includes("vercel.com")));
+      assert.equal(vercel.length, 1);
+    }
+  });
+
+  test("a leftover TXT record doesn't stop a removal", async () => {
+    vercel = [{ name: "couple.awense.com", verified: true }];
+    dns = [record("couple"), record("couple", { type: "TXT", content: "hello" })];
+    const res = await request("POST", "/couple/delete");
+    assert.deepEqual([res.data.vercel, res.data.cloudflare], ["done", "done"]);
+    assert.equal(vercel.length, 0);
+  });
+
+  test("a DNS delete fails only on a bad status or success: false", async () => {
+    const cases: [() => Response, string][] = [
+      [() => answer(200, { result: { id: "x" } }), "done"],
+      [() => new Response(null, { status: 200 }), "done"],
+      [() => answer(200, { success: false, errors: [{ code: 1 }] }), "failed"],
+      [() => answer(400, { result: null }), "failed"],
+    ];
+    for (const [reply, expected] of cases) {
+      vercel = [{ name: "couple.awense.com", verified: true }];
+      dns = [record("couple")];
+      deleteAnswer = reply;
+      const res = await request("POST", "/couple/delete");
+      assert.equal(res.data.cloudflare, expected);
+      assert.equal(res.data.vercel, expected === "done" ? "done" : "skipped");
+    }
+  });
+
+  test("an unverified domain is reported as such, and gets no DNS record until verified", async () => {
+    verified = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await request("POST", "", { name: "couple" });
+      assert.deepEqual([res.data.vercel, res.data.cloudflare], ["unverified", "skipped"]);
+    }
+    assert.equal(dns.length, 0);
+    vercel[0]!.verified = true;
+    const done = await request("POST", "", { name: "couple" });
+    assert.deepEqual([done.data.vercel, done.data.cloudflare], ["done", "done"]);
   });
 
   test("Vercel keeps the name while our DNS record can't be removed", async () => {

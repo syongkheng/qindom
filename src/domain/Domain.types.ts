@@ -1,10 +1,14 @@
-/** What one provider did for an add or remove. `kept`: records that aren't ours were left in place. */
+/**
+ * What one provider did for an add or remove. `kept`: an address record that isn't ours was left in place.
+ * `unverified`: the Vercel project holds the name but won't serve it until it is verified.
+ */
 export const DomainStepStatus = {
   DONE: "done",
   CONFLICT: "conflict",
   FAILED: "failed",
   SKIPPED: "skipped",
   KEPT: "kept",
+  UNVERIFIED: "unverified",
 } as const;
 export type DomainStepStatus = (typeof DomainStepStatus)[keyof typeof DomainStepStatus];
 
