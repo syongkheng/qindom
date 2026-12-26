@@ -3,9 +3,11 @@ import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { Roles, parseRoles } from "./Permission.js";
+import { logger } from "../utils/logging/Logger.js";
 import { AA_AUTH_USER_TABLE } from "./AuthSession.service.js";
 import { AuthAdminUserDto, AuthUpdatedDto } from "./Auth.types.js";
 
+const LOG_TAG = "AuthAdminService";
 const USER_NOT_FOUND = "User not found";
 const OWN_OWNER_ROLE_REMOVAL = "You can't remove your own owner role";
 const ADMIN_USER_COLUMNS = ["id", "username", "email", "system", "roles", "state", "last_logged_in_dt", "created_dt"];
@@ -46,9 +48,12 @@ export class AuthAdminService {
       throw new Exceptions.ForbiddenAccess(OWN_OWNER_ROLE_REMOVAL);
     }
     const activeUser = { id: userId, record_status: RecordStatus.ACTIVE };
-    const user = await this.db.findOne<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, activeUser, ["id"]);
+    const user = await this.db.findOne<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, activeUser, ["id", "roles"]);
     if (!user) throw new Exceptions.NotFound(USER_NOT_FOUND);
     await this.db.update<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, activeUser, { roles: JSON.stringify(roles) });
+    // Who gave or took away access isn't on the request line.
+    const change = `${JSON.stringify(parseRoles(user.roles))} -> ${JSON.stringify(roles)}`;
+    logger.info(LOG_TAG, `User ${actorId} changed the roles of user ${userId}: ${change}`);
     return { updated: true };
   }
 }

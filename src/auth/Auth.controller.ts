@@ -18,6 +18,7 @@ import { setAuthCookies, clearAuthCookies, JWT_COOKIE } from "../utils/AuthCooki
 import { AuthRegistrationService } from "./AuthRegistration.service.js";
 import { AuthSessionService } from "./AuthSession.service.js";
 import createAuthAdminController from "./AuthAdmin.controller.js";
+import type { RequestLogStore } from "../utils/logging/RequestLogStore.js";
 import {
   validateEmailBody,
   validateLoginBody,
@@ -42,12 +43,12 @@ import {
  * OWNER-only `/auth/admin/*` routes live in `AuthAdmin.controller.ts`.
  * A JWT only ever leaves through `setAuthCookies` (httpOnly cookie), never in a response body.
  */
-export default function createAuthController(db: KnexSqlUtilities): Router {
+export default function createAuthController(db: KnexSqlUtilities, requestLogs?: RequestLogStore): Router {
   const router = Router();
   const sessions = new AuthSessionService(db);
   const registration = new AuthRegistrationService(db, sessions);
 
-  router.use("/admin", createAuthAdminController(db));
+  router.use("/admin", createAuthAdminController(db, requestLogs));
 
   // Tells the login form whether to show register or login next.
   router.post(
