@@ -25,10 +25,12 @@ values from the env file are read lazily inside functions (see `src/config/READM
 | `LogSanitizer.ts`                   | `sanitizeText` (secrets → `[Redacted]`; emails, phones, NRIC masked) and `sanitizePath` (drops the query string, masks secret path segments).                                  |
 | `Logger.ts`                         | `logger.info/warn/error/debug(tag, msg)`: PM2 lines, sanitised; `debug` prints in dev only.                                                                                    |
 | `LogTime.ts`                        | `logTimestamp` in `APP_TIMEZONE`.                                                                                                                                              |
+| `RequestLogStore.ts`                | The searchable request log: a JSONL file per Singapore day, 7 days, 20 MB a day (errors 25). `/home/ubuntu/.pm2/logs` in prd, `./logs` in dev, nothing otherwise (tests).      |
+| `RequestLog.types.ts`               | `RequestLogRecord` and the search / summary shapes.                                                                                                                            |
 | `TelegramLogModules.ts`             | Path prefix → module key for per-chat muting. Must cover every Express prefix in `app.ts`'s route table (test-enforced). fndom's admin matrix shows whatever the server lists. |
 | `TelegramLogSubscriptionService.ts` | Owns `tb_telegram_log_subscription`; reads subscribed chats from `tb_telegram_admin`. 30 s caches (a toggle refreshes its entry at once). Modules without an override are on.  |
 | `TelegramLogSender.ts`              | Sends the request line to the chats `RestRequestLogger` picked; no bot token → nothing. A failed send is a warning, never a throw.                                             |
 
 Alerts: 4xx/5xx always go to every subscribed chat; a chat's per-module toggle only hides that module's successes (see `middlewares/RestRequestLogger.ts`).
 
-Tests: `RequestUtilities.test.ts`, `KnexSqlUtilities.test.ts`, `StructuralValidationUtilities.test.ts`, `Utilities.test.ts`, `logging/Logging.test.ts` (module keys, subscriptions, sender), `logging/LogSanitizer.test.ts`.
+Tests: `RequestUtilities.test.ts`, `KnexSqlUtilities.test.ts`, `StructuralValidationUtilities.test.ts`, `Utilities.test.ts`, `logging/Logging.test.ts` (module keys, subscriptions, sender), `logging/LogSanitizer.test.ts`, `logging/RequestLogStore.test.ts`.
