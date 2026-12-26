@@ -69,6 +69,19 @@ export class VerifyCodeExpiredException extends BaseException {
   }
 }
 
+/** A wrong admin step-up code. Not a 401: fndom would treat that as the session ending. */
+export class InvalidStepUpCodeException extends BaseException {
+  constructor() {
+    super("invalid_step_up_code", "That code isn't right.", 400);
+  }
+}
+
+export class StepUpNoEmailException extends BaseException {
+  constructor() {
+    super("step_up_no_email", "Your account has no email address to send a code to.", 400);
+  }
+}
+
 // ── 401 Unauthorized ────────────────────────────────────────────
 
 export class UnauthorizedAccessException extends BaseException {
@@ -94,6 +107,13 @@ export class ForbiddenAccessException extends BaseException {
 export class EmailNotVerifiedException extends BaseException {
   constructor() {
     super("email_not_verified", "Email address has not been verified. Please check your inbox.", 403);
+  }
+}
+
+/** An OWNER route without a valid step-up token: fndom asks for an emailed code. */
+export class AdminStepUpRequiredException extends BaseException {
+  constructor() {
+    super("admin_step_up_required", "Enter the emailed code to continue.", 403);
   }
 }
 
@@ -142,6 +162,12 @@ export class MaxVerifyAttemptsException extends BaseException {
   }
 }
 
+export class StepUpCooldownException extends BaseException {
+  constructor() {
+    super("step_up_cooldown", "A code was just sent. Please wait a minute before asking again.", 429);
+  }
+}
+
 // ── 500 Internal Server Error ───────────────────────────────────
 
 export class UnknownException extends BaseException {
@@ -174,6 +200,12 @@ export class ExternalRequestException extends BaseException {
   }
 }
 
+export class StepUpSendFailedException extends BaseException {
+  constructor() {
+    super("step_up_send_failed", "We couldn't send the code. Please try again.", 502);
+  }
+}
+
 // ── Registry ────────────────────────────────────────────────────
 
 export const Exceptions = {
@@ -190,6 +222,11 @@ export const Exceptions = {
   UsernameAlreadyTaken: UsernameAlreadyTakenException,
   UnsupportedMediaType: UnsupportedMediaTypeException,
   MaxVerifyAttempts: MaxVerifyAttemptsException,
+  InvalidStepUpCode: InvalidStepUpCodeException,
+  StepUpNoEmail: StepUpNoEmailException,
+  AdminStepUpRequired: AdminStepUpRequiredException,
+  StepUpCooldown: StepUpCooldownException,
+  StepUpSendFailed: StepUpSendFailedException,
   Unknown: UnknownException,
   Registration: RegistrationException,
   EntityCreation: EntityCreationException,

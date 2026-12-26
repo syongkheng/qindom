@@ -38,6 +38,8 @@ interface LimiterConfig {
   message: string;
   /** Count only failed requests (status >= 400, or flagged with `countAsFailedAttempt`). */
   skipSuccessfulRequests?: boolean;
+  /** Count only successful requests. */
+  skipFailedRequests?: boolean;
   keyGenerator?: Options["keyGenerator"];
   skip?: (req: Request) => boolean;
 }
@@ -56,6 +58,7 @@ const limiter = ({
   limit,
   message,
   skipSuccessfulRequests = false,
+  skipFailedRequests = false,
   keyGenerator = clientIpKey,
   skip,
 }: LimiterConfig) =>
@@ -63,6 +66,7 @@ const limiter = ({
     windowMs,
     limit,
     skipSuccessfulRequests,
+    skipFailedRequests,
     requestWasSuccessful: isSuccessfulRequest,
     keyGenerator,
     ...(skip ? { skip } : {}),
@@ -191,6 +195,24 @@ export const domainLimiter = limiter({
   limit: 30,
   keyGenerator: (req: Request) => `domain-user:${req.user?.id ?? "none"}`,
   message: "Too many domain requests. Please slow down.",
+});
+
+/** POST /auth/admin/step-up/request, per user: only codes that were sent count. */
+export const stepUpRequestLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 3,
+  skipFailedRequests: true,
+  keyGenerator: (req: Request) => `step-up-request-user:${req.user?.id ?? "none"}`,
+  message: "Too many codes requested. Please try again in 15 minutes.",
+});
+
+/** POST /auth/admin/step-up/verify, per user: only failures count. */
+export const stepUpVerifyLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req: Request) => `step-up-verify-user:${req.user?.id ?? "none"}`,
+  message: "Too many incorrect codes. Please try again in 15 minutes.",
 });
 
 /** POST /wedding/rsvp: each submission sends up to 11 emails (submitter + 10 guests). */

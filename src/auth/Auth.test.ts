@@ -8,6 +8,7 @@ import type { Server } from "node:http";
 import express, { RequestHandler } from "express";
 import cookieParser from "cookie-parser";
 import crypto from "crypto";
+import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
 import { IS_DEV } from "../config/env.js";
 import tokenFilterDb from "../config/db/mysql.js";
@@ -17,6 +18,7 @@ import { sha256Hex } from "../utils/HashUtilities.js";
 import { Time } from "../constants/Time.js";
 import { signToken, verifyToken } from "../token/Token.service.js";
 import createAuthController from "./Auth.controller.js";
+import { signStepUpToken } from "./AdminStepUp.js";
 import { logDay, RequestLogStore } from "../utils/logging/RequestLogStore.js";
 import { logger } from "../utils/logging/Logger.js";
 import {
@@ -182,12 +184,16 @@ interface Res {
   cookies: string[];
 }
 
+/** The step-up token the OWNER routes also need (`AdminStepUp.test.ts` covers going without). */
+const stepUpFor = (token: string) => signStepUpToken((jwt.decode(token) as { id?: number } | null)?.id ?? 0, token);
+
 /** Each request gets its own X-Real-IP so the per-IP auth limiters never interfere. */
 async function call(method: "GET" | "POST", path: string, body?: unknown, token?: string, csrf = true): Promise<Res> {
   const headers: Record<string, string> = { "X-Real-IP": `10.0.${Math.floor(ipCounter / 250)}.${ipCounter++ % 250}` };
   if (method === "POST") headers["Content-Type"] = "application/json";
   if (token) {
     headers.Cookie = `jwt_token=${token}; csrf_token=csrf123`;
+    headers["X-Admin-Step-Up"] = stepUpFor(token);
     if (csrf) headers["X-CSRF-Token"] = "csrf123";
   }
   const res = await fetch(`${base}${path}`, {
@@ -878,7 +884,7 @@ describe("/auth/admin (OWNER only)", () => {
     const record = { t, method: "GET", path: "/x", ms: 1, ip: "1.2.3.4", errorCode: null };
     await requestLogs.append({ ...record, id: "req_ok", status: 200 });
     await requestLogs.append({ ...record, id: "req_bad", status: 500, error: "Boom at alice@example.com" });
-    const headers = { Cookie: `jwt_token=${ownerToken}` };
+    const headers = { Cookie: `jwt_token=${ownerToken}`, "X-Admin-Step-Up": stepUpFor(ownerToken) };
 
     const res = await fetch(`${base}/admin/request-logs`, { headers });
     assert.equal(res.status, 200);

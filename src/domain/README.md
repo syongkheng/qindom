@@ -4,7 +4,7 @@ Adds and removes subdomains for the admin site (admin.awense.com/domains). A sub
 the Vercel project that serves fndom, and a DNS-only `CNAME` in the Cloudflare zone pointing at
 `a3c69dc9a66b9380.vercel-dns-017.com`. Nothing is stored in our database.
 
-Mounted at `/domains` with `mw.auth`; OWNER (`SYSTEM_R5`) only, 30 requests a minute per user, never cached.
+Mounted at `/domains` with `mw.auth`; OWNER (`SYSTEM_R5`) with the admin step-up only (`requireOwner`), 30 requests a minute per user, never cached.
 
 | Method + path                | Body     | `data`            |
 | ---------------------------- | -------- | ----------------- |

@@ -2,23 +2,27 @@
 
 Accounts, sessions and the OWNER admin pages. Mounted at `/auth` with `mw.std` (no token filter on the mount; routes that need a session add `MandatoryTokenFilter` themselves).
 
-| File                          | Role                                                                       |
-| ----------------------------- | -------------------------------------------------------------------------- |
-| `Auth.controller.ts`          | Public + session routes; mounts the admin router at `/admin`               |
-| `AuthAdmin.controller.ts`     | `/auth/admin/*` (OWNER only)                                               |
-| `AuthRegistration.service.ts` | preflight, register, verify-email (OTP), resend                            |
-| `AuthSession.service.ts`      | login, `issueSession`, logout revocation, password validate/update         |
-| `AuthAdmin.service.ts`        | user list, role updates (each change is logged: actor, target, old → new)  |
-| `Auth.validator.ts`           | Body/param validators; `validateUsername` is shared with `profile`         |
-| `Auth.emailTemplate.ts`       | Pure builders for the OTP and password-changed emails (escape their input) |
-| `Auth.types.ts`               | `Auth*Body` / `Auth*Dto`, `UserState`                                      |
-| `Permission.ts`               | `Roles`, `parseRoles`, `isValidRole`, `isOwner`, used app-wide             |
+| File                          | Role                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------- |
+| `Auth.controller.ts`          | Public + session routes; mounts the admin router at `/admin`              |
+| `AuthAdmin.controller.ts`     | `/auth/admin/*` (OWNER only)                                              |
+| `AuthRegistration.service.ts` | preflight, register, verify-email (OTP), resend                           |
+| `AuthSession.service.ts`      | login, `issueSession`, logout revocation, password validate/update        |
+| `AdminStepUp.ts`              | `requireOwner` (role + step-up token), used by every OWNER route app-wide |
+| `AdminStepUp.service.ts`      | The emailed code behind the step-up (kept in memory)                      |
+| `AuthAdmin.service.ts`        | user list, role updates (each change is logged: actor, target, old → new) |
+| `Auth.validator.ts`           | Body/param validators; `validateUsername` is shared with `profile`        |
+| `Auth.emailTemplate.ts`       | Pure builders for the OTP, admin code and password-changed emails         |
+| `Auth.types.ts`               | `Auth*Body` / `Auth*Dto`, `UserState`                                     |
+| `Permission.ts`               | `Roles`, `parseRoles`, `isValidRole`, `isOwner`, used app-wide            |
 
 DB: `tb_aa_auth_user` (unique `username_system_active` among active rows).
 
 ## Security model (do not change without a decision)
 
 - **Sessions:** the JWT is only ever sent as the httpOnly `jwt_token` cookie (+ readable `csrf_token`) via `setAuthCookies`; it is never in a response body. Each new session is stored in `tb_aa_auth_user.token`, and `MandatoryTokenFilter` rejects any cookie that isn't the stored token, so login / verify / password change revoke every other session. Roles are read from the DB row on every request, not from the JWT.
+- **Admin step-up:** every OWNER route app-wide calls `requireOwner(req)` (`AdminStepUp.ts`), never `requireRole(OWNER)` on its own (test-enforced): the role (403 `forbidden_access`), then `X-Admin-Step-Up` (403 `admin_step_up_required`, never 401). The token is an HS256 JWT signed with a key derived by HMAC from `JWT_SECRET`, holding the user id and the SHA-256 of the session cookie, valid 12 h, so a new session needs a new code. The only OWNER routes without it are the two that earn it. There is no bypass in production: if mail is down, the admin routes stay shut.
+- **Admin code:** 6 digits, kept in memory only (hash, session hash, 10 min expiry, 5 tries), used once; a restart drops it. A request needs 60 s since the last code, and at most 3 codes are sent per user per 15 min (`stepUpRequestLimiter`); 10 failed checks per user per 15 min (`stepUpVerifyLimiter`). A failed send or an account without an email drops the code and costs no cooldown or quota. When `IS_DEV`, nothing is sent and `111111` is accepted.
 - **Soft-deleted = gone:** every user read and write is scoped to `record_status = 'A'`. `issueSession` stores the token by `{ id, record_status: 'A' }` (never by `username_system`, which a soft-deleted twin row can share), password writes and role updates likewise; a role update for a missing or soft-deleted user is 404.
 - **CSRF:** every non-GET route behind `MandatoryTokenFilter` needs `X-CSRF-Token` = `csrf_token` cookie.
 - **Passwords:** bcrypt, 10 rounds (`BCRYPT_SALT_ROUNDS`). Strength: ≥ 8 chars with lower, upper, digit and symbol (mirrored in fndom `PasswordUtils.ts`). At most 72 UTF-8 bytes (`PASSWORD_MAX_BYTES`, bcrypt ignores the rest) everywhere a password is sent: a new password over it (register, update `newPassword`) → 400 `weak_password`; an existing one (login, verify-email, validate, update `currentPassword`) → 400 `invalid_request_<field>`.
@@ -53,10 +57,12 @@ Emails are lowercased and trimmed after the format check. Usernames are HTML-esc
 
 ### Admin (`/auth/admin/*`)
 
-Every route: `MandatoryTokenFilter` → `adminLimiter` (the request-log reads: `requestLogLimiter`, 60/min per user) → `requireRole(OWNER)` (`SYSTEM_R5`, read from the DB row). No cookie → 401 `token_invalid`; other roles → 403 `forbidden_access`.
+Every route: `MandatoryTokenFilter` → `adminLimiter` (the request-log reads: `requestLogLimiter`, 60/min per user) → `requireOwner` (`SYSTEM_R5` read from the DB row, plus `X-Admin-Step-Up`). No cookie → 401 `token_invalid`; other roles → 403 `forbidden_access`; no valid step-up token → 403 `admin_step_up_required`. The `step-up` routes need the role only.
 
 | Method | Path                                                   | Body / query                                          | `data` on 200                                                                                                       | Errors                                                                                                                                                           |
 | ------ | ------------------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/admin/step-up/request`                               | `{}`                                                  | `{ sent: true, resendInSeconds }` + code email                                                                      | 400 `step_up_no_email`; 429 `step_up_cooldown` / `too_many_requests`; 502 `step_up_send_failed`                                                                  |
+| POST   | `/admin/step-up/verify`                                | `{ code }` (6 digits)                                 | `{ token, expiresAt }`, never cached                                                                                | 400 `invalid_step_up_code` / `code_expired` / `invalid_request_code`; 429 `max_verify_attempts` / `too_many_requests`                                            |
 | GET    | `/admin/users`                                         |                                                       | `[{ id, username, email, system, roles, state, lastLoggedInDt, createdDt }]` (oldest first; never passwords/tokens) |                                                                                                                                                                  |
 | POST   | `/admin/users/:id/roles`                               | `{ roles: string[] }` (each `MODULE_R1-5` or `admin`) | `{ updated: true }`                                                                                                 | 400 `invalid_request_id` / `invalid_request_roles`; 403 `forbidden_access` (removing your own `SYSTEM_R5`); 404 `entity_not_found` (no active user with that id) |
 | GET    | `/admin/telegram-log-subscriptions`                    |                                                       | `{ modules, chats }` matrix                                                                                         |                                                                                                                                                                  |
@@ -81,5 +87,7 @@ Both reads answer with `Cache-Control: no-store`, don't alert Telegram when they
 | `limit`  | 1–200, default 50                                                                 |
 
 ## Tests
+
+`AdminStepUp.test.ts`: the real app over a fake user table: every OWNER route refuses a request without the step-up token, which tokens are refused, and the code flow with its limits.
 
 `Auth.test.ts`: in-process HTTP for every route (real controller, limiters and `MandatoryTokenFilter`; fake DB, stubbed mail and Telegram service) pinning the security behaviour above, plus validator, helper, mapper, mail-builder and service unit tests (dev bypass on/off via the injected `devOtpBypass`), and the pure `stripRoles` of migration `20261126000300_strip_pphs_roles` (P1).

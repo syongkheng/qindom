@@ -9,6 +9,7 @@ import { MandatoryTokenFilter } from "../middlewares/TokenFilter.js";
 import { domainLimiter } from "../middlewares/RateLimiter.js";
 import { signToken } from "../token/Token.service.js";
 import { logger } from "../utils/logging/Logger.js";
+import { signStepUpToken } from "../auth/AdminStepUp.js";
 import createDomainController from "./Domain.controller.js";
 import { CNAME_TARGET, DnsRecord } from "./Domain.providers.js";
 import { DomainService } from "./Domain.service.js";
@@ -151,7 +152,10 @@ async function request(method: "GET" | "POST", path = "", body?: unknown, user: 
   if (!limited) domainLimiter.resetKey("domain-user:1");
   const headers: Record<string, string> = {};
   if (method === "POST") Object.assign(headers, { "Content-Type": "application/json", "X-CSRF-Token": "csrf" });
-  if (user) headers.Cookie = `jwt_token=${tokens[user]}; csrf_token=csrf`;
+  if (user) {
+    headers.Cookie = `jwt_token=${tokens[user]}; csrf_token=csrf`;
+    headers["X-Admin-Step-Up"] = signStepUpToken(users.find((u) => u.username === user)!.id, tokens[user]);
+  }
   const res = await fetch(`${base}${path}`, {
     method,
     headers,

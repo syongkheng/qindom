@@ -66,6 +66,8 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `resendVerifyLimiter`    | 3 / 15 min     |                                                                                       |
 | `adminLimiter`           | 60 / 15 min    | auth + analytics admin                                                                |
 | `requestLogLimiter`      | 60 / 1 min     | per user, `GET /auth/admin/request-logs*`                                             |
+| `stepUpRequestLimiter`   | 3 / 15 min     | per user, codes actually sent (`/auth/admin/step-up/request`)                         |
+| `stepUpVerifyLimiter`    | 10 / 15 min    | per user, failures only (`/auth/admin/step-up/verify`)                                |
 | `weddingRsvpLimiter`     | 10 / 15 min    |                                                                                       |
 | `houseViewLimiter`       | 60 / 1 min     |                                                                                       |
 | `analyticsLimiter`       | 120 / 1 min    |                                                                                       |
