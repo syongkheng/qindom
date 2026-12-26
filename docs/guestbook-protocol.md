@@ -132,7 +132,7 @@ Send `{ "type": "auth", "key": "<wall key>" }`. The server answers `{ "type": "s
 
 Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know. Reconnecting gives a fresh snapshot. The wall sends nothing after auth.
 
-`action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`. Positions live only on the wall. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
+`action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`, `jump`. Positions live only on the wall. `jump` = one hop on the spot; a second one before landing is ignored. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
 
 `cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening) or `stop`. Moments are live only: nothing is stored, and a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons, which send nothing to the server.
 
