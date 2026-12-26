@@ -29,6 +29,7 @@ import {
   validateJoinBody,
   validateMessageBody,
 } from "./Guestbook.validator.js";
+import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import {
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
@@ -108,7 +109,11 @@ async function setup(tableCount = 3) {
   const service = new GuestbookService(db, relay);
   const admin = new GuestbookAdminService(db, relay);
   const event = await admin.create(OWNER, { title: "A & B", tableCount, isOpen: true });
-  const join = (nickname = "Guest") => service.join(event.joinToken, validateJoinBody({ nickname, avatar: AVATAR }));
+  const join = (nickname = "Guest") =>
+    service.join(
+      event.joinToken,
+      validateJoinBody({ nickname, avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
+    );
   const wall = fakeSocket();
   relay.sendSnapshot(relay.addWall(wall.socket, event.id)!, await service.wall(event.wallKey));
   return { db, relay, service, admin, event, join, wall, advance: (ms: number) => (time += ms) };
@@ -121,14 +126,20 @@ describe("Guestbook validator", () => {
     assert.throws(() => validateMessageBody({ publicText: "🎉".repeat(101) }), /publicText/);
     assert.ok(validateMessageBody({ privateText: "爱".repeat(500) }).privateText);
     assert.throws(() => validateMessageBody({ privateText: "爱".repeat(501) }), /privateText/);
-    assert.throws(() => validateJoinBody({ nickname: "a".repeat(21), avatar: AVATAR }), /nickname/);
+    assert.throws(
+      () => validateJoinBody({ nickname: "a".repeat(21), avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
+      /nickname/,
+    );
   });
 
   test("blank or invisible-only text is refused; control and bidi characters are stripped", () => {
     for (const blank of ["", "   ", "\u200B\u200D\uFEFF", "\u3164\u2800", "\u0000\u0007", "\u202E", "\uD800"]) {
       assert.equal(cleanText(blank), "", JSON.stringify(blank));
       assert.throws(() => validateMessageBody({ publicText: blank, privateText: blank }), /publicText/);
-      assert.throws(() => validateJoinBody({ nickname: blank, avatar: AVATAR }), /nickname/);
+      assert.throws(
+        () => validateJoinBody({ nickname: blank, avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
+        /nickname/,
+      );
     }
     assert.equal(cleanText("hi\u0000\nthere\u202E"), "hi there");
     assert.equal(cleanText("a\r\nb", true), "a\nb");
@@ -174,10 +185,24 @@ describe("Guestbook service", () => {
   test("one avatar per phone: joining again with its token restores it", async () => {
     const { service, event, join } = await setup();
     const first = await join();
-    const body = validateJoinBody({ nickname: "Other", avatar: AVATAR });
+    const body = validateJoinBody({ nickname: "Other", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION });
     const again = await service.join(event.joinToken, body, first.guestToken);
     assert.equal(again.guest.id, first.guest.id);
     assert.equal(again.guest.nickname, "Guest");
+  });
+
+  test("a new guest must have agreed to the privacy policy; it is recorded with the time", async () => {
+    const { db, service, event, join } = await setup();
+    const { guestToken } = await join();
+    const before = Date.now();
+    const without = validateJoinBody({ nickname: "No tick", avatar: AVATAR });
+    await assert.rejects(service.join(event.joinToken, without), { code: "consent_required" });
+    assert.equal(await db.count("tb_guestbook_guest", {}), 1);
+    const rows = await db.find<{ consent_dt: number; consent_version: string }>("tb_guestbook_guest", {});
+    assert.ok(rows[0].consent_dt <= before);
+    assert.equal(rows[0].consent_version, PRIVACY_POLICY_VERSION);
+    // a phone that has joined already is not asked again
+    assert.ok(await service.join(event.joinToken, without, guestToken));
   });
 
   test(`at most ${MAX_MESSAGES_PER_GUEST} submissions, also when sent at once`, async () => {
@@ -192,7 +217,12 @@ describe("Guestbook service", () => {
 
   test(`no seats: a table number is ignored and only the ${MAX_GUESTS_TOTAL} total limits joining`, async () => {
     const { db, service, admin, event, join } = await setup();
-    const body = validateJoinBody({ nickname: "Old link", tableNo: 2, avatar: AVATAR });
+    const body = validateJoinBody({
+      nickname: "Old link",
+      tableNo: 2,
+      avatar: AVATAR,
+      consentVersion: PRIVACY_POLICY_VERSION,
+    });
     const { guest } = await service.join(event.joinToken, body);
     assert.ok(!("tableNo" in guest));
     const results = await Promise.allSettled(Array.from({ length: MAX_GUESTS_TOTAL + 2 }, () => join()));
@@ -269,7 +299,10 @@ describe("Guestbook ownership and accounts", () => {
     const mine = await join();
     await service.postMessage(mine.guestToken, { publicText: "mine", privateText: SECRET_NOTE });
     const other = await admin.create(STRANGER, { title: "Other", tableCount: 5, isOpen: true });
-    const theirs = await service.join(other.joinToken, validateJoinBody({ nickname: "Theirs", avatar: AVATAR }));
+    const theirs = await service.join(
+      other.joinToken,
+      validateJoinBody({ nickname: "Theirs", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
+    );
     await service.postMessage(theirs.guestToken, { publicText: "theirs", privateText: "their secret" });
     return { ...context, other, mine, theirs };
   }
@@ -388,7 +421,7 @@ describe("Guestbook ownership and accounts", () => {
 
   test("a phone's session belongs to one guestbook: joining another gives a new avatar", async () => {
     const { service, other, mine } = await twoBooks();
-    const body = validateJoinBody({ nickname: "Same phone", avatar: AVATAR });
+    const body = validateJoinBody({ nickname: "Same phone", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION });
     const joined = await service.join(other.joinToken, body, mine.guestToken);
     assert.notEqual(joined.guest.id, mine.guest.id);
     assert.equal(joined.guestbookId, other.id);
@@ -598,7 +631,7 @@ describe("Guestbook HTTP + WebSockets", () => {
     const res = await fetch(`${base}/guestbook/join/${event.joinToken}`, {
       method: "POST",
       headers: headers(),
-      body: JSON.stringify({ nickname: "小明", avatar: AVATAR }),
+      body: JSON.stringify({ nickname: "小明", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
     });
     assert.equal(res.status, 200);
     const { data } = (await res.json()) as { data: { guestToken: string } };

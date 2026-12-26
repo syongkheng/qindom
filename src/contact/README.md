@@ -1,6 +1,6 @@
 ## Contact Controller
 
-Contact form on fndom's privacy page (`/privacy`). **Public.** **Stores nothing**: each message is relayed to the owner on Telegram, so the site never has to show an email address.
+Contact form on fndom's privacy page (`/privacy`). **Public.** **Stores nothing**: each message is relayed to the owner on Telegram (with the privacy policy version the visitor agreed to), so the site never has to show an email address.
 
 - Mounted at `/contact` with `mw.contactPublic` = `[RestRequestLogger, RequestHeaderFilter]`. Request bodies are never logged, so the visitor's email and message stay out of the logs and Telegram alerts.
 - Origin must be in the `fndom` analytics system's `allowed_origins` (and in `ALLOWED_ORIGINS` for CORS), otherwise 403. The `Origin` header is required (`isOriginRequiredAndAllowed`), so scripts can't use the form to spam the bot.
@@ -16,11 +16,12 @@ Contact form on fndom's privacy page (`/privacy`). **Public.** **Stores nothing*
 
 ##### Body: `ContactMessageBody`
 
-| Field     | Rule                                          |
-| --------- | --------------------------------------------- |
-| `email`   | required, ≤ 254, email-shaped (reply address) |
-| `message` | required, 1–2000 (trimmed)                    |
-| `website` | honeypot, ≤ 200; must be empty                |
+| Field            | Rule                                                                                      |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| `email`          | required, ≤ 254, email-shaped (reply address)                                             |
+| `message`        | required, 1–2000 (trimmed)                                                                |
+| `website`        | honeypot, ≤ 200; must be empty                                                            |
+| `consentVersion` | required: privacy policy version agreed to (`requireConsent`), shown in the Telegram text |
 
 ##### Behaviour
 
@@ -39,6 +40,7 @@ Contact form on fndom's privacy page (`/privacy`). **Public.** **Stores nothing*
 | Status | When                           | `data.code`                   |
 | ------ | ------------------------------ | ----------------------------- |
 | 400    | bad email / message / honeypot | `invalid_request_<field>`     |
+| 400    | no current consent             | `consent_required`            |
 | 403    | missing or unlisted Origin     | `forbidden_access`            |
 | 429    | over `contactLimiter`          | `{ success: false, message }` |
 | 500    | no bot token / no chat         | `unknown`                     |

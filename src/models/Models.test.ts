@@ -10,6 +10,7 @@ import express, { Router } from "express";
 import { ControllerResponse, ResponseStatus } from "./responses/ControllerResponse.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { getUser, requireRole, route } from "../utils/RequestUtilities.js";
+import * as consentMigration from "../migrations/20261227000000_add_consent_columns.js";
 import * as publicUuidMigration from "../migrations/20261126000400_make_public_uuids_not_null.js";
 import * as dropMcpMigration from "../migrations/20261126000000_drop_mcp_api_key.js";
 import * as dropHdbMigration from "../migrations/20261126000100_drop_hdb_pphs_tables.js";
@@ -276,6 +277,19 @@ describe("migration 20261125000000_add_analytics_read_key", () => {
       ],
     );
     assert.equal(rec.sql()[1], "ALTER TABLE tb_analytic_system DROP COLUMN read_key_hash");
+  });
+});
+
+describe("migration 20261227000000_add_consent_columns", () => {
+  test("up adds both nullable columns to accounts and guests without backfilling; down drops them", async () => {
+    const up = recordingKnex();
+    await consentMigration.up(up.knex);
+    const add = "ADD COLUMN consent_dt BIGINT NULL, ADD COLUMN consent_version VARCHAR(10) NULL";
+    assert.deepEqual(up.sql(), [`ALTER TABLE tb_aa_auth_user ${add}`, `ALTER TABLE tb_guestbook_guest ${add}`]);
+    const down = recordingKnex();
+    await consentMigration.down(down.knex);
+    const drop = "DROP COLUMN consent_dt, DROP COLUMN consent_version";
+    assert.deepEqual(down.sql(), [`ALTER TABLE tb_aa_auth_user ${drop}`, `ALTER TABLE tb_guestbook_guest ${drop}`]);
   });
 });
 

@@ -16,6 +16,7 @@ import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
 import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { Time } from "../constants/Time.js";
+import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import { signToken, verifyToken } from "../token/Token.service.js";
 import createAuthController from "./Auth.controller.js";
 import { signStepUpToken } from "./AdminStepUp.js";
@@ -225,6 +226,7 @@ describe("POST /auth/register", () => {
       email: " NewBie@Example.com ".trim(),
       password: PASSWORD,
       system: SYSTEM,
+      consentVersion: PRIVACY_POLICY_VERSION,
     });
     assert.equal(res.status, 200);
     assert.deepEqual(res.json.data, { requiresVerification: true, email: "newbie@example.com" });
@@ -238,6 +240,8 @@ describe("POST /auth/register", () => {
     assert.equal(row.roles, "[]");
     assert.equal(row.state, "REGISTER");
     assert.equal(row.created_by, "SYSTEM");
+    assert.equal(row.consent_version, PRIVACY_POLICY_VERSION);
+    assert.ok(row.consent_dt >= before && row.consent_dt <= Date.now());
     assert.match(row.password, /^\$2[aby]\$10\$/);
     assert.ok(await bcrypt.compare(PASSWORD, row.password));
     assert.ok(row.verify_code_expires_at >= before + 15 * Time.MINUTE_MS);
@@ -258,6 +262,7 @@ describe("POST /auth/register", () => {
       email: "xss@example.com",
       password: PASSWORD,
       system: SYSTEM,
+      consentVersion: PRIVACY_POLICY_VERSION,
     });
     assert.equal(res.status, 200);
     assert.ok(sentMail[0].html!.includes("&lt;b&gt;x&lt;/b&gt;"));
@@ -265,8 +270,17 @@ describe("POST /auth/register", () => {
   });
 
   test("rejects bad bodies with the codes fndom maps", async () => {
-    const ok = { username: "valid", email: "valid@example.com", password: PASSWORD, system: SYSTEM };
+    const ok = {
+      username: "valid",
+      email: "valid@example.com",
+      password: PASSWORD,
+      system: SYSTEM,
+      consentVersion: PRIVACY_POLICY_VERSION,
+    };
+    const noConsent = { username: "valid", email: "valid@example.com", password: PASSWORD, system: SYSTEM };
     for (const [body, status, code] of [
+      [noConsent, 400, "consent_required"],
+      [{ ...ok, consentVersion: "2020-01-01" }, 400, "consent_required"],
       [{ ...ok, system: "other" }, 400, "invalid_request_system"],
       [{ ...ok, password: "weakpass" }, 400, "weak_password"],
       [{ ...ok, username: "ab" }, 400, "invalid_request_username"],
@@ -294,7 +308,7 @@ describe("POST /auth/register", () => {
       email_verified: 0,
       verify_code_expires_at: Date.now() + Time.MINUTE_MS,
     });
-    const base = { password: PASSWORD, system: SYSTEM };
+    const base = { password: PASSWORD, system: SYSTEM, consentVersion: PRIVACY_POLICY_VERSION };
     for (const [body, code] of [
       [{ ...base, username: "fresh1", email: "taken@example.com" }, "email_already_registered"],
       [{ ...base, username: "fresh2", email: "pending@example.com" }, "email_already_registered"],
@@ -326,6 +340,7 @@ describe("POST /auth/register", () => {
       email: "victim@example.com",
       password: PASSWORD,
       system: SYSTEM,
+      consentVersion: PRIVACY_POLICY_VERSION,
     });
     assert.equal(res.status, 200);
     assert.equal(byEmail.record_status, "D");
@@ -340,6 +355,7 @@ describe("POST /auth/register", () => {
       email: "mailfail@example.com",
       password: PASSWORD,
       system: SYSTEM,
+      consentVersion: PRIVACY_POLICY_VERSION,
     });
     assert.equal(res.status, 500);
     assert.equal(res.json.data.code, "registration_failed");
@@ -421,7 +437,7 @@ describe("POST /auth/verify-email", () => {
     const { user, code } = await pendingUser("verifyok");
     const res = await verify(user, code);
     assert.equal(res.status, 200);
-    assert.deepEqual(res.json.data, { username: "verifyok", roles: ["TRAVEL_R1"] });
+    assert.deepEqual(res.json.data, { username: "verifyok", roles: ["TRAVEL_R1"], consented: false });
     const jwt = cookieValue(res.cookies, "jwt_token")!;
     assert.ok(jwt);
     assert.ok(res.cookies.find((c) => c.startsWith("jwt_token="))!.includes("HttpOnly"));
@@ -548,7 +564,7 @@ describe("POST /auth/login", () => {
     const user = await seedUser({ username: "loginok", roles: JSON.stringify([OWNER_ROLE]) });
     const res = await post("/login", { email: "LoginOk@example.com", password: PASSWORD, system: SYSTEM });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.json.data, { username: "loginok", roles: [OWNER_ROLE] });
+    assert.deepEqual(res.json.data, { username: "loginok", roles: [OWNER_ROLE], consented: false });
     const jwt = cookieValue(res.cookies, "jwt_token")!;
     assert.equal(user.token, jwt);
     assert.ok(!JSON.stringify(res.json).includes(jwt));
@@ -619,7 +635,7 @@ describe("POST /auth/verification and /auth/logout", () => {
     assert.equal(noCsrf.json.status, "csrf_invalid");
     const ok = await post("/verification", {}, token);
     assert.equal(ok.status, 200);
-    assert.deepEqual(ok.json.data, { username: "sess", roles: ["TRAVEL_R5"], exist: true });
+    assert.deepEqual(ok.json.data, { username: "sess", roles: ["TRAVEL_R5"], consented: false, exist: true });
   });
 
   test("logout clears both cookies and revokes the stored token", async () => {
@@ -961,13 +977,65 @@ describe("/auth/admin (OWNER only)", () => {
   });
 });
 
+describe("POST /auth/consent", () => {
+  const agree = { consentVersion: PRIVACY_POLICY_VERSION };
+  const consentedOf = async (token: string) => (await post("/verification", {}, token)).json.data.consented;
+
+  test("an account with no consent on record agrees once; the first record stays", async () => {
+    const user = await seedUser({ username: "consentlater", consent_dt: null });
+    const token = sessionFor(user);
+    assert.equal(await consentedOf(token), false);
+
+    const before = Date.now();
+    const res = await post("/consent", agree, token);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json.data, { consented: true });
+    assert.equal(user.consent_version, PRIVACY_POLICY_VERSION);
+    assert.ok(user.consent_dt >= before);
+    assert.equal(await consentedOf(token), true);
+
+    user.consent_dt = 5;
+    assert.equal((await post("/consent", agree, token)).status, 200);
+    assert.equal(user.consent_dt, 5);
+  });
+
+  test("login says whether it is on record", async () => {
+    await seedUser({ username: "consentdone", consent_dt: 1, consent_version: PRIVACY_POLICY_VERSION });
+    const res = await post("/login", { email: "consentdone@example.com", password: PASSWORD, system: SYSTEM });
+    assert.equal(res.json.data.consented, true);
+  });
+
+  test("needs a session with its CSRF token, and a version", async () => {
+    const user = await seedUser({ username: "consentno" });
+    const token = sessionFor(user);
+    assert.equal((await post("/consent", agree)).status, 401);
+    assert.equal((await post("/consent", agree, token, false)).status, 403);
+    const res = await post("/consent", {}, token);
+    assert.equal(res.status, 400);
+    assert.equal(res.json.data.code, "consent_required");
+    assert.equal(user.consent_dt, undefined);
+  });
+});
+
 // ── Units: validators, helpers, mappers, mail builders, services with injected fakes ──
 
 describe("Auth validators", () => {
   test("register body: trims username, lowercases email, keeps password as sent", () => {
     assert.deepEqual(
-      validateRegisterBody({ username: " bob ", email: "Bob@Example.com", password: PASSWORD, system: "fnd" }),
-      { username: "bob", email: "bob@example.com", password: PASSWORD, system: "fnd" },
+      validateRegisterBody({
+        username: " bob ",
+        email: "Bob@Example.com",
+        password: PASSWORD,
+        system: "fnd",
+        consentVersion: PRIVACY_POLICY_VERSION,
+      }),
+      {
+        username: "bob",
+        email: "bob@example.com",
+        password: PASSWORD,
+        system: "fnd",
+        consentVersion: PRIVACY_POLICY_VERSION,
+      },
     );
   });
 
@@ -1029,7 +1097,13 @@ describe("Auth validators", () => {
     }
     const strong72 = `Aa1!${"a".repeat(68)}`;
     assert.equal(
-      validateRegisterBody({ username: "bob", email: "a@b.co", password: strong72, system: "fnd" }).password,
+      validateRegisterBody({
+        username: "bob",
+        email: "a@b.co",
+        password: strong72,
+        system: "fnd",
+        consentVersion: PRIVACY_POLICY_VERSION,
+      }).password,
       strong72,
     );
   });
@@ -1176,7 +1250,7 @@ describe("AuthRegistrationService (injected fakes)", () => {
       code: "invalid_login_credentials",
     });
     const { token, session } = await svc.verifyEmail(body);
-    assert.deepEqual(session, { username: "dev", roles: [] });
+    assert.deepEqual(session, { username: "dev", roles: [], consented: false });
     assert.equal(user.email_verified, 1);
     assert.equal(user.verify_attempts, 0);
     assert.equal(user.token, token);
@@ -1202,7 +1276,13 @@ describe("AuthRegistrationService (injected fakes)", () => {
     });
     const store = fakeDb();
     const svc = new AuthRegistrationService(store.db as never, undefined, { generateCode: () => "000123" });
-    const reg = { username: "fixed", email: "fixed@example.com", password: PASSWORD, system: SYSTEM };
+    const reg = {
+      username: "fixed",
+      email: "fixed@example.com",
+      password: PASSWORD,
+      system: SYSTEM,
+      consentVersion: PRIVACY_POLICY_VERSION,
+    };
     assert.deepEqual(await svc.register(reg), { requiresVerification: true, email: "fixed@example.com" });
     assert.equal(store.tables[USER_TABLE][0].verify_code, sha256Hex("000123"));
     assert.equal(mailed[0].subject, "000123 is your verification code");

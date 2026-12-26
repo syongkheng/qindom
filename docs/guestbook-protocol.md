@@ -77,15 +77,15 @@ Shapes:
 - `OwnMessage` = `{ id, publicText: string|null, hasPrivateText: boolean, createdAt }` (the private note is never sent back)
 - `Me` = `{ guestbookId, guest: Guest, event: State, messages: OwnMessage[], messagesRemaining }`
 
-| Method + path       | Auth        | Body                            | `data`                                           | Errors (`data.code`)                                                                           |
-| ------------------- | ----------- | ------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| `GET /join/:token`  | join token  |                                 | `State` + `{ guestbookId, maxMessagesPerGuest }` | 404 `entity_not_found`                                                                         |
-| `POST /join/:token` | join token  | `{ nickname, avatar }`          | `Me` + `{ guestToken }`                          | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_guests`                 |
-| `GET /me`           | guest token |                                 | `Me`                                             | 401 `unauthorized_access` (removed or unknown: forget the token)                               |
-| `POST /me/avatar`   | guest token | `{ avatar }`                    | `Me`                                             | 401; 403; 400 `invalid_request_avatar`                                                         |
-| `POST /me/messages` | guest token | `{ publicText?, privateText? }` | `{ message: OwnMessage, messagesRemaining }`     | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit) |
+| Method + path       | Auth        | Body                                   | `data`                                           | Errors (`data.code`)                                                                               |
+| ------------------- | ----------- | -------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `GET /join/:token`  | join token  |                                        | `State` + `{ guestbookId, maxMessagesPerGuest }` | 404 `entity_not_found`                                                                             |
+| `POST /join/:token` | join token  | `{ nickname, avatar, consentVersion }` | `Me` + `{ guestToken }`                          | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_guests`, `consent_required` |
+| `GET /me`           | guest token |                                        | `Me`                                             | 401 `unauthorized_access` (removed or unknown: forget the token)                                   |
+| `POST /me/avatar`   | guest token | `{ avatar }`                           | `Me`                                             | 401; 403; 400 `invalid_request_avatar`                                                             |
+| `POST /me/messages` | guest token | `{ publicText?, privateText? }`        | `{ message: OwnMessage, messagesRemaining }`     | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit)     |
 
-**Rescanning**: if the phone has a stored guest token, call `GET /me` first. `POST /join/:token` with a valid `X-Guest-Token` also returns that guest unchanged instead of creating another.
+**Rescanning**: if the phone has a stored guest token, call `GET /me` first. `POST /join/:token` with a valid `X-Guest-Token` also returns that guest unchanged instead of creating another (no `consentVersion` needed).
 
 ## Wall
 
@@ -173,7 +173,7 @@ A deleted message no longer counts towards its guest's 3.
 
 ## Data and deletion
 
-- Stored: nickname, avatar part ids/colours, messages and private notes. No photo, name, email or IP.
+- Stored: nickname, avatar part ids/colours, messages, private notes, and when the guest agreed to the privacy policy and which version. No photo, name, email or IP.
 - Kept until the owner deletes it; there is no automatic purge.
 - "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables).
 - Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.

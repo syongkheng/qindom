@@ -93,7 +93,7 @@ export class AuthRegistrationService {
     return found ? { exist: true, nextStep: "login" } : { exist: false, nextStep: "register" };
   }
 
-  async register({ username, email, password, system }: AuthRegisterBody): Promise<AuthRegisteredDto> {
+  async register({ username, email, password, system, consentVersion }: AuthRegisterBody): Promise<AuthRegisteredDto> {
     const usernameSystem = `${username}_${system}`;
 
     const byEmail = await this.db.find<ITB_AA_AUTH_USER>(
@@ -142,6 +142,8 @@ export class AuthRegistrationService {
         roles: NO_ROLES,
         username_system: usernameSystem,
         state: UserState.REGISTER,
+        consent_dt: Date.now(),
+        consent_version: consentVersion,
         created_dt: Date.now(),
         created_by: REGISTRATION_CREATED_BY,
         record_status: RecordStatus.ACTIVE,

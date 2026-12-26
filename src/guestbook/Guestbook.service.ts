@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
+import { requireConsent } from "../utils/ConsentUtilities.js";
 import { createKeyedLock } from "../utils/LockUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
@@ -100,6 +101,7 @@ export class GuestbookService {
       }
 
       if (!event.is_open) throw new Exceptions.GuestbookClosed();
+      const consentVersion = requireConsent(body.consentVersion);
       const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
       const total = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
       if (total >= MAX_GUESTS_TOTAL) throw new Exceptions.InvalidRequest("guests", "limit");
@@ -111,6 +113,8 @@ export class GuestbookService {
         nickname: body.nickname,
         table_no: 0, // unused: there are no seats, the column stays
         avatar: JSON.stringify(body.avatar),
+        consent_dt: Date.now(),
+        consent_version: consentVersion,
         record_status: RecordStatus.ACTIVE,
         created_dt: Date.now(),
       });
