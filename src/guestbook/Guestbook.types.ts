@@ -4,7 +4,7 @@ export type GuestbookAvatar = { [K in keyof typeof AVATAR_PARTS]: (typeof AVATAR
   [K in (typeof AVATAR_COLOURS)[number]]: string;
 };
 
-export const GUESTBOOK_ACTIONS = ["up", "down", "left", "right", "say_hi", "say_greeting"] as const;
+export const GUESTBOOK_ACTIONS = ["up", "down", "left", "right", "say_hi", "say_greeting", "jump"] as const;
 export type GuestbookAction = (typeof GUESTBOOK_ACTIONS)[number];
 
 /**

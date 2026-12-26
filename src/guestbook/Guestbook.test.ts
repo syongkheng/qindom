@@ -376,6 +376,16 @@ describe("Guestbook ownership and accounts", () => {
     assert.equal(wall.sent.length, before);
   });
 
+  test("a jump reaches the wall; an unknown action does not", async () => {
+    const { relay, event, join, wall } = await setup();
+    const me = await join();
+    const conn = relay.addPhone(fakeSocket().socket, event.id, me.guest.id)!;
+    const before = wall.sent.length;
+    relay.onAction(conn, "jump");
+    relay.onAction(conn, "fly");
+    assert.deepEqual(wall.sent.slice(before), [{ type: "action", guestId: me.guest.id, action: "jump" }]);
+  });
+
   test("a phone's session belongs to one guestbook: joining another gives a new avatar", async () => {
     const { service, other, mine } = await twoBooks();
     const body = validateJoinBody({ nickname: "Same phone", avatar: AVATAR });
