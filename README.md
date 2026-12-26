@@ -37,7 +37,7 @@ PM2 on EC2 runs with `NODE_ENV=prd`, which loads `.env`. **`npm run migrate` alw
 | `PORT`            | Optional, default 3000                                                    |
 | `RUN_MIGRATIONS`  | Optional; `true` applies pending migrations at boot                       |
 
-Module-specific keys (SMTP, Telegram, LTA DataMall, wedding URL) are documented in each module's README.
+Module-specific keys (SMTP, Telegram, LTA DataMall, wedding URL, Vercel and Cloudflare tokens) are documented in each module's README.
 
 ---
 

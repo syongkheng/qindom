@@ -11,7 +11,7 @@ Express 5 + TypeScript + MySQL (db `wuxi`) via Knex. Native ESM (`"type": "modul
 - nginx `location /` already forwards `Upgrade`/`Connection` with HTTP/1.1 (WebSockets work, checked 2026-11-14 and through Cloudflare 2026-11-19); default 60 s `proxy_read_timeout` (Cloudflare idle limit 100 s), so long-lived sockets must ping (camera relay: 25 s).
 - Deps: express ^5.1 (5.2.1), knex ^3.1, node-telegram-bot-api ^1.1, TypeScript ^5.9. `npm audit` clean as of 2026-10-07.
 - Envs: Dev `.env.dev` · Prod `.env`, `NODE_ENV=prd` (PM2 `--env prd`). Loaded only by `src/config/loadEnv.ts`, the first import of `index.ts` (`override: true`); `npm run migrate` (`knexfile.ts`) and deploy's `src/migrate.js` deliberately load `.env` (prod) with plain `dotenv.config()`; tests load no env file. See `src/config/README.md`. Telegram bot (`tgimage/TgImage.bot.ts`) uses polling in both (no webhook), so it only makes outbound calls and is unaffected by Cloudflare or the security group.
-- Logs on EC2 (`/home/ubuntu/.pm2/logs`): everything is plain lines in PM2's `qindom.out.log` / `qindom.err.log`, rotated by the pm2-logrotate module (`retain 7`), set on the box, not in `ecosystem.config.cjs`. Old `qindom-request-*` files there are leftovers that nothing reads or deletes any more.
+- Logs on EC2 (`/home/ubuntu/.pm2/logs`): everything is plain lines in PM2's `qindom.out.log` / `qindom.err.log`, rotated by the pm2-logrotate module (`retain 7`), set on the box, not in `ecosystem.config.cjs`. Old `qindom-request-*` files there are leftovers that nothing reads or deletes any more. `requests-YYYY-MM-DD.jsonl` there is the searchable request log (`utils/logging/RequestLogStore.ts`, 7 days; `./logs` in dev), read by `GET /auth/admin/request-logs[/summary]` (OWNER; fndom admin.awense.com).
 - `postinstall`: `scripts/apply-patches.js` applies `patches/*.patch`; deploy.sh doesn't ship `scripts/`/`patches/`, so patches never apply on EC2.
 - `deploy.sh`: rsync of `dist/` excludes `node_modules`, `.env`, `serviceAccountKey.json`, `logs`, `package*.json`, `.lock.sha` so `--delete` doesn't wipe them on EC2; deps reinstall only when `package-lock.json` sha differs from `.lock.sha`; after PM2 start it polls `localhost:3000/connectivity` (15×2s) and exits non-zero with PM2 logs if unhealthy.
 - Knex CLI scripts run via `node --import tsx`; `__dirname` via `fileURLToPath(import.meta.url)`.
@@ -49,6 +49,7 @@ Express 5 + TypeScript + MySQL (db `wuxi`) via Knex. Native ESM (`"type": "modul
 | /wedding                               | std                                                                    | RSVP                                                                        |
 | /camera                                | std + per-route JWT                                                    | camera relay REST (register public + limited; claim/list/delete JWT)        |
 | /contact                               | public (`mw.contactPublic`: logger + RHF; `contactLimiter` 3/15min/IP) | fndom privacy-page contact form → Telegram                                  |
+| /domains                               | JWT (`mw.auth`), OWNER; `domainLimiter` 30/1min/user                   | awense.com subdomains (Vercel + Cloudflare)                                 |
 | /guestbook/admin                       | JWT (`mw.auth`), owner-scoped                                          | Digital guestbook owners                                                    |
 | /guestbook                             | public (`mw.guestbook`)                                                | Digital guestbook guests + LED wall                                         |
 | /camera/ws/phone, /camera/ws/dashboard | WebSocket upgrade (device token / cookie + Origin)                     | camera relay sockets                                                        |
@@ -85,6 +86,10 @@ Wedding digital guestbook: any signed-in user creates and owns their sessions (5
 - Owner (`mw.auth`, any role; someone else's id is 404): `GET|POST /admin/events`, `GET|POST /admin/events/:id`, `/:id/delete`, rotate join link / wall key, `/:id/guests|messages|export`, hide/unhide/delete messages, remove guests, `POST /:id/cue` (plays a wedding moment on open walls and phones; not stored).
 - WebSockets `/guestbook/ws/wall|phone` (`Guestbook.ws.ts`, in-memory `Guestbook.relay.ts`), auth by first message + Origin check. Camera and guestbook share one `upgrade` dispatcher (`utils/WebSocketUtilities.ts`).
 - DB: `tb_guestbook_event`, `tb_guestbook_guest`, `tb_guestbook_message` (migration `20261224000000`).
+
+### domain (`/domains`)
+
+- OWNER-only add / list / remove of awense.com subdomains: a domain on the Vercel project `fndom-fe` plus a DNS-only Cloudflare `CNAME`. No table. Env `VERCEL_TOKEN`, `CLOUDFLARE_DNS_TOKEN` (optional `VERCEL_PROJECT`, `VERCEL_TEAM_SLUG`); unset = "not configured". Locked names and ordering rules: `src/domain/README.md`.
 
 ## External services
 

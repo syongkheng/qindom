@@ -9,6 +9,7 @@ import { resolveModuleKey } from "../utils/logging/TelegramLogModules.js";
 import { clientIp } from "../utils/RequestUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { isGuestbookPublicPath } from "../guestbook/Guestbook.constants.js";
+import { requestLogStore } from "../utils/logging/RequestLogStore.js";
 
 const LOG_TAG = "RestRequestLogger";
 const REQUEST_ID_PREFIX = "req_";
@@ -35,7 +36,7 @@ function isTelegramSilentRoute(req: Request, statusCode: number): boolean {
   // Hundreds of guests: only our own failures (5xx) from the public guestbook are worth an alert.
   if (isGuestbookPublicPath(path)) return statusCode < MIN_SERVER_ERROR_STATUS;
   if (statusCode >= MIN_ERROR_STATUS) return false;
-  return TELEGRAM_SILENT_ROUTES.some((r) => r.method === req.method && r.path === path);
+  return isRequestLogPath(path) || TELEGRAM_SILENT_ROUTES.some((r) => r.method === req.method && r.path === path);
 }
 
 /**
@@ -73,6 +74,29 @@ async function logRequest(req: Request, res: Response, startedAt: number): Promi
   TelegramLogSender.send(await resolveTelegramTargets(req, res.statusCode), line);
 }
 
+/** Reading the request log: successes don't alert, and nothing about it is written into the log it reads. */
+function isRequestLogPath(path: string): boolean {
+  return /^\/auth\/admin\/request-logs(\/|$)/i.test(path);
+}
+
+/** Keeps the request for the admin log search (RequestLogStore). */
+async function storeRequest(req: Request, res: Response, startedAt: number): Promise<void> {
+  if (isRequestLogPath(pathWithoutQuery(req))) return;
+  const t = Date.now();
+  await requestLogStore.append({
+    t,
+    id: req.requestId!,
+    method: req.method,
+    path: sanitizePath(req.originalUrl),
+    status: res.statusCode,
+    errorCode: res.locals.errorCode ?? null,
+    ms: t - startedAt,
+    ip: clientIp(req),
+    userId: req.user?.id ?? req.apiKeyUserId,
+    error: res.locals.errorDetail,
+  });
+}
+
 /** First middleware of every route preset: gives the request an id and logs it when the response finishes. */
 export const RestRequestLogger = function (req: Request, res: Response, next: NextFunction) {
   const startedAt = Date.now();
@@ -81,6 +105,9 @@ export const RestRequestLogger = function (req: Request, res: Response, next: Ne
 
   // Nobody awaits this: a failure must be logged, never become an unhandled rejection.
   res.on("finish", () => {
+    storeRequest(req, res, startedAt).catch((err) =>
+      logger.error(LOG_TAG, `Failed to store ${req.requestId}: ${toMessage(err)}`),
+    );
     logRequest(req, res, startedAt).catch((err) =>
       logger.error(LOG_TAG, `Failed to log ${req.requestId}: ${toMessage(err)}`),
     );

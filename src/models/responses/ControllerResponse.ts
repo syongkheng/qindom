@@ -38,6 +38,7 @@ export class ControllerResponse {
     const error = cause.error;
     const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
     logger.error(cause.source, `${this.requestId ?? "no-request-id"} ${detail}`);
+    this.res.locals.errorDetail = detail; // for the request log, which sanitises it
     return this.send(500, ResponseStatus.KO, IS_PRD ? PRD_INTERNAL_ERROR_MESSAGE : data);
   }
 
@@ -53,8 +54,13 @@ export class ControllerResponse {
 
   private send(code: number, status: string, data: unknown): Response {
     const responseBody = { code, status, data };
-    // The registry error code, for the request's log line
-    if (code >= 400) this.res.locals.errorCode = (data as { code?: string } | null)?.code;
+    // The registry error code (for the request's log line) and message (for the request log)
+    if (code >= 400) {
+      const body = data as { code?: string; message?: unknown } | null;
+      this.res.locals.errorCode = body?.code;
+      const message = typeof data === "string" ? data : body?.message;
+      if (typeof message === "string") this.res.locals.errorDetail ??= message;
+    }
     return this.res.status(code).json(responseBody);
   }
 }

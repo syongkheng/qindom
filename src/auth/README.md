@@ -8,7 +8,7 @@ Accounts, sessions and the OWNER admin pages. Mounted at `/auth` with `mw.std` (
 | `AuthAdmin.controller.ts`     | `/auth/admin/*` (OWNER only)                                               |
 | `AuthRegistration.service.ts` | preflight, register, verify-email (OTP), resend                            |
 | `AuthSession.service.ts`      | login, `issueSession`, logout revocation, password validate/update         |
-| `AuthAdmin.service.ts`        | user list, role updates, request-log search                                |
+| `AuthAdmin.service.ts`        | user list, role updates (each change is logged: actor, target, old → new)  |
 | `Auth.validator.ts`           | Body/param validators; `validateUsername` is shared with `profile`         |
 | `Auth.emailTemplate.ts`       | Pure builders for the OTP and password-changed emails (escape their input) |
 | `Auth.types.ts`               | `Auth*Body` / `Auth*Dto`, `UserState`                                      |
@@ -53,7 +53,7 @@ Emails are lowercased and trimmed after the format check. Usernames are HTML-esc
 
 ### Admin (`/auth/admin/*`)
 
-Every route: `MandatoryTokenFilter` → `adminLimiter` → `requireRole(OWNER)` (`SYSTEM_R5`, read from the DB row). No cookie → 401 `token_invalid`; other roles → 403 `forbidden_access`.
+Every route: `MandatoryTokenFilter` → `adminLimiter` (the request-log reads: `requestLogLimiter`, 60/min per user) → `requireRole(OWNER)` (`SYSTEM_R5`, read from the DB row). No cookie → 401 `token_invalid`; other roles → 403 `forbidden_access`.
 
 | Method | Path                                                   | Body / query                                          | `data` on 200                                                                                                       | Errors                                                                                                                                                           |
 | ------ | ------------------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -61,6 +61,24 @@ Every route: `MandatoryTokenFilter` → `adminLimiter` → `requireRole(OWNER)` 
 | POST   | `/admin/users/:id/roles`                               | `{ roles: string[] }` (each `MODULE_R1-5` or `admin`) | `{ updated: true }`                                                                                                 | 400 `invalid_request_id` / `invalid_request_roles`; 403 `forbidden_access` (removing your own `SYSTEM_R5`); 404 `entity_not_found` (no active user with that id) |
 | GET    | `/admin/telegram-log-subscriptions`                    |                                                       | `{ modules, chats }` matrix                                                                                         |                                                                                                                                                                  |
 | POST   | `/admin/telegram-log-subscriptions/:chatId/:moduleKey` | `{ enabled: boolean }`                                | refreshed matrix                                                                                                    | 400 `invalid_request_moduleKey` / `invalid_request_chatId` / `invalid_request_enabled`                                                                           |
+| GET    | `/admin/request-logs`                                  | query, see below                                      | `{ items, nextCursor }` (newest first)                                                                              | 400 `invalid_request_<param>`; 429 (`requestLogLimiter`)                                                                                                         |
+| GET    | `/admin/request-logs/summary`                          |                                                       | `{ days: [{ date, total, clientErrors, serverErrors }] }` (newest first)                                            | 429                                                                                                                                                              |
+
+### Request-log search
+
+`utils/logging/RequestLogStore.ts` keeps one line per finished request for 7 days: `{ t, id, method, path, status, errorCode, ms, ip, userId?, error? }`. `error` is the sanitised 4xx message or 500 stack; bodies, query strings and headers are never kept. It starts empty: there is nothing from before it was deployed.
+
+Both reads answer with `Cache-Control: no-store`, don't alert Telegram when they succeed and are not written into the log.
+
+| Query    | Meaning                                                                           |
+| -------- | --------------------------------------------------------------------------------- |
+| `q`      | case-insensitive part of the id, path, error code, error or IP (≤ 200 characters) |
+| `path`   | case-insensitive part of the path                                                 |
+| `method` | `GET`, `POST`, …                                                                  |
+| `status` | `errors` (default, 4xx + 5xx), `4xx`, `5xx`, `all`                                |
+| `date`   | `YYYY-MM-DD` in Singapore time; absent = every day kept                           |
+| `cursor` | `nextCursor` of the previous page                                                 |
+| `limit`  | 1–200, default 50                                                                 |
 
 ## Tests
 

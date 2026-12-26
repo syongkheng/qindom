@@ -29,6 +29,7 @@ import createContactController from "./contact/Contact.controller.js";
 import createDebugController from "./debug/Debug.controller.js";
 import createGuestbookController from "./guestbook/Guestbook.controller.js";
 import createGuestbookAdminController from "./guestbook/GuestbookAdmin.controller.js";
+import createDomainController from "./domain/Domain.controller.js";
 import { GuestbookRelay } from "./guestbook/Guestbook.relay.js";
 import { isGuestbookPath, GUESTBOOK_BODY_LIMIT } from "./guestbook/Guestbook.constants.js";
 
@@ -80,6 +81,7 @@ export function createRoutes(
     // Owners first, so /guestbook/admin never falls into the public router
     ["/guestbook/admin", mw.guestbookAdmin, createGuestbookAdminController(db, guestbookRelay)],
     ["/guestbook", mw.guestbook, createGuestbookController(db, guestbookRelay)],
+    ["/domains", mw.auth, createDomainController()], // OWNER only, checked in the controller
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)
     ["/debug", isPrd ? mw.auth : mw.std, createDebugController()],
   ];

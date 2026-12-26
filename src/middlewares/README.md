@@ -17,8 +17,8 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 ### RestRequestLogger
 
-- Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header). On `finish` it logs one line, `requestId METHOD path status [errorCode] Nms ip` (path without the query string; bodies are never logged), and sends it to Telegram. A failure in there is caught and logged.
-- Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/collect`, `/camera/device/register`) → none; public `/guestbook` requests alert only on 5xx. A subscription lookup failure sends nothing.
+- Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header). On `finish` it logs one line, `requestId METHOD path status [errorCode] Nms ip` (path without the query string; bodies are never logged), and sends it to Telegram. It also hands the request to `RequestLogStore` (the admin log search), with the user id and, for 4xx/5xx, the error text `ControllerResponse` left in `res.locals.errorDetail`. A failure in either is caught and logged.
+- Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/collect`, `/camera/device/register`) → none; public `/guestbook` requests alert only on 5xx; successful `/auth/admin/request-logs*` reads → none, and they are not stored either. A subscription lookup failure sends nothing.
 
 ### RequestHeaderFilter
 
@@ -65,6 +65,7 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `verifyEmailLimiter`     | 10 / 15 min    |                                                                                       |
 | `resendVerifyLimiter`    | 3 / 15 min     |                                                                                       |
 | `adminLimiter`           | 60 / 15 min    | auth + analytics admin                                                                |
+| `requestLogLimiter`      | 60 / 1 min     | per user, `GET /auth/admin/request-logs*`                                             |
 | `weddingRsvpLimiter`     | 10 / 15 min    |                                                                                       |
 | `houseViewLimiter`       | 60 / 1 min     |                                                                                       |
 | `analyticsLimiter`       | 120 / 1 min    |                                                                                       |
@@ -77,6 +78,7 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `guestbookCreateLimiter` | 10 / 1 h       | per user, `POST /guestbook/admin/events`                                              |
 | `sessionCheckLimiter`    | 60 / 1 min     | per user, `POST /auth/verification` with a signed session                             |
 | `guestbookTokenLimiter`  | 60 / 1 min     | keyed on the hashed `X-Guest-Token`                                                   |
+| `domainLimiter`          | 30 / 1 min     | per user, `/domains`                                                                  |
 
 Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs, limit })` is a small synchronous fixed-window counter with the same key (X-Real-IP, IPv6 /56, socket address): `allow(req)` counts the attempt and returns whether it is within the limit. Used for `/camera/ws/phone`: `CAMERA_PHONE_UPGRADE_LIMIT` 60 per `CAMERA_PHONE_UPGRADE_WINDOW_MS` 15 min → 429 on the upgrade before any DB lookup.
 

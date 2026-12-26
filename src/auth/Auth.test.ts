@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -14,6 +17,8 @@ import { sha256Hex } from "../utils/HashUtilities.js";
 import { Time } from "../constants/Time.js";
 import { signToken, verifyToken } from "../token/Token.service.js";
 import createAuthController from "./Auth.controller.js";
+import { logDay, RequestLogStore } from "../utils/logging/RequestLogStore.js";
+import { logger } from "../utils/logging/Logger.js";
 import {
   AuthRegistrationService,
   DEV_OTP_BYPASS_CODE,
@@ -56,6 +61,9 @@ const USER_TABLE = "tb_aa_auth_user";
 const PASSWORD = "Str0ng!pass";
 const SYSTEM = "fnd";
 const OWNER_ROLE = "SYSTEM_R5";
+/** The request log the admin routes read, in a throwaway folder. */
+const requestLogDir = mkdtempSync(join(tmpdir(), "qindom-auth-logs-"));
+const requestLogs = new RequestLogStore({ dir: requestLogDir });
 
 /** Minimal KnexSqlUtilities stand-in: equality WHERE, honours `columns`, keeps every write. */
 function fakeDb() {
@@ -149,7 +157,7 @@ before(async () => {
   const app = express();
   app.use(express.json());
   app.use(cookieParser());
-  app.use("/auth", createAuthController(db as never));
+  app.use("/auth", createAuthController(db as never, requestLogs));
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/auth`;
@@ -160,6 +168,7 @@ after(async () => {
   if (previousSecret === undefined) delete process.env.JWT_SECRET;
   else process.env.JWT_SECRET = previousSecret;
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  rmSync(requestLogDir, { recursive: true, force: true });
 });
 
 beforeEach(() => {
@@ -774,6 +783,8 @@ describe("/auth/admin (OWNER only)", () => {
     ["POST", "/admin/users/1/roles", { roles: [] }],
     ["GET", "/admin/telegram-log-subscriptions"],
     ["POST", "/admin/telegram-log-subscriptions/5/auth", { enabled: true }],
+    ["GET", "/admin/request-logs"],
+    ["GET", "/admin/request-logs/summary"],
   ];
 
   test("no cookie → 401; non-owner (incl. JWT-only owner) → 403", async () => {
@@ -851,6 +862,62 @@ describe("/auth/admin (OWNER only)", () => {
       assert.equal(res.json.data.message, "User not found");
     }
     assert.equal(deleted.roles, "[]");
+  });
+
+  test("role changes log who changed whom, from what to what", async (t) => {
+    const lines: string[] = [];
+    t.mock.method(logger, "info", (_tag: string, message: string) => lines.push(message));
+    const boss = activeUser("boss@example.com")!;
+    const target = await seedUser({ username: "audited", roles: JSON.stringify(["TRAVEL_R1"]) });
+    await post(`/admin/users/${target.id}/roles`, { roles: ["TRAVEL_R4"] }, ownerToken);
+    assert.deepEqual(lines, [`User ${boss.id} changed the roles of user ${target.id}: ["TRAVEL_R1"] -> ["TRAVEL_R4"]`]);
+  });
+
+  test("request logs: search and summary, never cached", async () => {
+    const t = Date.now();
+    const record = { t, method: "GET", path: "/x", ms: 1, ip: "1.2.3.4", errorCode: null };
+    await requestLogs.append({ ...record, id: "req_ok", status: 200 });
+    await requestLogs.append({ ...record, id: "req_bad", status: 500, error: "Boom at alice@example.com" });
+    const headers = { Cookie: `jwt_token=${ownerToken}` };
+
+    const res = await fetch(`${base}/admin/request-logs`, { headers });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const { data } = (await res.json()) as { data: { items: Row[]; nextCursor: string | null } };
+    assert.deepEqual(
+      data.items.map((item) => item.id),
+      ["req_bad"],
+    );
+    assert.equal(data.items[0].error, "Boom at a****@example.com");
+    assert.equal(data.nextCursor, null);
+
+    const all = await get("/admin/request-logs?status=all&q=REQ_OK&method=get", ownerToken);
+    assert.deepEqual(
+      all.json.data.items.map((item: Row) => item.id),
+      ["req_ok"],
+    );
+
+    const summary = await fetch(`${base}/admin/request-logs/summary`, { headers });
+    assert.equal(summary.headers.get("cache-control"), "no-store");
+    const { days } = ((await summary.json()) as { data: { days: Row[] } }).data;
+    assert.deepEqual(days, [{ date: logDay(t), total: 2, clientErrors: 0, serverErrors: 1 }]);
+  });
+
+  test("request logs: bad query parameters → 400", async () => {
+    for (const [query, code] of [
+      ["status=3xx", "invalid_request_status"],
+      ["date=yesterday", "invalid_request_date"],
+      ["cursor=../etc", "invalid_request_cursor"],
+      ["limit=0", "invalid_request_limit"],
+      ["limit=201", "invalid_request_limit"],
+      ["method=TRACE", "invalid_request_method"],
+      ["q=a&q=b", "invalid_request_q"],
+      [`q=${"a".repeat(201)}`, "invalid_request_q"],
+    ]) {
+      const res = await get(`/admin/request-logs?${query}`, ownerToken);
+      assert.equal(res.status, 400, query);
+      assert.equal(res.json.data.code, code, query);
+    }
   });
 
   test("telegram log subscriptions: list, and toggle with module / chat / enabled checks", async (t) => {

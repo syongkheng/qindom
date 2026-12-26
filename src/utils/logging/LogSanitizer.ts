@@ -90,9 +90,12 @@ function safeDecode(segment: string): string {
   }
 }
 
-/** A URL made safe to log: the query string is dropped, secret and card segments are masked. */
+/** Decoded %0A and friends must not start a new log line or hide text in a terminal. */
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+/** A URL made safe to log: the query string and control characters are dropped, secret and card segments are masked. */
 export function sanitizePath(url: string): string {
-  let path = safeDecode(url.split("?")[0]);
+  let path = safeDecode(url.split("?")[0]).replace(CONTROL_CHARACTERS, "");
   for (const pattern of SECRET_PATH_SEGMENTS) path = path.replace(pattern, `$1${REDACTED}`);
   path = path.replace(CARD_LABEL_SEGMENT, (_, prefix: string, value: string) => prefix + maskTail(value));
   return sanitizeText(path);

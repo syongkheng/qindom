@@ -12,6 +12,7 @@ import {
   AuthUserRolesBody,
   AuthVerifyEmailBody,
 } from "./Auth.types.js";
+import { RequestLogQuery, RequestLogStatus } from "../utils/logging/RequestLog.types.js";
 
 const OTP_REGEX = /^\d{6}$/;
 
@@ -156,4 +157,54 @@ export function validateUserRolesBody(body: Record<string, unknown>): AuthUserRo
 export function validateTelegramLogToggleBody(body: Record<string, unknown>): AuthTelegramLogToggleBody {
   V.requiredBoolean(body.enabled, "enabled");
   return { enabled: body.enabled as boolean };
+}
+
+// ── Request-log search (query string) ──────────────────────────
+
+const LOG_SEARCH_MAX_LENGTH = 200;
+const LOG_DEFAULT_LIMIT = 50;
+const LOG_MAX_LIMIT = 200;
+const LOG_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LOG_CURSOR = /^(\d{4}-\d{2}-\d{2}):(\d{1,9})$/;
+const LOG_METHODS = ["GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE"];
+
+/** A query parameter: absent or blank = not filtering; repeated (`?q=a&q=b`) or too long → 400. */
+function queryText(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Exceptions.InvalidRequest(field, "format");
+  if (value.length > LOG_SEARCH_MAX_LENGTH) throw new Exceptions.InvalidRequest(field, "limit");
+  return value.trim() || undefined;
+}
+
+export function validateRequestLogQuery(query: Record<string, unknown>): RequestLogQuery {
+  const q = queryText(query.q, "q");
+  const path = queryText(query.path, "path");
+  const method = queryText(query.method, "method")?.toUpperCase();
+  if (method && !LOG_METHODS.includes(method)) throw new Exceptions.InvalidRequest("method", "format");
+
+  const status = queryText(query.status, "status") ?? RequestLogStatus.ERRORS;
+  const statuses: string[] = Object.values(RequestLogStatus);
+  if (!statuses.includes(status)) throw new Exceptions.InvalidRequest("status", "format");
+
+  const date = queryText(query.date, "date");
+  if (date && !LOG_DATE.test(date)) throw new Exceptions.InvalidRequest("date", "format");
+
+  const rawCursor = queryText(query.cursor, "cursor");
+  const cursor = rawCursor ? LOG_CURSOR.exec(rawCursor) : null;
+  if (rawCursor && !cursor) throw new Exceptions.InvalidRequest("cursor", "format");
+
+  const limit = Number(queryText(query.limit, "limit") ?? LOG_DEFAULT_LIMIT);
+  if (!Number.isInteger(limit) || limit < 1 || limit > LOG_MAX_LIMIT) {
+    throw new Exceptions.InvalidRequest("limit", "format");
+  }
+
+  return {
+    q,
+    path,
+    method,
+    status: status as RequestLogStatus,
+    date,
+    cursor: cursor ? { date: cursor[1], line: Number(cursor[2]) } : undefined,
+    limit,
+  };
 }

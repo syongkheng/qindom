@@ -174,6 +174,25 @@ export const adminLimiter = limiter({
   message: "Too many admin requests. Please slow down.",
 });
 
+/**
+ * GET /auth/admin/request-logs*, per user (after MandatoryTokenFilter): searching as you type would use
+ * up `adminLimiter` in minutes.
+ */
+export const requestLogLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 60,
+  keyGenerator: (req: Request) => `request-log-user:${req.user?.id ?? "none"}`,
+  message: "Too many log searches. Please slow down.",
+});
+
+/** `/domains`, per user (after MandatoryTokenFilter): each request calls Vercel and Cloudflare. */
+export const domainLimiter = limiter({
+  windowMs: Time.MINUTE_MS,
+  limit: 30,
+  keyGenerator: (req: Request) => `domain-user:${req.user?.id ?? "none"}`,
+  message: "Too many domain requests. Please slow down.",
+});
+
 /** POST /wedding/rsvp: each submission sends up to 11 emails (submitter + 10 guests). */
 export const weddingRsvpLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,
