@@ -12,4 +12,6 @@ Manages who receives the backend's Telegram messages (request-log alerts, contac
 | `POST` | `/img/admin/add`    | JWT + SYSTEM_R5 | `{ telegramUserId }` | `{ added: true }` (idempotent; reactivates a removed admin)    |
 | `POST` | `/img/admin/remove` | JWT + SYSTEM_R5 | `{ telegramUserId }` | `{ removed: boolean }` (false = wasn't an active admin)        |
 
+`SYSTEM_R5` here also needs the admin step-up (`X-Admin-Step-Up`, see `auth/README.md`).
+
 The `/img` prefix is historical: the image store that lived there was removed.

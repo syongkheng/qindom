@@ -8,6 +8,7 @@ import {
   AuthPasswordUpdateBody,
   AuthPasswordValidateBody,
   AuthRegisterBody,
+  AuthStepUpVerifyBody,
   AuthTelegramLogToggleBody,
   AuthUserRolesBody,
   AuthVerifyEmailBody,
@@ -152,6 +153,12 @@ export function validateUserRolesBody(body: Record<string, unknown>): AuthUserRo
 
   if (!isValid) throw new Exceptions.InvalidRequest("roles", "format");
   return { roles: roles as string[] };
+}
+
+export function validateStepUpVerifyBody(body: Record<string, unknown>): AuthStepUpVerifyBody {
+  V.required(body.code, "code");
+  V.regex(body.code, OTP_REGEX, "code");
+  return { code: body.code as string };
 }
 
 export function validateTelegramLogToggleBody(body: Record<string, unknown>): AuthTelegramLogToggleBody {

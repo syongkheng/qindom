@@ -2,11 +2,13 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { AddressInfo } from "node:net";
 import express, { RequestHandler } from "express";
+import cookieParser from "cookie-parser";
 import { TgBotService, toTgAdminDto } from "./TgBot.service.js";
 import createTgBotController from "./TgBot.controller.js";
 import { validateAdminBody } from "./TgBot.validator.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
 import { Roles } from "../auth/Permission.js";
+import { signStepUpToken } from "../auth/AdminStepUp.js";
 
 type Row = Record<string, any>;
 
@@ -138,15 +140,19 @@ test("storeAdminChatId only updates an active admin", async () => {
 // ── HTTP ──
 
 async function startApp(roles: string[], rows: Row[] = []) {
+  process.env.JWT_SECRET = "test-secret";
   const { db } = fakeDb(rows);
   const app = express();
   app.use(express.json());
   // What MandatoryTokenFilter (JWT mount) would set.
   const fakeAuth: RequestHandler = (req, _res, next) => {
     (req as unknown as { user: unknown }).user = { id: 7, username: "u", roles };
+    // and the step-up the admin site sends (`AdminStepUp.test.ts` covers going without)
+    req.headers.cookie = "jwt_token=session";
+    req.headers["x-admin-step-up"] = signStepUpToken(7, "session");
     next();
   };
-  app.use("/img/admin", express.json(), fakeAuth, createTgBotController(db));
+  app.use("/img/admin", express.json(), fakeAuth, cookieParser(), createTgBotController(db));
   const server = app.listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
   after(() => server.close());

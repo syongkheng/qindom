@@ -1,7 +1,7 @@
 ## Debug Controller
 
 - Test-only endpoint for exercising the response/logging pipeline (log line, Telegram alert).
-- **Auth:** open in dev; in prd mounted behind `mw.auth` (JWT) and limited to `Roles.OWNER` (`SYSTEM_R5`).
+- **Auth:** open in dev; in prd mounted behind `mw.auth` (JWT) and limited to the OWNER with the admin step-up (`requireOwner`).
 
 ---
 

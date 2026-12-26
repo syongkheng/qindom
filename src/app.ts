@@ -81,9 +81,9 @@ export function createRoutes(
     // Owners first, so /guestbook/admin never falls into the public router
     ["/guestbook/admin", mw.guestbookAdmin, createGuestbookAdminController(db, guestbookRelay)],
     ["/guestbook", mw.guestbook, createGuestbookController(db, guestbookRelay)],
-    ["/domains", mw.auth, createDomainController()], // OWNER only, checked in the controller
+    ["/domains", mw.auth, createDomainController()], // OWNER + step-up, checked in the controller
     // Open in dev for curl testing; prd requires login (+ SYSTEM_R5, checked in the controller)
-    ["/debug", isPrd ? mw.auth : mw.std, createDebugController()],
+    ["/debug", isPrd ? mw.auth : mw.std, createDebugController(isPrd)],
   ];
 }
 

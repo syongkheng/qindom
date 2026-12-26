@@ -47,6 +47,10 @@ export interface AuthTelegramLogToggleBody {
   enabled: boolean;
 }
 
+export interface AuthStepUpVerifyBody {
+  code: string;
+}
+
 // ── Responses ──────────────────────────────────────────────────
 
 export interface AuthPreflightDto {
@@ -101,4 +105,16 @@ export interface AuthAdminUserDto {
   state: string;
   lastLoggedInDt: number | null;
   createdDt: number;
+}
+
+export interface AuthStepUpCodeSentDto {
+  sent: true;
+  resendInSeconds: number;
+}
+
+export interface AuthStepUpTokenDto {
+  /** Sent back as `X-Admin-Step-Up`. */
+  token: string;
+  /** Epoch ms. */
+  expiresAt: number;
 }

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { ResponseStatus } from "../models/responses/ControllerResponse.js";
-import { requireRole, route } from "../utils/RequestUtilities.js";
-import { Roles } from "../auth/Permission.js";
+import { route } from "../utils/RequestUtilities.js";
+import { requireOwner } from "../auth/AdminStepUp.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { IS_PRD } from "../config/env.js";
 import { DebugStatusDto } from "./Debug.types.js";
@@ -20,9 +20,9 @@ function simulateUnhandledFailure(): never {
 /**
  * Test-only endpoint for exercising the response/logging pipeline (log line,
  * Telegram alert). Open in dev; in prd it's mounted behind
- * MandatoryTokenFilter (see app.ts) and limited to OWNER.
+ * MandatoryTokenFilter (see app.ts) and limited to the OWNER with the step-up.
  */
-export default function createDebugController(): Router {
+export default function createDebugController(isPrd = IS_PRD): Router {
   const router = Router();
 
   // 500 goes through a real thrown Error → handleException (exception + stack);
@@ -30,7 +30,7 @@ export default function createDebugController(): Router {
   router.get(
     "/status/:code",
     route("DebugController.GET /status/:code", "Simulated failure", async (req, cr) => {
-      if (IS_PRD) requireRole(req, Roles.OWNER);
+      if (isPrd) requireOwner(req);
 
       const code = Number(req.params.code);
       if (!Number.isInteger(code) || code < MIN_STATUS || code > MAX_STATUS) {

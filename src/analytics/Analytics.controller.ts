@@ -1,9 +1,10 @@
 import { Router } from "express";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
-import { getUser, requireRole, route } from "../utils/RequestUtilities.js";
+import { getUser, route } from "../utils/RequestUtilities.js";
 import { MandatoryTokenFilter, OptionalTokenFilter } from "../middlewares/TokenFilter.js";
 import { adminLimiter, analyticsLimiter, analyticsReportLimiter } from "../middlewares/RateLimiter.js";
-import { Roles } from "../auth/Permission.js";
+import { userIsOwner } from "../auth/Permission.js";
+import { requireOwner } from "../auth/AdminStepUp.js";
 import { AnalyticsSystemService } from "./AnalyticsSystem.service.js";
 import { AnalyticsDashboardService } from "./AnalyticsDashboard.service.js";
 import { AnalyticsReportService } from "./AnalyticsReport.service.js";
@@ -55,15 +56,18 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
   router.get(
     "/systems",
     MandatoryTokenFilter,
-    route("AnalyticsController.GET /systems", "Failed to load analytics systems", async (req, cr) =>
-      cr.ok<AnalyticsSystemDto[]>(await access.visibleSystems(getUser(req))),
-    ),
+    route("AnalyticsController.GET /systems", "Failed to load analytics systems", async (req, cr) => {
+      // Anyone else still gets an empty list; the OWNER needs the step-up first.
+      if (userIsOwner(getUser(req))) requireOwner(req);
+      return cr.ok<AnalyticsSystemDto[]>(await access.visibleSystems(getUser(req)));
+    }),
   );
 
   router.get(
     "/systems/:key/summary",
     MandatoryTokenFilter,
     route("AnalyticsController.GET /systems/:key/summary", "Failed to load analytics", async (req, cr) => {
+      if (userIsOwner(getUser(req))) requireOwner(req);
       const system = await access.viewableSystem(getUser(req), String(req.params.key));
       const hours = parseSummaryHours(req.query.hours);
       return cr.ok<AnalyticsSummaryDto>(await dashboard.summary(system, hours));
@@ -95,7 +99,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     MandatoryTokenFilter,
     adminLimiter,
     route("AnalyticsController.POST /admin/systems/:key/read-key", "Failed to rotate read key", async (req, cr) => {
-      requireRole(req, Roles.OWNER);
+      requireOwner(req);
       return cr.ok<AnalyticsReadKeyDto>(await reports.rotateReadKey(String(req.params.key)));
     }),
   );
@@ -105,7 +109,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     MandatoryTokenFilter,
     adminLimiter,
     route("AnalyticsController.GET /admin/systems", "Failed to load analytics systems", async (req, cr) => {
-      requireRole(req, Roles.OWNER);
+      requireOwner(req);
       return cr.ok<AnalyticsSystemAdminDto[]>(await systems.listAdmin());
     }),
   );
@@ -115,7 +119,7 @@ export default function createAnalyticsController(db: KnexSqlUtilities): Router 
     MandatoryTokenFilter,
     adminLimiter,
     route("AnalyticsController.POST /admin/systems", "Failed to save analytics system", async (req, cr) => {
-      requireRole(req, Roles.OWNER);
+      requireOwner(req);
       await systems.upsert(validateSystemBody(req.body));
       return cr.ok<AnalyticsSystemAdminDto[]>(await systems.listAdmin());
     }),

@@ -5,6 +5,7 @@ import { MailOptions, MailerUtilities } from "../utils/MailerUtilities.js";
 
 const esc = MailerUtilities.escapeHtml;
 
+const ADMIN_CODE_SUBJECT = "Awense Admin code";
 const PASSWORD_CHANGED_SUBJECT = "Your Awense password has been changed";
 
 /** Registration / resend email. `code` is the plain 6-digit OTP (only its SHA-256 is stored). */
@@ -17,6 +18,21 @@ export function verificationCodeMail(to: string, username: string, code: string,
       <p>Your verification code is:</p>
       <h2 style="letter-spacing:0.2em;">${esc(code)}</h2>
       <p>This code expires in <strong>${ttlMinutes} minutes</strong>. Do not share it with anyone.</p>
+      <p>— no-reply</p>
+    `,
+  };
+}
+
+/** The second step into admin.awense.com. `code` is the plain 6-digit OTP (only its SHA-256 is kept). */
+export function adminStepUpCodeMail(to: string, code: string, ttlMinutes: number): MailOptions {
+  return {
+    to,
+    subject: ADMIN_CODE_SUBJECT,
+    html: `
+      <p>Your code to open Awense Admin is:</p>
+      <h2 style="letter-spacing:0.2em;">${esc(code)}</h2>
+      <p>This code expires in <strong>${ttlMinutes} minutes</strong>. Do not share it with anyone.</p>
+      <p>If you did not ask for it, change your password now.</p>
       <p>— no-reply</p>
     `,
   };

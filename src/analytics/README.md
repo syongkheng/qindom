@@ -91,9 +91,9 @@ The old loose ingest `POST /analytics` (no caller, no length caps) was removed (
 - `GET /analytics/systems` → `[{ key, displayName, breakpoints }]`: every active system for OWNER (SYSTEM_R5), `[]` for anyone else.
 - `GET /analytics/systems/:key/summary?hours=24` → `{ system, range: { from, to, bucket: "hour", hours }, views: { total, uniqueSessions, series[{ t, views, sessions }] }, breakpoints[{ key, label, views, sessions }], sizes[...], topPages[{ page, views }] }`. `hours` is lenient: missing/invalid → 24, clamped to 1–168. 403 `forbidden_access` for non-owners, unknown and disabled keys alike (keys can't be probed).
 
-## Owner administration (JWT + SYSTEM_R5, `adminLimiter` 60/15 min)
+## Owner administration (JWT + SYSTEM_R5 + step-up, `adminLimiter` 60/15 min)
 
-Non-owner → 403 `forbidden_access` ("Insufficient permissions"). POSTs need the CSRF header.
+Non-owner → 403 `forbidden_access` ("Insufficient permissions"). The OWNER needs the `X-Admin-Step-Up` token here and on both dashboard reads (403 `admin_step_up_required`, see `auth/README.md`). POSTs need the CSRF header.
 
 | Route                               | Body                                                                                                                                                                                                                                                   | Response                                                                       | Errors                                                  |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------- |

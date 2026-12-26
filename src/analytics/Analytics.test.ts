@@ -7,6 +7,7 @@ import express, { RequestHandler } from "express";
 import cookieParser from "cookie-parser";
 import tokenFilterDb from "../config/db/mysql.js";
 import { signToken } from "../token/Token.service.js";
+import { signStepUpToken } from "../auth/AdminStepUp.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
@@ -388,6 +389,8 @@ describe("HTTP /analytics", () => {
   const previousSecret = process.env.JWT_SECRET;
   let ownerSession = "";
   let viewerSession = "";
+  /** Session token → the step-up token earned in it. */
+  const stepUps = new Map<string, string>();
 
   function session(id: number, username: string, roles: string[]): string {
     const token = signToken({ id, username, system: "fnd", roles, lastLoggedInDt: 0 });
@@ -401,6 +404,7 @@ describe("HTTP /analytics", () => {
       token,
       record_status: RecordStatus.ACTIVE,
     });
+    stepUps.set(token, signStepUpToken(id, token));
     return token;
   }
 
@@ -417,6 +421,7 @@ describe("HTTP /analytics", () => {
       cookies.push(`csrf_token=${CSRF}`);
       headers["x-csrf-token"] = CSRF;
     }
+    if (opts.session) headers["x-admin-step-up"] = stepUps.get(opts.session)!;
     if (cookies.length) headers.cookie = cookies.join("; ");
     const res = await fetch(`${base}${path}`, {
       method,
