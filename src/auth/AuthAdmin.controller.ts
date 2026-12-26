@@ -4,6 +4,7 @@ import { MandatoryTokenFilter } from "../middlewares/TokenFilter.js";
 import {
   adminLimiter,
   requestLogLimiter,
+  resetStepUpRequestCount,
   stepUpRequestLimiter,
   stepUpVerifyLimiter,
 } from "../middlewares/RateLimiter.js";
@@ -70,7 +71,9 @@ export default function createAuthAdminController(
     route("AuthAdminController.POST /admin/step-up/verify", "Failed to check the code", async (req, cr) => {
       requireRole(req, Roles.OWNER);
       const { code } = validateStepUpVerifyBody(req.body);
-      return cr.ok<AuthStepUpTokenDto>(stepUp.verifyCode(getUser(req).id, req.cookies[JWT_COOKIE], code));
+      const earned = stepUp.verifyCode(getUser(req).id, req.cookies[JWT_COOKIE], code);
+      resetStepUpRequestCount(getUser(req).id);
+      return cr.ok<AuthStepUpTokenDto>(earned);
     }),
   );
 

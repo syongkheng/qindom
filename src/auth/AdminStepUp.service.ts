@@ -52,7 +52,7 @@ export class AdminStepUpService {
     this.now = now;
   }
 
-  /** Emails a new code, replacing any earlier one. A code that couldn't be sent is dropped at once. */
+  /** Emails a new code, replacing any earlier one. If it can't be sent, the earlier one stays as it was. */
   async requestCode(userId: number, sessionToken: string): Promise<AuthStepUpCodeSentDto> {
     const now = this.now();
     const previous = this.pending.get(userId);
@@ -71,7 +71,10 @@ export class AdminStepUpService {
     try {
       if (!this.devBypass) await this.mail(userId, code);
     } catch (error) {
-      if (this.pending.get(userId) === entry) this.pending.delete(userId);
+      if (this.pending.get(userId) === entry) {
+        if (previous) this.pending.set(userId, previous);
+        else this.pending.delete(userId);
+      }
       throw error;
     }
     return { sent: true, resendInSeconds: STEP_UP_COOLDOWN_MS / Time.SECOND_MS };

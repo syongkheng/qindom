@@ -279,7 +279,15 @@ describe("POST /auth/admin/step-up/*", () => {
     assert.deepEqual([res.status, res.data.code], [429, "too_many_requests"]);
   });
 
-  test("three codes in 15 minutes per user", async (t) => {
+  test("a used code resets the count and the cooldown, so reloading never locks the OWNER out", async () => {
+    const session = signIn(addUser("reloader", [Roles.OWNER]));
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await request(session)).status, 200, `code ${i + 1}`);
+      assert.equal((await verify(session, mailedCode())).status, 200, `use ${i + 1}`);
+    }
+  });
+
+  test("three unused codes in 15 minutes per user", async (t) => {
     const session = signIn(addUser("keen", [Roles.OWNER]));
     const start = Date.now();
     t.mock.timers.enable({ apis: ["Date"], now: start });
@@ -310,6 +318,20 @@ describe("AdminStepUpService", () => {
     assert.throws(() => service.verifyCode(user.id, "session-b", "424242"), failsWith("code_expired"));
     now += STEP_UP_CODE_TTL_MS + 1;
     assert.throws(() => service.verifyCode(user.id, "session-a", "424242"), failsWith("code_expired"));
+  });
+
+  test("a resend that fails to mail leaves the earlier code working, with no cooldown", async () => {
+    let next = "111222";
+    const service = new AdminStepUpService(fakeDb, { devBypass: false, generateCode: () => next, now: () => now });
+    await service.requestCode(user.id, "s");
+    now += STEP_UP_COOLDOWN_MS;
+    next = "333444";
+    failMail = true;
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(service.requestCode(user.id, "s"), failsWith("step_up_send_failed"));
+    }
+    assert.throws(() => service.verifyCode(user.id, "s", "333444"), failsWith("invalid_step_up_code"));
+    assert.equal(typeof service.verifyCode(user.id, "s", "111222").token, "string");
   });
 
   test("five wrong tries kill the code; a new one can be asked for after the cooldown", async () => {

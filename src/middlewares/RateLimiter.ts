@@ -197,14 +197,21 @@ export const domainLimiter = limiter({
   message: "Too many domain requests. Please slow down.",
 });
 
-/** POST /auth/admin/step-up/request, per user: only codes that were sent count. */
+const stepUpRequestKey = (userId: number | undefined) => `step-up-request-user:${userId ?? "none"}`;
+
+/** POST /auth/admin/step-up/request, per user: only codes that were sent and never used count. */
 export const stepUpRequestLimiter = limiter({
   windowMs: 15 * Time.MINUTE_MS,
   limit: 3,
   skipFailedRequests: true,
-  keyGenerator: (req: Request) => `step-up-request-user:${req.user?.id ?? "none"}`,
+  keyGenerator: (req: Request) => stepUpRequestKey(req.user?.id),
   message: "Too many codes requested. Please try again in 15 minutes.",
 });
+
+/** A code was used, so the owner isn't guessing or flooding the inbox: start the count again. */
+export function resetStepUpRequestCount(userId: number): void {
+  stepUpRequestLimiter.resetKey(stepUpRequestKey(userId));
+}
 
 /** POST /auth/admin/step-up/verify, per user: only failures count. */
 export const stepUpVerifyLimiter = limiter({
