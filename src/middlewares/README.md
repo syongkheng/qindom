@@ -78,6 +78,7 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `guestbookCreateLimiter` | 10 / 1 h       | per user, `POST /guestbook/admin/events`                                              |
 | `sessionCheckLimiter`    | 60 / 1 min     | per user, `POST /auth/verification` with a signed session                             |
 | `guestbookTokenLimiter`  | 60 / 1 min     | keyed on the hashed `X-Guest-Token`                                                   |
+| `domainLimiter`          | 30 / 1 min     | per user, `/domains`                                                                  |
 
 Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs, limit })` is a small synchronous fixed-window counter with the same key (X-Real-IP, IPv6 /56, socket address): `allow(req)` counts the attempt and returns whether it is within the limit. Used for `/camera/ws/phone`: `CAMERA_PHONE_UPGRADE_LIMIT` 60 per `CAMERA_PHONE_UPGRADE_WINDOW_MS` 15 min → 429 on the upgrade before any DB lookup.
 

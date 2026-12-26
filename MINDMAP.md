@@ -49,6 +49,7 @@ Express 5 + TypeScript + MySQL (db `wuxi`) via Knex. Native ESM (`"type": "modul
 | /wedding                               | std                                                                    | RSVP                                                                        |
 | /camera                                | std + per-route JWT                                                    | camera relay REST (register public + limited; claim/list/delete JWT)        |
 | /contact                               | public (`mw.contactPublic`: logger + RHF; `contactLimiter` 3/15min/IP) | fndom privacy-page contact form → Telegram                                  |
+| /domains                               | JWT (`mw.auth`), OWNER; `domainLimiter` 30/1min/user                   | awense.com subdomains (Vercel + Cloudflare)                                 |
 | /guestbook/admin                       | JWT (`mw.auth`), owner-scoped                                          | Digital guestbook owners                                                    |
 | /guestbook                             | public (`mw.guestbook`)                                                | Digital guestbook guests + LED wall                                         |
 | /camera/ws/phone, /camera/ws/dashboard | WebSocket upgrade (device token / cookie + Origin)                     | camera relay sockets                                                        |
@@ -85,6 +86,10 @@ Wedding digital guestbook: any signed-in user creates and owns their sessions (5
 - Owner (`mw.auth`, any role; someone else's id is 404): `GET|POST /admin/events`, `GET|POST /admin/events/:id`, `/:id/delete`, rotate join link / wall key, `/:id/guests|messages|export`, hide/unhide/delete messages, remove guests, `POST /:id/cue` (plays a wedding moment on open walls and phones; not stored).
 - WebSockets `/guestbook/ws/wall|phone` (`Guestbook.ws.ts`, in-memory `Guestbook.relay.ts`), auth by first message + Origin check. Camera and guestbook share one `upgrade` dispatcher (`utils/WebSocketUtilities.ts`).
 - DB: `tb_guestbook_event`, `tb_guestbook_guest`, `tb_guestbook_message` (migration `20261224000000`).
+
+### domain (`/domains`)
+
+- OWNER-only add / list / remove of awense.com subdomains: a domain on the Vercel project `fndom-fe` plus a DNS-only Cloudflare `CNAME`. No table. Env `VERCEL_TOKEN`, `CLOUDFLARE_DNS_TOKEN` (optional `VERCEL_PROJECT`, `VERCEL_TEAM_SLUG`); unset = "not configured". Locked names and ordering rules: `src/domain/README.md`.
 
 ## External services
 

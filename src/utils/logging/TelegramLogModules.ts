@@ -32,6 +32,7 @@ export const TELEGRAM_LOG_MODULES: TelegramLogModule[] = [
   { key: "camera", label: "Camera Relay", prefix: "/camera" },
   { key: "contact", label: "Contact Form", prefix: "/contact" },
   { key: "guestbook", label: "Digital Guestbook", prefix: "/guestbook" },
+  { key: "domains", label: "Domains", prefix: "/domains" },
   { key: "debug", label: "Debug (status-code test)", prefix: "/debug" },
 ];
 
