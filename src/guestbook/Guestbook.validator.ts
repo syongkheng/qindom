@@ -183,7 +183,8 @@ export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | 
   const { v, full, off, size, p, moment, evening, notes } = message;
   if (!isInteger(v, 1, SCENE_MAX_VERSION)) return null;
   for (const flag of [full, off, evening]) if (flag !== undefined && typeof flag !== "boolean") return null;
-  const frame: SceneFrame = { v: v as number, full: full === true, off: off === true };
+  const frame: SceneFrame = { v: v as number, full: full === true };
+  if (off !== undefined) frame.off = off as boolean;
 
   if (size !== undefined) {
     if (!isSize(size)) return null;

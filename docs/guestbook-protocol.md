@@ -118,7 +118,7 @@ Shapes:
 
 ### Wall
 
-Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen` is optional (1–64 of `A-Za-z0-9_-`), made once per page and sent again on every reconnect; see [Room view](#room-view). The server answers `{ "type": "snapshot", ...snapshot }`, then:
+Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen` is optional (1–64 of `A-Za-z0-9_-`), made once per page and sent again on every reconnect, and `"off": true` is added when the screen's room switch is off; see [Room view](#room-view). The server answers `{ "type": "snapshot", ...snapshot }`, then:
 
 | Message                                                          | Meaning                                        |
 | ---------------------------------------------------------------- | ---------------------------------------------- |
@@ -130,9 +130,9 @@ Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen
 | `{ type: "event_updated", title, tableCount, isOpen, isPaused }` |                                                |
 | `{ type: "action", guestId, action }`                            | see below                                      |
 | `{ type: "cue", cue }`                                           | the owner is playing a moment, see below       |
-| `{ type: "report", on }`                                         | start or stop sending `scene`, see Room view   |
+| `{ type: "report", on, lead }`                                   | whether to send `scene`, see Room view         |
 
-Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends nothing but `scene`, and that only once the server has asked for it.
+Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends nothing but `scene`: its switch when that changes, and the picture only once the server has asked for it.
 
 `action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`, `jump`. Positions live only on the wall. `jump` = one hop on the spot; a second one before landing is ignored. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
 
@@ -151,7 +151,9 @@ wall  -- scene -->  server  -- room -->  phones that are watching
       <-- report --          <-- watch --
 ```
 
-**The wall stays silent until it is asked.** It sends `scene` only after `{ "type": "report", "on": true }` on that connection, and stops at `on: false`. (A server without the room view never asks, and would close a wall that sent a large frame.) `on: true` is sent to one wall, the leader, while at least one phone is watching. Every `on: true` must be answered with a full frame.
+**The wall keeps its picture to itself until it is asked.** It sends one only after `{ "type": "report", "on": true }` on that connection, and stops at `on: false`. (A server without the room view never asks, and would close a wall that sent a large frame.) `on: true` is sent to one wall, the leader, while at least one phone is watching. Every `on: true` must be answered with a full frame. `lead` says whether phones follow this screen: one with its switch on and `lead: false` says so beside the switch. A wall is told when either changes (a wall that never hears otherwise leads), at most 4 times a second, and nothing more while it has over 64 KB unread; what stands then is sent afterwards.
+
+The switch: `"off": true` in `auth`, and `{ "type": "scene", "v": 1, "off": true|false }` whenever it changes, from any wall, asked or not. A frame with `off` says nothing else.
 
 Wall → server, up to 4 times a second and only when something changed, plus an empty `{ "type": "scene", "v": 1 }` every 5 s:
 
@@ -160,7 +162,6 @@ Wall → server, up to 4 times a second and only when something changed, plus an
   "type": "scene",
   "v": 1, // world geometry version (see below)
   "full": true, // every field below, every guest in p: replaces the picture
-  "off": true, // the screen's own switch is off: nothing else is needed
   "size": [1920, 1080], // the wall's size in CSS pixels, each 100..20000
   "p": [[7, 5012, 6300, 2500, 600]], // [guestId, x, y, hiMs?, hopMs?]: changed guests only
   "moment": ["kiss", 1200, 0], // [name or "", elapsedMs, catcher guestId or 0]
@@ -181,14 +182,14 @@ Server → phone:
 | `{ type: "room", v, size?, p?, moment?, evening?, notes? }`                | what changed; with nothing, a sign of life                                                                |
 | `{ type: "room_guest", guest }`                                            | joined, or changed their look                                                                             |
 | `{ type: "room_gone", guestId }`                                           | removed: drop them and their notes                                                                        |
-| `{ type: "room_off" }`                                                     | no screen, or its switch is off                                                                           |
+| `{ type: "room_off" }`                                                     | no screen with its switch on                                                                              |
 
 - Send `watch` with `on: true` while the view is on screen and visible, `on: false` when not, and again after every reconnect (`ready`). Times are what is left, or has passed, when sent.
 - Only visible messages with public text are ever in `notes`; while paused `notes` is empty. A removed guest or a hidden or deleted message leaves phones at once.
-- A phone gets a full picture at most once every 2 s (an extra one is delayed, not dropped), and scenes are forwarded at most 5 times a second.
+- A phone gets a full picture at most once every 2 s (an extra one is delayed, not dropped), and scenes are forwarded at most 5 times a second; what is held back goes as soon as that allows.
 - A phone with more than 64 KB waiting to be sent is skipped, then sent a full picture once it has drained; above 1 MB it is disconnected.
 - No `room` for 12 s means no picture: the phone shows its plain view. It may send `watch` on again, which also makes the server check on the leader.
-- **Leader**: the first wall to report. If it has been silent for more than 12 s the next wall is asked. A wall that reconnects with the `screen` id of the first one to report takes the lead back. A wall that says `off` stays leader, so its switch holds.
+- **Leader**: the first wall with its switch on. If it has been silent for more than 12 s the next such wall is asked. A wall that reconnects with the `screen` id of the first one to report takes the lead back. A leader switched off gives up the lead (and the right to take it back) to the next wall with its switch on; with none, phones get `room_off` and the first wall switched on or connecting leads. Switching on takes the lead from nobody.
 - **`v`** is bumped whenever the wall's world geometry changes (the same `tableCount` and `size` must give the same layout on both sides). A phone with another `v` shows its plain view. The server passes `v` through.
 - **Compatibility**: an old wall ignores `report`; an old phone never sends `watch`; an old server ignores `watch` and never asks a wall to report.
 

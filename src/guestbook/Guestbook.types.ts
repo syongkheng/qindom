@@ -43,7 +43,8 @@ export type RoomNote = [messageId: number, guestId: number, text: string, greeti
 export interface SceneFrame {
   v: number;
   full: boolean;
-  off: boolean;
+  /** Given only to say how the screen's own switch stands: nothing else in the frame counts then. */
+  off?: boolean;
   size?: [width: number, height: number];
   p?: ScenePosition[];
   moment?: SceneMoment;

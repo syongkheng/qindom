@@ -145,7 +145,7 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
       if (!event || ws.readyState !== WebSocket.OPEN) return null;
       // Registered before the snapshot is read, so no change falls between the two.
       const screenId = typeof auth.screen === "string" && SCREEN_ID_PATTERN.test(auth.screen) ? auth.screen : null;
-      const conn = relay.addWall(ws, event.id!, screenId);
+      const conn = relay.addWall(ws, event.id!, screenId, auth.off === true);
       if (!conn) return () => {};
       ws.on("close", () => relay.removeWall(conn));
       relay.sendSnapshot(conn, await service.wallSnapshot(event));

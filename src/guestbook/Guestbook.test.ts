@@ -30,6 +30,7 @@ import {
   validateMessageBody,
   parseSceneFrame,
 } from "./Guestbook.validator.js";
+import { REPORTS_PER_SECOND, SLOW_WALL_BYTES } from "./Guestbook.screen.js";
 import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import {
   MAX_GUESTBOOKS_EVER_PER_USER,
@@ -573,13 +574,19 @@ async function watching(guests = 2) {
 }
 
 /** A wall ready to be asked, with its own socket. */
-async function addScreen({ relay, service, event }: Awaited<ReturnType<typeof setup>>, screenId: string | null) {
+async function addScreen(
+  { relay, service, event }: Awaited<ReturnType<typeof setup>>,
+  screenId: string | null,
+  off = false,
+) {
   const wall = fakeSocket();
-  const conn = relay.addWall(wall.socket, event.id, screenId)!;
+  const conn = relay.addWall(wall.socket, event.id, screenId, off)!;
   relay.sendSnapshot(conn, await service.wall(event.wallKey));
-  const reports = () => wall.sent.filter((m) => m.type === "report").map((m) => m.on);
+  const told = () => wall.sent.filter((m) => m.type === "report");
+  const reports = () => told().map((m) => m.on);
+  const followed = () => told().at(-1)?.lead ?? true;
   const scene = (frame: object) => relay.onScene(conn, { type: "scene", v: 1, ...frame });
-  return { wall, conn, reports, scene };
+  return { wall, conn, reports, followed, scene };
 }
 
 const FULL_SCENE = { full: true, size: [1280, 720], p: [], moment: ["", 0, 0], evening: false, notes: [] };
@@ -683,6 +690,29 @@ describe("Guestbook room view", () => {
         [b, 18, 18],
       ],
     );
+  });
+
+  test("a change held back by the limit is sent once it allows, though the screen says no more", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const { relay, joined, phoneConn, scene, full, rooms, last, advance } = await watching();
+      const a = joined[0]!.guest.id;
+      relay.onWatch(phoneConn, true);
+      full();
+      advance(2000);
+      const before = rooms().length;
+      for (let i = 1; i <= 8; i++) scene({ p: [[a, i, i]] });
+      assert.equal(rooms().length - before, 5);
+      advance(999);
+      mock.timers.tick(999);
+      assert.equal(rooms().length - before, 5);
+      advance(1);
+      mock.timers.tick(1);
+      assert.equal(rooms().length - before, 6);
+      assert.deepEqual(last().p, [[a, 8, 8]]);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   test("a slow phone is skipped and then sent the whole picture; a stuck one is cut off", async () => {
@@ -823,35 +853,116 @@ describe("Guestbook room view", () => {
     assert.equal(rooms().at(-1).notes.length, 1);
   });
 
-  test("no screen, a screen switched off, and coming back", async () => {
+  test("no screen, and a screen that opens later", async () => {
     const context = await watching();
     const { relay, phoneConn, first, full, last, advance, wall } = context;
     relay.onWatch(phoneConn, true);
     full();
     advance(3000);
-    relay.onScene(first, { type: "scene", v: 1, off: true });
-    assert.deepEqual(last(), { type: "room_off" });
-    relay.onScene(first, { type: "scene", v: 1, p: [] });
-    assert.deepEqual(last(), { type: "room_off" });
-    // silent while switched off: no other screen takes over
-    const other = await addScreen(context, "other");
-    advance(60_000);
-    relay.onWatch(phoneConn, true);
-    assert.deepEqual(other.reports(), []);
-    assert.deepEqual(last(), { type: "room_off" });
-    full();
-    assert.equal(last().full, true);
-
-    relay.removeWall(other.conn);
     relay.removeWall(first);
     assert.deepEqual(last(), { type: "room_off" });
     assert.ok(wall.sent.length);
-    // a screen that opens later is asked at once
+    // it is asked at once
     const later = await addScreen(context, "later");
     assert.deepEqual(later.reports(), [true]);
-    advance(3000);
     later.scene(FULL_SCENE);
     assert.equal(last().full, true);
+  });
+
+  test("a screen switched off gives up the lead, and says who phones follow", async () => {
+    const context = await watching();
+    const { relay, phoneConn, first, full, last, advance, rooms, wall } = context;
+    const preview = () => wall.sent.filter((m) => m.type === "report");
+    const venue = await addScreen(context, "other");
+    // the screen that opened first leads, and the other is told that phones do not follow it
+    assert.equal(venue.followed(), false);
+    relay.onWatch(phoneConn, true);
+    full();
+    advance(3000);
+    venue.scene({ off: false });
+    assert.equal(venue.followed(), false, "switching on takes nothing over");
+
+    relay.onScene(first, { type: "scene", v: 1, off: true });
+    assert.deepEqual(preview().at(-1), { type: "report", on: false, lead: false });
+    assert.deepEqual(venue.wall.sent.at(-1), { type: "report", on: true, lead: true });
+    venue.scene(FULL_SCENE);
+    assert.equal(last().size[0], 1280);
+
+    // switched on again, it waits its turn
+    advance(3000);
+    relay.onScene(first, { type: "scene", v: 1, off: false });
+    assert.equal(venue.followed(), true);
+    assert.equal(preview().at(-1)!.lead, false);
+
+    // the last one switched off leaves the phones without a picture, said once
+    advance(3000);
+    venue.scene({ off: true });
+    assert.equal(preview().at(-1)!.lead, true);
+    relay.onScene(first, { type: "scene", v: 1, off: true });
+    assert.deepEqual(last(), { type: "room_off" });
+    const offs = rooms().filter((m) => m.type === "room_off").length;
+    advance(60_000);
+    for (let i = 0; i < 50; i++) venue.scene({ off: i % 2 === 0 });
+    assert.equal(rooms().filter((m) => m.type === "room_off").length, offs);
+    venue.scene({ off: false });
+    venue.scene(FULL_SCENE);
+    assert.equal(last().full, true);
+  });
+
+  test("a screen that connects switched off never leads, nor takes the lead back", async () => {
+    const context = await watching();
+    const { relay, phoneConn, first, full, last, advance } = context;
+    relay.onWatch(phoneConn, true);
+    full();
+    const off = await addScreen(context, "venue", true);
+    assert.equal(off.followed(), false);
+    assert.equal(off.reports().includes(true), false);
+    // the leader reconnecting with its switch off does not reclaim
+    relay.removeWall(first);
+    assert.deepEqual(last(), { type: "room_off" });
+    advance(3000);
+    const on = await addScreen(context, "other");
+    assert.deepEqual(on.reports(), [true]);
+  });
+
+  test("switching off and on cannot flood the phones or a screen that has stopped reading", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const { relay, phone, phoneConn, scene, full, rooms, wall, advance } = await watching();
+      relay.onWatch(phoneConn, true);
+      full();
+      advance(3000);
+      const reports = () => wall.sent.filter((m) => m.type === "report").length;
+      let before = reports();
+      const sent = rooms(phone).length;
+      for (let i = 0; i < 500; i++) {
+        relay.onWatch(phoneConn, false);
+        relay.onWatch(phoneConn, true);
+        scene({ off: true });
+        scene({ off: false });
+      }
+      assert.ok(reports() - before <= REPORTS_PER_SECOND, `${reports() - before} reports`);
+      assert.ok(rooms(phone).length - sent <= 1, `${rooms(phone).length - sent} room_off`);
+
+      let buffered = SLOW_WALL_BYTES + 1;
+      Object.defineProperty(wall.socket, "bufferedAmount", { get: () => buffered });
+      advance(5000);
+      before = reports();
+      for (let i = 0; i < 500; i++) {
+        relay.onWatch(phoneConn, false);
+        relay.onWatch(phoneConn, true);
+        advance(10);
+        mock.timers.tick(10);
+      }
+      assert.equal(reports(), before, "nothing more to a screen that is not reading");
+      buffered = 0;
+      advance(1000);
+      mock.timers.tick(1000);
+      assert.equal(reports(), before + 1, "and then how things stand, once");
+      assert.equal(wall.sent.at(-1).on, true);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   test("a silent leader is passed over, and takes the lead back when it reconnects", async () => {
@@ -861,17 +972,17 @@ describe("Guestbook room view", () => {
     const second = await addScreen(context, "second");
     relay.onWatch(phoneConn, true);
     full();
-    assert.deepEqual(second.reports(), []);
+    assert.deepEqual(second.reports(), [false]);
     // the other screen's frames don't count
     second.scene(FULL_SCENE);
     assert.equal(last().size[0], 1920);
 
     advance(12_000);
     relay.onWatch(phoneConn, true);
-    assert.deepEqual(second.reports(), []);
+    assert.deepEqual(second.reports(), [false]);
     advance(1);
     relay.onAction(phoneConn, "left");
-    assert.deepEqual(second.reports(), [true]);
+    assert.deepEqual(second.reports(), [false, true]);
     advance(2000);
     assert.deepEqual(reports(), [true, false]);
     second.scene(FULL_SCENE);
@@ -880,7 +991,32 @@ describe("Guestbook room view", () => {
     relay.removeWall(first);
     const back = await addScreen(context, "venue");
     assert.deepEqual(back.reports(), [true]);
-    assert.deepEqual(second.reports(), [true, false]);
+    assert.deepEqual(second.reports(), [false, true, false]);
+  });
+
+  test("a guest removed while another screen reads its snapshot is in no picture", async () => {
+    const context = await watching(3);
+    const { service, admin, relay, event, joined, phone, phoneConn, full, join, advance } = context;
+    const gone = joined[2]!.guest.id;
+    relay.onWatch(phoneConn, true);
+    full();
+    advance(3000);
+    const second = fakeSocket();
+    const conn = relay.addWall(second.socket, event.id, "second")!;
+    const stale = await service.wall(event.wallKey);
+    const from = phone.sent.length;
+    const late = await join("Late");
+    await admin.removeGuest(OWNER, event.id, gone);
+    // a phone asking now is owed a picture, built as soon as one may be
+    relay.onWatch(phoneConn, true);
+    relay.sendSnapshot(conn, stale);
+    full({ p: [] });
+    const after = phone.sent.slice(from);
+    const ghosts = after.filter(
+      (m) => m.guest?.id === gone || (m.guests as { id: number }[] | undefined)?.some((g) => g.id === gone),
+    );
+    assert.deepEqual(ghosts, []);
+    assert.ok(after.some((m) => m.type === "room_guest" && m.guest.id === late.guest.id));
   });
 
   test("a leader that drops is replaced at once, and a new wall key or deletion ends the room", async () => {
@@ -890,7 +1026,7 @@ describe("Guestbook room view", () => {
     relay.onWatch(phoneConn, true);
     full();
     relay.removeWall(first);
-    assert.deepEqual(second.reports(), [true]);
+    assert.deepEqual(second.reports(), [false, true]);
     relay.disconnectWalls(event.id);
     assert.deepEqual(last(), { type: "room_off" });
     relay.closeRoom(event.id);
@@ -1202,10 +1338,13 @@ describe("Guestbook HTTP + WebSockets", () => {
     );
     const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: "venue-1" });
     await wall.next("snapshot");
+    const preview = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, off: true });
+    assert.deepEqual(await preview.next("report"), { type: "report", on: false, lead: false });
+    preview.ws.terminate();
     const phone = await open(GUESTBOOK_WS_PHONE_PATH, { type: "auth", token: guestToken });
     await phone.next("ready");
     phone.ws.send(JSON.stringify({ type: "watch", on: true }));
-    assert.deepEqual(await wall.next("report"), { type: "report", on: true });
+    assert.deepEqual(await wall.next("report"), { type: "report", on: true, lead: true });
     wall.ws.send("not json");
     wall.ws.send(JSON.stringify({ type: "scene", v: 1, p: "bad" }));
     wall.ws.send(

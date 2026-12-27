@@ -73,13 +73,18 @@ export class GuestbookRelay {
   // ---- walls ----
 
   /** Null (and the socket closed) when there is no room for another screen. */
-  addWall(socket: GuestbookSocket, eventId: number, screenId: string | null = null): WallConnection | null {
+  addWall(
+    socket: GuestbookSocket,
+    eventId: number,
+    screenId: string | null = null,
+    off = false,
+  ): WallConnection | null {
     const room = this.rooms.get(eventId);
     if ((room?.walls.size ?? 0) >= MAX_WALLS_PER_ROOM || this.wallCount >= MAX_WALL_SOCKETS) {
       this.close(socket, GUESTBOOK_CLOSE_BUSY, "too many screens");
       return null;
     }
-    const conn: WallConnection = { socket, eventId, screenId, queue: [] };
+    const conn: WallConnection = { socket, eventId, screenId, off, queue: [] };
     this.room(eventId).walls.add(conn);
     this.wallCount++;
     return conn;
@@ -93,9 +98,12 @@ export class GuestbookRelay {
     const queued = conn.queue ?? [];
     for (const text of queued) this.send(conn.socket, text);
     conn.queue = null;
-    // the snapshot may be older than what was published meanwhile, so that is applied again
-    room.screen.addWall(conn, snapshot);
-    for (const text of queued) room.screen.apply(JSON.parse(text));
+    // the snapshot may be older than what was published meanwhile, so that goes with it
+    room.screen.addWall(
+      conn,
+      snapshot,
+      queued.map((text) => JSON.parse(text)),
+    );
   }
 
   removeWall(conn: WallConnection): void {

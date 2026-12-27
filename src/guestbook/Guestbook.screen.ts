@@ -27,6 +27,9 @@ export const FAN_OUT_PER_SECOND = 5;
 /** Above this a phone is skipped until it has drained; above the next it is disconnected. */
 export const SLOW_PHONE_BYTES = 64 * 1024;
 export const STUCK_PHONE_BYTES = 1024 * 1024;
+/** A screen is told no more than this, however often phones and switches change. */
+export const REPORTS_PER_SECOND = 4;
+export const SLOW_WALL_BYTES = 64 * 1024;
 
 export interface ScreenSocket {
   readonly bufferedAmount: number;
@@ -38,13 +41,21 @@ export interface ScreenWall {
   socket: ScreenSocket;
   /** Made by the wall page, so that it can take the lead back after a drop. */
   screenId: string | null;
+  /** How its own switch stood when it connected. */
+  off?: boolean;
 }
 
 interface WallState {
-  /** Asked to report, and not told to stop since. */
+  /** To report, or not: what it should have been told. */
   asked: boolean;
+  /** To be told again even if nothing has changed: it owes a full picture. */
+  owed: boolean;
+  /** What it was last told. */
+  told: { on: boolean; lead: boolean };
+  sentAt: number[];
+  timer?: NodeJS.Timeout;
   heardAt: number;
-  /** Its own switch is off. */
+  /** Its own switch is off: it never leads. */
   off: boolean;
 }
 
@@ -54,6 +65,8 @@ interface Watcher {
   needsFull: boolean;
   /** Skipped for being slow, so not to be sent anything until its buffer is empty. */
   slow: boolean;
+  /** Has been sent a picture, and not told since that there is none. */
+  shown: boolean;
   timer?: NodeJS.Timeout;
 }
 
@@ -95,6 +108,7 @@ export class GuestbookScreen {
   private readonly fullSentAt = new WeakMap<ScreenSocket, number>();
   private pending: Delta | null = null;
   private flushes: number[] = [];
+  private flushTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly isPaused: () => boolean,
@@ -104,16 +118,26 @@ export class GuestbookScreen {
 
   // ---- the guestbook ----
 
-  /** A wall whose snapshot has just been sent: it can be asked to report. */
-  addWall(wall: ScreenWall, snapshot: GuestbookWallDto): void {
-    this.seed(snapshot);
-    this.walls.set(wall, { asked: false, heardAt: 0, off: false });
-    if (wall.screenId && wall.screenId === this.firstId && this.leader !== wall) this.lead(wall);
-    else if (!this.leader) this.lead(wall);
+  /**
+   * A wall whose snapshot has just been sent: it can be asked to report. `since` is what was published
+   * while the snapshot was read.
+   */
+  addWall(wall: ScreenWall, snapshot: GuestbookWallDto, since: { type: string }[] = []): void {
+    // with a screen here already the cache is current, and this snapshot may be older than it
+    const first = !this.walls.size;
+    if (first) this.seed(snapshot);
+    const told = { on: false, lead: true };
+    const off = wall.off === true;
+    this.walls.set(wall, { asked: false, owed: false, told, sentAt: [], heardAt: 0, off });
+    if (first) for (const message of since) this.apply(message);
+    const reclaims = !!wall.screenId && wall.screenId === this.firstId && this.leader !== wall;
+    if (!off && (reclaims || !this.leader)) this.lead(wall);
     else this.check();
+    this.settle();
   }
 
   removeWall(wall: ScreenWall): void {
+    clearTimeout(this.walls.get(wall)?.timer);
     if (!this.walls.delete(wall)) return;
     if (!this.walls.size) {
       // nothing keeps the cache current without a screen: the next one seeds it again
@@ -128,7 +152,7 @@ export class GuestbookScreen {
     if (this.leader !== wall) return;
     this.leader = null;
     this.forgetPicture();
-    this.lead(this.walls.keys().next().value!);
+    this.handOver(this.switchedOn()[0]);
   }
 
   /** A change published to the walls. */
@@ -191,23 +215,20 @@ export class GuestbookScreen {
 
   // ---- the walls ----
 
-  /** A `scene` message. Only the leader's count; a bad one is ignored and the wall kept. */
+  /**
+   * A `scene` message. Any wall may say how its switch stands; the rest count only from the leader. A
+   * bad one is ignored and the wall kept.
+   */
   scene(wall: ScreenWall, message: Record<string, unknown>): void {
     const state = this.walls.get(wall);
-    if (!state || wall !== this.leader || !state.asked) return this.check();
+    if (!state) return;
     const frame = parseSceneFrame(message);
-    if (!frame) return;
+    if (!frame) return this.check();
+    if (frame.off !== undefined) return this.switched(wall, state, frame.off);
+    if (wall !== this.leader || !state.asked) return this.check();
     state.heardAt = this.now();
     this.firstId ??= wall.screenId;
 
-    if (frame.off) {
-      state.off = true;
-      this.forgetPicture();
-      this.tellAll({ type: "room_off" });
-      return;
-    }
-    if (frame.full) state.off = false;
-    if (state.off) return;
     if (frame.full) return this.replace(frame);
     // nothing to add to: the full frame that was asked for has not come yet
     if (!this.picture) return;
@@ -218,19 +239,53 @@ export class GuestbookScreen {
   check(): void {
     const leader = this.leader;
     const state = leader && this.walls.get(leader);
-    if (!leader || !state?.asked || state.off || this.now() - state.heardAt <= LEADER_SILENT_MS) return;
-    const walls = [...this.walls.keys()];
+    if (!leader || !state?.asked || this.now() - state.heardAt <= LEADER_SILENT_MS) return;
+    const walls = this.switchedOn();
     const next = walls[(walls.indexOf(leader) + 1) % walls.length]!;
     this.forgetPicture();
     if (next === leader) this.ask(leader, true);
     else this.lead(next);
   }
 
+  private switchedOn(): ScreenWall[] {
+    return [...this.walls].filter(([, state]) => !state.off).map(([wall]) => wall);
+  }
+
+  /** A screen switched off gives up the lead, so that another can take it. */
+  private switched(wall: ScreenWall, state: WallState, off: boolean): void {
+    if (state.off === off) return;
+    state.off = off;
+    if (!off) {
+      if (!this.leader) this.lead(wall);
+      return;
+    }
+    if (this.leader !== wall) return;
+    // nor does it take the lead back when it reconnects
+    this.firstId = null;
+    state.asked = false;
+    this.leader = null;
+    this.forgetPicture();
+    this.handOver(this.switchedOn()[0]);
+  }
+
+  /** The lead has been left: to `next`, or to nobody, and the phones are told. */
+  private handOver(next: ScreenWall | undefined): void {
+    if (next) return this.lead(next);
+    for (const watcher of this.watchers.values()) {
+      if (!watcher.shown) continue;
+      watcher.shown = false;
+      this.tell(watcher, JSON.stringify({ type: "room_off" }));
+    }
+    this.settle();
+  }
+
   private lead(wall: ScreenWall): void {
-    if (this.leader) this.ask(this.leader, false);
+    const old = this.leader && this.walls.get(this.leader);
+    if (old) old.asked = false;
     this.leader = wall;
     this.forgetPicture();
     if (this.watchers.size) this.ask(wall, true);
+    this.settle();
   }
 
   private ask(wall: ScreenWall, on: boolean): void {
@@ -239,9 +294,42 @@ export class GuestbookScreen {
     state.asked = on;
     if (on) {
       state.heardAt = this.now();
-      state.off = false;
+      state.owed = true;
     }
-    this.send(wall.socket, JSON.stringify({ type: "report", on }));
+    this.report(wall, state);
+  }
+
+  /** Tells every screen whose place has changed. */
+  private settle(): void {
+    for (const [wall, state] of this.walls) this.report(wall, state);
+  }
+
+  /**
+   * Brings a screen up to date: whether to report, and whether phones follow it. Never more than a few
+   * a second, and nothing more to one that is not reading; what it should know then follows later.
+   */
+  private report(wall: ScreenWall, state: WallState): void {
+    if (state.timer) return;
+    const lead = wall === this.leader;
+    const { asked: on, told } = state;
+    if (lead === told.lead && on === told.on && !(on && state.owed)) return;
+    const now = this.now();
+    state.sentAt = state.sentAt.filter((at) => now - at < Time.SECOND_MS);
+    const full = state.sentAt.length >= REPORTS_PER_SECOND;
+    if (full || wall.socket.bufferedAmount > SLOW_WALL_BYTES) {
+      state.timer = setTimeout(
+        () => {
+          state.timer = undefined;
+          this.report(wall, state);
+        },
+        full ? state.sentAt[0]! + Time.SECOND_MS - now : Time.SECOND_MS,
+      ).unref();
+      return;
+    }
+    state.sentAt.push(now);
+    state.told = { on, lead };
+    state.owed = false;
+    this.send(wall.socket, JSON.stringify({ type: "report", on, lead }));
   }
 
   private replace({ v, size, p = [], moment = ["", 0, 0], evening = false, notes = [] }: SceneFrame): void {
@@ -309,14 +397,12 @@ export class GuestbookScreen {
   watch(socket: ScreenSocket, on: boolean): void {
     if (!on) return this.unwatch(socket);
     let watcher = this.watchers.get(socket);
-    if (!watcher) this.watchers.set(socket, (watcher = { socket, needsFull: true, slow: false }));
+    if (!watcher) this.watchers.set(socket, (watcher = { socket, needsFull: true, slow: false, shown: false }));
     // asking again means it has not heard from us: send it the whole picture
     watcher.needsFull = true;
     if (!this.leader) return this.tell(watcher, JSON.stringify({ type: "room_off" }));
     this.check();
-    const state = this.walls.get(this.leader!)!;
-    if (!state.asked) this.ask(this.leader!, true);
-    else if (state.off) this.tell(watcher, JSON.stringify({ type: "room_off" }));
+    if (!this.walls.get(this.leader!)!.asked) this.ask(this.leader!, true);
     else this.flush(watcher);
   }
 
@@ -333,7 +419,9 @@ export class GuestbookScreen {
   }
 
   dispose(): void {
+    clearTimeout(this.flushTimer);
     for (const watcher of this.watchers.values()) clearTimeout(watcher.timer);
+    for (const state of this.walls.values()) clearTimeout(state.timer);
     this.watchers.clear();
   }
 
@@ -343,19 +431,32 @@ export class GuestbookScreen {
     for (const watcher of this.watchers.values()) watcher.needsFull = true;
   }
 
-  /** At most `FAN_OUT_PER_SECOND` times a second; what comes faster goes out with the next. */
+  /** At most `FAN_OUT_PER_SECOND` times a second; what comes faster goes out as soon as it may. */
   private fanOut(delta: Delta): void {
     const waiting = this.pending;
     if (waiting) {
       for (const [id, position] of delta.spots) waiting.spots.set(id, position);
       this.pending = { ...waiting, ...delta, spots: waiting.spots, notes: waiting.notes || delta.notes };
     } else this.pending = delta;
+    this.forward();
+  }
 
+  private forward(): void {
+    if (!this.pending || !this.picture) return;
     const now = this.now();
     this.flushes = this.flushes.filter((at) => now - at < Time.SECOND_MS);
-    if (this.flushes.length >= FAN_OUT_PER_SECOND) return;
+    if (this.flushes.length >= FAN_OUT_PER_SECOND) {
+      this.flushTimer ??= setTimeout(
+        () => {
+          this.flushTimer = undefined;
+          this.forward();
+        },
+        this.flushes[0]! + Time.SECOND_MS - now,
+      ).unref();
+      return;
+    }
     this.flushes.push(now);
-    const { size, spots, moment, evening, notes } = this.pending!;
+    const { size, spots, moment, evening, notes } = this.pending;
     this.pending = null;
     this.tellCurrent({
       type: "room",
@@ -413,6 +514,7 @@ export class GuestbookScreen {
       return;
     }
     watcher.needsFull = watcher.slow = false;
+    watcher.shown = true;
     this.fullSentAt.set(socket, this.now());
     this.send(socket, JSON.stringify(this.full(this.picture)));
   }
