@@ -28,6 +28,7 @@ import {
   validateCueBody,
   validateJoinBody,
   validateMessageBody,
+  parseSceneFrame,
 } from "./Guestbook.validator.js";
 import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import {
@@ -542,6 +543,372 @@ describe("Guestbook moments", () => {
   });
 });
 
+/** A phone watching the room view, and what the wall does for it. */
+async function watching(guests = 2) {
+  const context = await setup();
+  const { relay, event, join } = context;
+  const joined = [];
+  for (let i = 0; i < guests; i++) joined.push(await join(`Guest ${i + 1}`));
+  // the screen from `setup` makes way for one with a screen id, as the wall page has
+  for (const conn of (relay as any).rooms.get(event.id).walls) relay.removeWall(conn);
+  const wall = fakeSocket();
+  const first = relay.addWall(wall.socket, event.id, "venue")!;
+  relay.sendSnapshot(first, await context.service.wall(event.wallKey));
+  const phone = fakeSocket();
+  const phoneConn = relay.addPhone(phone.socket, event.id, joined[0]!.guest.id)!;
+  const scene = (frame: object) => relay.onScene(first, { type: "scene", v: 1, ...frame });
+  const full = (frame: object = {}) =>
+    scene({
+      full: true,
+      size: [1920, 1080],
+      p: joined.map(({ guest }, i) => [guest.id, 1000 * (i + 1), 5000]),
+      moment: ["", 0, 0],
+      evening: false,
+      notes: [],
+      ...frame,
+    });
+  const rooms = (socket = phone) => socket.sent.filter((m) => m.type.startsWith("room"));
+  const last = (socket = phone) => rooms(socket).at(-1);
+  return { ...context, joined, wall, first, phone, phoneConn, scene, full, rooms, last };
+}
+
+/** A wall ready to be asked, with its own socket. */
+async function addScreen({ relay, service, event }: Awaited<ReturnType<typeof setup>>, screenId: string | null) {
+  const wall = fakeSocket();
+  const conn = relay.addWall(wall.socket, event.id, screenId)!;
+  relay.sendSnapshot(conn, await service.wall(event.wallKey));
+  const reports = () => wall.sent.filter((m) => m.type === "report").map((m) => m.on);
+  const scene = (frame: object) => relay.onScene(conn, { type: "scene", v: 1, ...frame });
+  return { wall, conn, reports, scene };
+}
+
+const FULL_SCENE = { full: true, size: [1280, 720], p: [], moment: ["", 0, 0], evening: false, notes: [] };
+
+describe("Guestbook room view", () => {
+  test("a wall is asked to report only while a phone is watching", async () => {
+    const { relay, wall, phoneConn } = await watching();
+    const reports = () => wall.sent.filter((m) => m.type === "report").map((m) => m.on);
+    assert.deepEqual(reports(), []);
+    relay.onWatch(phoneConn, true);
+    assert.deepEqual(reports(), [true]);
+    relay.onWatch(phoneConn, "yes");
+    relay.onWatch(phoneConn, true);
+    assert.deepEqual(reports(), [true]);
+    relay.onWatch(phoneConn, false);
+    assert.deepEqual(reports(), [true, false]);
+    relay.onWatch(phoneConn, true);
+    relay.removePhone(phoneConn);
+    assert.deepEqual(reports(), [true, false, true, false]);
+  });
+
+  test("a full picture, then only what changed, with the words added by the server", async () => {
+    const { service, relay, joined, phone, phoneConn, scene, full, last, advance } = await watching();
+    const [a, b] = joined.map((j) => j.guest.id);
+    await service.postMessage(joined[0]!.guestToken, { publicText: "Congrats", privateText: SECRET_NOTE });
+    relay.onWatch(phoneConn, true);
+    // nothing to add to yet
+    scene({ p: [[a, 1, 1]] });
+    assert.equal(last(phone), undefined);
+    full({ notes: [[1, 0, 9000]], moment: ["kiss", 500, 0] });
+    assert.deepEqual(last(phone), {
+      type: "room",
+      full: true,
+      v: 1,
+      size: [1920, 1080],
+      guests: joined.map((j) => j.guest),
+      p: [
+        [a, 1000, 5000],
+        [b, 2000, 5000],
+      ],
+      moment: ["kiss", 500, 0],
+      evening: false,
+      notes: [[1, a, "Congrats", 0, 9000]],
+    });
+    advance(300);
+    scene({ p: [[b, 2300, 5000, 2500]] });
+    assert.deepEqual(last(phone), { type: "room", v: 1, p: [[b, 2300, 5000, 2500]] });
+    advance(300);
+    scene({});
+    assert.deepEqual(last(phone), { type: "room", v: 1 });
+  });
+
+  test("a late phone is told what is left of each thing, and gets one full picture per 2 s", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const context = await watching();
+      const { service, relay, joined, phone, phoneConn, full, rooms, last, advance, event } = context;
+      const a = joined[0]!.guest.id;
+      await service.postMessage(joined[0]!.guestToken, { publicText: "Congrats", privateText: null });
+      relay.onWatch(phoneConn, true);
+      full({ p: [[a, 1, 2, 2500, 600]], notes: [[1, 1, 9000]], moment: ["cake", 1000, 0], evening: true });
+      advance(700);
+
+      const late = fakeSocket();
+      relay.onWatch(relay.addPhone(late.socket, event.id, joined[1]!.guest.id)!, true);
+      const picture = last(late);
+      assert.equal(picture.full, true);
+      assert.deepEqual(picture.p, [[a, 1, 2, 1800]]);
+      assert.deepEqual(picture.moment, ["cake", 1700, 0]);
+      assert.equal(picture.evening, true);
+      assert.deepEqual(picture.notes, [[1, a, "Congrats", 1, 8300]]);
+
+      // asking again at once: the extra one is held back, not dropped
+      advance(100);
+      relay.onWatch(phoneConn, true);
+      assert.equal(rooms(phone).filter((m) => m.full).length, 1);
+      advance(1200);
+      mock.timers.tick(1200);
+      assert.equal(rooms(phone).filter((m) => m.full).length, 2);
+      assert.equal(last(phone).full, true);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  test("scenes are forwarded at most 5 times a second, and what comes faster is not lost", async () => {
+    const { relay, joined, phoneConn, scene, full, rooms, last, advance } = await watching();
+    const [a, b] = joined.map((j) => j.guest.id);
+    relay.onWatch(phoneConn, true);
+    full();
+    advance(2000);
+    const before = rooms().length;
+    for (let i = 0; i < 20; i++) scene({ p: [[i % 2 ? a : b, i, i]] });
+    assert.equal(rooms().length - before, 5);
+    advance(1000);
+    scene({});
+    assert.deepEqual(
+      last().p.sort((x: number[], y: number[]) => x[0]! - y[0]!),
+      [
+        [a, 19, 19],
+        [b, 18, 18],
+      ],
+    );
+  });
+
+  test("a slow phone is skipped and then sent the whole picture; a stuck one is cut off", async () => {
+    const { relay, joined, phone, phoneConn, scene, full, rooms, last, advance } = await watching();
+    const a = joined[0]!.guest.id;
+    let buffered = 0;
+    let terminated = 0;
+    Object.defineProperty(phone.socket, "bufferedAmount", { get: () => buffered });
+    phone.socket.terminate = () => void terminated++;
+    relay.onWatch(phoneConn, true);
+    full();
+    advance(3000);
+    buffered = 65 * 1024;
+    const before = rooms().length;
+    scene({ p: [[a, 3, 3]] });
+    buffered = 10;
+    scene({ p: [[a, 4, 4]] });
+    assert.equal(rooms().length, before, "not until it has drained");
+    buffered = 0;
+    advance(3000);
+    scene({ p: [[a, 5, 5]] });
+    assert.equal(last().full, true);
+    assert.deepEqual(last().p[0], [a, 5, 5]);
+    buffered = 1024 * 1024 + 1;
+    scene({ p: [[a, 6, 6]] });
+    assert.equal(terminated, 1);
+  });
+
+  test("bad frames are ignored and the wall is kept", async () => {
+    const { relay, wall, joined, phoneConn, scene, full, rooms, last, advance } = await watching();
+    const a = joined[0]!.guest.id;
+    relay.onWatch(phoneConn, true);
+    full();
+    advance(3000);
+    const before = rooms().length;
+    for (const bad of [
+      { v: 0 },
+      { v: "1" },
+      { full: 1 },
+      { full: true },
+      { size: [99, 500] },
+      { size: [500, 20_001] },
+      { size: [500] },
+      { p: {} },
+      { p: [[a, -1, 0]] },
+      { p: [[a, 0, 10_000]] },
+      { p: [[a, 0.5, 0]] },
+      { p: [[a, 0, 0, Infinity]] },
+      { p: [[a, 0]] },
+      { p: Array(501).fill([a, 0, 0]) },
+      { moment: ["stop", 0, 0] },
+      { moment: ["lights", 0, 0] },
+      { moment: ["party", 0, 0] },
+      { moment: ["kiss", -1, 0] },
+      { evening: "yes" },
+      { notes: [[1, 2, 0]] },
+      { notes: Array(11).fill([1, 0, 0]) },
+    ]) {
+      scene(bad);
+      assert.equal(rooms().length, before, JSON.stringify(bad).slice(0, 80));
+    }
+    assert.deepEqual(wall.closed, []);
+    // unknown ids are left out of a good frame
+    scene({ p: [[999, 1, 1]], moment: ["bouquet", 0, 999], notes: [[999, 0, 500]] });
+    assert.deepEqual(last(), { type: "room", v: 1, moment: ["bouquet", 0, 999], notes: [] });
+    assert.equal(parseSceneFrame({ type: "scene", v: 2, p: [[1, 0, 9999, 1, 2]] })!.v, 2);
+  });
+
+  test("no private, hidden or removed thing is ever in a phone's frame", async () => {
+    const context = await watching(3);
+    const { service, admin, relay, event, joined, phone, phoneConn, full, rooms, advance } = context;
+    const [a, b, c] = joined.map((j) => j.guest.id);
+    await service.postMessage(joined[0]!.guestToken, { publicText: "Seen", privateText: SECRET_NOTE });
+    await service.postMessage(joined[1]!.guestToken, { publicText: "To be hidden", privateText: SECRET_NOTE });
+    await service.postMessage(joined[2]!.guestToken, { publicText: "Gone with them", privateText: SECRET_NOTE });
+    await service.postMessage(joined[0]!.guestToken, { publicText: null, privateText: SECRET_NOTE });
+    relay.onWatch(phoneConn, true);
+    const notes = [
+      [1, 0, 9000],
+      [2, 0, 9000],
+      [3, 0, 9000],
+      [4, 0, 9000],
+    ];
+    full({ notes });
+    assert.deepEqual(
+      phone.sent.at(-1).notes.map((n: unknown[]) => n[2]),
+      ["Seen", "To be hidden", "Gone with them"],
+    );
+
+    advance(3000);
+    let from = rooms().length;
+    await admin.setHidden(OWNER, event.id, 2, true);
+    assert.deepEqual(
+      rooms()
+        .at(-1)
+        .notes.map((n: unknown[]) => n[0]),
+      [1, 3],
+    );
+    assert.ok(!JSON.stringify(rooms().slice(from)).includes("To be hidden"));
+    from = rooms().length;
+    await admin.removeGuest(OWNER, event.id, c);
+    assert.ok(rooms().some((m) => m.type === "room_gone" && m.guestId === c));
+    // the wall has not caught up yet and still names them
+    full({ notes });
+    advance(3000);
+    const late = fakeSocket();
+    relay.onWatch(relay.addPhone(late.socket, event.id, b)!, true);
+
+    const since = JSON.stringify([rooms().slice(from), late.sent]);
+    for (const secret of [SECRET_NOTE, "privateText", "To be hidden", "Gone with them", "Guest 3"]) {
+      assert.ok(!since.includes(secret), secret);
+    }
+    assert.ok(since.includes("Seen"));
+    assert.ok(!JSON.stringify(phone.sent).includes(SECRET_NOTE));
+    assert.deepEqual(
+      late.sent.at(-1).guests.map((g: { id: number }) => g.id),
+      [a, b],
+    );
+  });
+
+  test("new looks and new guests reach the phones; while paused there are no notes", async () => {
+    const { service, admin, relay, event, join, joined, phoneConn, full, rooms, last, advance } = await watching();
+    await service.postMessage(joined[0]!.guestToken, { publicText: "Hello", privateText: null });
+    relay.onWatch(phoneConn, true);
+    full({ notes: [[1, 0, 9000]] });
+    advance(3000);
+    const newcomer = await join("Late");
+    assert.deepEqual(last(), { type: "room_guest", guest: newcomer.guest });
+    await service.updateAvatar(newcomer.guestToken, { avatar: validateAvatar({ ...AVATAR, hair: "bun" }) });
+    assert.equal(last().guest.avatar.hair, "bun");
+
+    await admin.update(OWNER, event.id, { isPaused: true });
+    assert.deepEqual(last(), { type: "room", v: 1, notes: [] });
+    full({ notes: [[1, 0, 9000]] });
+    assert.deepEqual(last().notes, []);
+    advance(3000);
+    await admin.update(OWNER, event.id, { isPaused: false });
+    assert.equal(rooms().at(-1).notes.length, 1);
+  });
+
+  test("no screen, a screen switched off, and coming back", async () => {
+    const context = await watching();
+    const { relay, phoneConn, first, full, last, advance, wall } = context;
+    relay.onWatch(phoneConn, true);
+    full();
+    advance(3000);
+    relay.onScene(first, { type: "scene", v: 1, off: true });
+    assert.deepEqual(last(), { type: "room_off" });
+    relay.onScene(first, { type: "scene", v: 1, p: [] });
+    assert.deepEqual(last(), { type: "room_off" });
+    // silent while switched off: no other screen takes over
+    const other = await addScreen(context, "other");
+    advance(60_000);
+    relay.onWatch(phoneConn, true);
+    assert.deepEqual(other.reports(), []);
+    assert.deepEqual(last(), { type: "room_off" });
+    full();
+    assert.equal(last().full, true);
+
+    relay.removeWall(other.conn);
+    relay.removeWall(first);
+    assert.deepEqual(last(), { type: "room_off" });
+    assert.ok(wall.sent.length);
+    // a screen that opens later is asked at once
+    const later = await addScreen(context, "later");
+    assert.deepEqual(later.reports(), [true]);
+    advance(3000);
+    later.scene(FULL_SCENE);
+    assert.equal(last().full, true);
+  });
+
+  test("a silent leader is passed over, and takes the lead back when it reconnects", async () => {
+    const context = await watching();
+    const { relay, phoneConn, first, full, last, advance, wall } = context;
+    const reports = () => wall.sent.filter((m) => m.type === "report").map((m) => m.on);
+    const second = await addScreen(context, "second");
+    relay.onWatch(phoneConn, true);
+    full();
+    assert.deepEqual(second.reports(), []);
+    // the other screen's frames don't count
+    second.scene(FULL_SCENE);
+    assert.equal(last().size[0], 1920);
+
+    advance(12_000);
+    relay.onWatch(phoneConn, true);
+    assert.deepEqual(second.reports(), []);
+    advance(1);
+    relay.onAction(phoneConn, "left");
+    assert.deepEqual(second.reports(), [true]);
+    advance(2000);
+    assert.deepEqual(reports(), [true, false]);
+    second.scene(FULL_SCENE);
+    assert.equal(last().size[0], 1280);
+
+    relay.removeWall(first);
+    const back = await addScreen(context, "venue");
+    assert.deepEqual(back.reports(), [true]);
+    assert.deepEqual(second.reports(), [true, false]);
+  });
+
+  test("a leader that drops is replaced at once, and a new wall key or deletion ends the room", async () => {
+    const context = await watching();
+    const { relay, event, phone, phoneConn, first, full, last } = context;
+    const second = await addScreen(context, null);
+    relay.onWatch(phoneConn, true);
+    full();
+    relay.removeWall(first);
+    assert.deepEqual(second.reports(), [true]);
+    relay.disconnectWalls(event.id);
+    assert.deepEqual(last(), { type: "room_off" });
+    relay.closeRoom(event.id);
+    assert.deepEqual(phone.closed, [4401]);
+    assert.equal(relay.roomCount, 0);
+  });
+
+  test("a phone that opens a newer socket stops counting as a watcher", async () => {
+    const { relay, event, joined, wall, phoneConn } = await watching();
+    relay.onWatch(phoneConn, true);
+    relay.addPhone(fakeSocket().socket, event.id, joined[0]!.guest.id);
+    assert.deepEqual(
+      wall.sent.filter((m) => m.type === "report").map((m) => m.on),
+      [true, false],
+    );
+  });
+});
+
 describe("Guestbook relay memory", () => {
   test("rooms exist only while connected, screens are capped, and pause survives an empty room", () => {
     const relay = new GuestbookRelay();
@@ -820,6 +1187,46 @@ describe("Guestbook HTTP + WebSockets", () => {
     assert.equal(await early.closed, 4401);
     wall.ws.terminate();
     phone.ws.terminate();
+  });
+
+  test("room view over sockets: the wall may send large frames, a phone may not", async () => {
+    // a guestbook of its own: the shared one already has a screen on it
+    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
+      title: "Room",
+      tableCount: 2,
+      isOpen: true,
+    });
+    const { guestToken, guest } = await context.service.join(
+      event.joinToken,
+      validateJoinBody({ nickname: "Watcher", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
+    );
+    const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: "venue-1" });
+    await wall.next("snapshot");
+    const phone = await open(GUESTBOOK_WS_PHONE_PATH, { type: "auth", token: guestToken });
+    await phone.next("ready");
+    phone.ws.send(JSON.stringify({ type: "watch", on: true }));
+    assert.deepEqual(await wall.next("report"), { type: "report", on: true });
+    wall.ws.send("not json");
+    wall.ws.send(JSON.stringify({ type: "scene", v: 1, p: "bad" }));
+    wall.ws.send(
+      JSON.stringify({
+        type: "scene",
+        v: 1,
+        full: true,
+        size: [1920, 1080],
+        p: Array(500).fill([guest.id, 5000, 5000]),
+        padding: "x".repeat(20_000),
+      }),
+    );
+    const picture = await phone.next("room");
+    assert.equal(picture.full, true);
+    assert.deepEqual(picture.p, [[guest.id, 5000, 5000]]);
+    assert.equal(wall.ws.readyState, WebSocket.OPEN);
+
+    phone.ws.send(JSON.stringify({ type: "watch", on: true, padding: "x".repeat(1100) }));
+    assert.equal(await phone.closed, 1009);
+    wall.ws.send(JSON.stringify({ padding: "x".repeat(65 * 1024) }));
+    assert.equal(await wall.closed, 1009);
   });
 
   test("shared dispatcher: foreign origin 403, unknown path 404", async () => {

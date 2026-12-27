@@ -26,6 +26,31 @@ export const GUESTBOOK_CUES = [
 ] as const;
 export type GuestbookCue = (typeof GUESTBOOK_CUES)[number];
 
+/** The cues that play out as a moment with the couple: all but the lights and stop. */
+export type GuestbookMoment = Exclude<GuestbookCue, "lights" | "stop">;
+
+// ── Room view (see docs/guestbook-protocol.md) ──
+
+/** `x` and `y` in ten-thousandths of the floor; the times are what is left of a wave and a hop. */
+export type ScenePosition = [guestId: number, x: number, y: number, hiMs?: number, hopMs?: number];
+/** `name` is "" between moments; `catcherId` is 0 when nobody is to catch anything. */
+export type SceneMoment = [name: GuestbookMoment | "", elapsedMs: number, catcherId: number];
+export type SceneNote = [messageId: number, greeting: 0 | 1, remainingMs: number];
+/** A note as a phone gets it: the server adds who said it and the words. */
+export type RoomNote = [messageId: number, guestId: number, text: string, greeting: 0 | 1, remainingMs: number];
+
+/** What a wall reports, once validated. */
+export interface SceneFrame {
+  v: number;
+  full: boolean;
+  off: boolean;
+  size?: [width: number, height: number];
+  p?: ScenePosition[];
+  moment?: SceneMoment;
+  evening?: boolean;
+  notes?: SceneNote[];
+}
+
 // ── Request bodies ──
 
 export interface GuestbookJoinBody {

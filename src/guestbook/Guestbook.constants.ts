@@ -19,6 +19,19 @@ export const PRIVATE_TEXT_MAX_LENGTH = 500;
 /** Guests send a nickname, an avatar and short messages; the owner a few settings. */
 export const GUESTBOOK_BODY_LIMIT = "8kb";
 
+// Room view (the guest's phone following the big screen). Keep in sync with docs/guestbook-protocol.md.
+/** A wall's frames: a full one with every guest is about 20 KB. */
+export const WALL_MAX_PAYLOAD_BYTES = 64 * 1024;
+export const SCREEN_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const SCENE_MIN_SIZE = 100;
+export const SCENE_MAX_SIZE = 20_000;
+export const SCENE_MAX_COORDINATE = 9999;
+/** Longer than any wave, hop or note, and than any moment. */
+export const SCENE_MAX_REMAINING_MS = 60_000;
+export const SCENE_MAX_ELAPSED_MS = 10 * 60_000;
+export const SCENE_MAX_NOTES = 10;
+export const SCENE_MAX_VERSION = 1000;
+
 /** Join token and wall key: 24 random bytes as 48 hex chars (hex, because the column collation ignores case). */
 export const SECRET_BYTES = 24;
 export const SECRET_PATTERN = /^[a-f0-9]{48}$/;
