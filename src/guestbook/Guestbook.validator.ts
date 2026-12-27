@@ -84,6 +84,7 @@ export function validateJoinBody(body: Record<string, unknown> = {}): GuestbookJ
   return {
     nickname: requiredField(body.nickname, "nickname", NICKNAME_MAX_LENGTH),
     avatar: validateAvatar(body.avatar),
+    consentVersion: body.consentVersion,
   };
 }
 

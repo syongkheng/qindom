@@ -15,6 +15,9 @@ export interface ITB_AA_AUTH_USER {
   roles: string; // JSON-encoded string[] e.g. '["SYSTEM_R5","TRAVEL_R3"]'
   username_system?: string;
   state: UserState;
+  /** When they agreed to the privacy policy (Unix ms) and its version; null = no consent on record. */
+  consent_dt?: number | null;
+  consent_version?: string | null;
   last_logged_in_dt: number | null; // null until the first login
   token?: string | null;
   /** LONGBLOB: written as a data-URL string, read back as a Buffer. */

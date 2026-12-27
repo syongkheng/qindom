@@ -27,6 +27,7 @@ export function renderContactMessage(body: ContactMessageBody, receivedAt = new 
     "",
     `✉️ Reply to: <code>${escapeTelegramHtml(body.email)}</code>`,
     `🕒 ${escapeTelegramHtml(when)} (Singapore)`,
+    `✅ Consented: version ${escapeTelegramHtml(body.consentVersion)}`,
     "",
     escapeTelegramHtml(body.message),
   ].join("\n");

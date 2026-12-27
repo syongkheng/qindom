@@ -31,6 +31,8 @@ export type GuestbookCue = (typeof GUESTBOOK_CUES)[number];
 export interface GuestbookJoinBody {
   nickname: string;
   avatar: GuestbookAvatar;
+  /** As sent: only checked when a new guest is made, not when a phone gets its own back. */
+  consentVersion?: unknown;
 }
 
 export interface GuestbookAvatarBody {

@@ -7,6 +7,7 @@ import { AnalyticsSystemService } from "../analytics/AnalyticsSystem.service.js"
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { CONTACT_EMAIL_MAX_LENGTH } from "./Contact.validator.js";
 import assert from "node:assert/strict";
+import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import { ContactService, isSpam, renderContactMessage } from "./Contact.service.js";
 import { CONTACT_MESSAGE_MAX_LENGTH, validateContactBody } from "./Contact.validator.js";
 import { clearTelegramLogSubscriptionCaches } from "../utils/logging/TelegramLogSubscriptionService.js";
@@ -40,7 +41,12 @@ beforeEach(() => {
   process.env.AWENSE_CDN_TELEGRAM_BOT_TOKEN = "test-token";
 });
 
-const valid = { email: "visitor@example.com", message: "Hello\nthere", website: "" };
+const valid = {
+  email: "visitor@example.com",
+  message: "Hello\nthere",
+  website: "",
+  consentVersion: PRIVACY_POLICY_VERSION,
+};
 const chatsDb = (...chatIds: number[]) =>
   ({ raw: async () => chatIds.map((id) => ({ telegram_user_id: id, telegram_chat_id: id })) }) as never;
 
@@ -52,10 +58,12 @@ const rejectsField = (body: Record<string, unknown>, field: string) =>
   );
 
 test("accepts a valid message; trims email and message; honeypot defaults to empty", () => {
-  assert.deepEqual(validateContactBody({ email: " visitor@example.com ", message: " Hi " }), {
+  const body = { email: " visitor@example.com ", message: " Hi ", consentVersion: PRIVACY_POLICY_VERSION };
+  assert.deepEqual(validateContactBody(body), {
     email: "visitor@example.com",
     message: "Hi",
     website: "",
+    consentVersion: PRIVACY_POLICY_VERSION,
   });
 });
 
@@ -69,6 +77,13 @@ test("requires a well-formed email and a message within the cap", () => {
   rejectsField({ ...valid, website: "😀".repeat(201) }, "website");
 });
 
+test("needs consent to the privacy policy, and says in the Telegram text which version", () => {
+  for (const consentVersion of [undefined, "", true, "2020-01-01", "2999-01-01", "2026-12-32"]) {
+    assert.throws(() => validateContactBody({ ...valid, consentVersion }), { code: "consent_required" });
+  }
+  assert.ok(renderContactMessage(validateContactBody(valid)).includes(`Consented: version ${PRIVACY_POLICY_VERSION}`));
+});
+
 test("honeypot marks spam", () => {
   assert.equal(isSpam(validateContactBody({ ...valid, website: "http://spam" })), true);
   assert.equal(isSpam(validateContactBody({ ...valid, website: "   " })), false);
@@ -76,7 +91,7 @@ test("honeypot marks spam", () => {
 
 test("the Telegram text escapes the visitor's input", () => {
   const text = renderContactMessage(
-    validateContactBody({ email: "a<b>@example.com", message: "<script>x</script> & co" }),
+    validateContactBody({ ...valid, email: "a<b>@example.com", message: "<script>x</script> & co" }),
     new Date(0),
   );
   assert.ok(!text.includes("<script>"));

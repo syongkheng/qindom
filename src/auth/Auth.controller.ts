@@ -20,6 +20,7 @@ import { AuthSessionService } from "./AuthSession.service.js";
 import createAuthAdminController from "./AuthAdmin.controller.js";
 import type { RequestLogStore } from "../utils/logging/RequestLogStore.js";
 import {
+  validateConsentBody,
   validateEmailBody,
   validateLoginBody,
   validatePasswordUpdateBody,
@@ -28,6 +29,7 @@ import {
   validateVerifyEmailBody,
 } from "./Auth.validator.js";
 import {
+  AuthConsentDto,
   AuthLoggedOutDto,
   AuthPasswordValidityDto,
   AuthPreflightDto,
@@ -115,8 +117,20 @@ export default function createAuthController(db: KnexSqlUtilities, requestLogs?:
     sessionCheckLimiter,
     MandatoryTokenFilter,
     route("AuthController.POST /verification", "Failed to verify token", async (req, cr) => {
-      const { username, roles } = getUser(req);
-      return cr.ok<AuthVerificationDto>({ username, roles, exist: true });
+      const { id, username, roles } = getUser(req);
+      const consented = await sessions.hasConsented(id);
+      return cr.ok<AuthVerificationDto>({ username, roles, consented, exist: true });
+    }),
+  );
+
+  // Records the session user's agreement to the privacy policy (accounts from before it was recorded).
+  router.post(
+    "/consent",
+    MandatoryTokenFilter,
+    route("AuthController.POST /consent", "Failed to record your consent", async (req, cr) => {
+      const body = validateConsentBody(req.body);
+      await sessions.recordConsent(getUser(req).id, body);
+      return cr.ok<AuthConsentDto>({ consented: true });
     }),
   );
 

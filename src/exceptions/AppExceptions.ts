@@ -82,6 +82,12 @@ export class StepUpNoEmailException extends BaseException {
   }
 }
 
+export class ConsentRequiredException extends BaseException {
+  constructor() {
+    super("consent_required", "Please agree to the privacy policy to continue.", 400);
+  }
+}
+
 // ── 401 Unauthorized ────────────────────────────────────────────
 
 export class UnauthorizedAccessException extends BaseException {
@@ -211,6 +217,7 @@ export class StepUpSendFailedException extends BaseException {
 export const Exceptions = {
   InvalidRequest: InvalidRequestException,
   WeakPassword: WeakPasswordException,
+  ConsentRequired: ConsentRequiredException,
   VerifyCodeExpired: VerifyCodeExpiredException,
   UnauthorizedAccess: UnauthorizedAccessException,
   InvalidLoginCredentials: InvalidLoginCredentialsException,

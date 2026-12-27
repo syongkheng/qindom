@@ -1,8 +1,10 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
+import { requireConsent } from "../utils/ConsentUtilities.js";
 import { TELEGRAM_LOG_MODULE_KEYS } from "../utils/logging/TelegramLogModules.js";
 import { isValidRole } from "./Permission.js";
 import {
+  AuthConsentBody,
   AuthEmailBody,
   AuthLoginBody,
   AuthPasswordUpdateBody,
@@ -104,7 +106,11 @@ export function validateRegisterBody(body: Record<string, unknown>): AuthRegiste
   const isAllowedSystem = REGISTER_SYSTEMS.includes(system);
 
   if (!isAllowedSystem) throw new Exceptions.InvalidRequest("system", "format");
-  return { username, email, password, system };
+  return { username, email, password, system, consentVersion: requireConsent(body.consentVersion) };
+}
+
+export function validateConsentBody(body: Record<string, unknown>): AuthConsentBody {
+  return { consentVersion: requireConsent(body.consentVersion) };
 }
 
 export function validateVerifyEmailBody(body: Record<string, unknown>): AuthVerifyEmailBody {

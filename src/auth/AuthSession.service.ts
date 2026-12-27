@@ -10,6 +10,7 @@ import { signToken, verifyToken } from "../token/Token.service.js";
 import { parseRoles } from "./Permission.js";
 import { passwordChangedMail } from "./Auth.emailTemplate.js";
 import {
+  AuthConsentBody,
   AuthIssuedSession,
   AuthLoginBody,
   AuthPasswordUpdateBody,
@@ -22,7 +23,7 @@ export const AA_AUTH_USER_TABLE = "tb_aa_auth_user";
 export const BCRYPT_SALT_ROUNDS = 10;
 
 /** Columns `issueSession` needs. */
-export const SESSION_COLUMNS = ["id", "username", "system", "roles", "last_logged_in_dt"] as const;
+export const SESSION_COLUMNS = ["id", "username", "system", "roles", "last_logged_in_dt", "consent_dt"] as const;
 const LOGIN_COLUMNS = [...SESSION_COLUMNS, "password", "email_verified"];
 const PASSWORD_UPDATE_COLUMNS = [...SESSION_COLUMNS, "password", "email"];
 
@@ -71,7 +72,26 @@ export class AuthSessionService {
       { id: user.id, record_status: RecordStatus.ACTIVE },
       { token, last_logged_in_dt: Date.now(), state: UserState.ACTIVE },
     );
-    return { token, session: { username: user.username, roles } };
+    return { token, session: { username: user.username, roles, consented: user.consent_dt != null } };
+  }
+
+  async hasConsented(userId: number): Promise<boolean> {
+    const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
+      { id: userId, record_status: RecordStatus.ACTIVE },
+      ["consent_dt"],
+    );
+    return user?.consent_dt != null;
+  }
+
+  /** For accounts made before consent was recorded. The first record stays: a repeat changes nothing. */
+  async recordConsent(userId: number, { consentVersion }: AuthConsentBody): Promise<void> {
+    if (await this.hasConsented(userId)) return;
+    await this.db.update<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
+      { id: userId, record_status: RecordStatus.ACTIVE },
+      { consent_dt: Date.now(), consent_version: consentVersion },
+    );
   }
 
   /**

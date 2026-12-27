@@ -23,6 +23,12 @@ export interface AuthLoginBody extends AuthEmailBody {
 
 export interface AuthRegisterBody extends AuthLoginBody {
   username: string;
+  /** Privacy policy version the person agreed to. */
+  consentVersion: string;
+}
+
+export interface AuthConsentBody {
+  consentVersion: string;
 }
 
 export interface AuthVerifyEmailBody extends AuthLoginBody {
@@ -67,6 +73,8 @@ export interface AuthRegisteredDto {
 export interface AuthSessionDto {
   username: string;
   roles: string[];
+  /** Whether the account has agreed to the privacy policy; false → fndom asks once. */
+  consented: boolean;
 }
 
 /** Service result for a new session: the controller sets `token` as a cookie and returns only `session`. */
@@ -81,6 +89,10 @@ export interface AuthVerificationDto extends AuthSessionDto {
 
 export interface AuthVerifyCodeSentDto {
   sent: true;
+}
+
+export interface AuthConsentDto {
+  consented: true;
 }
 
 export interface AuthLoggedOutDto {
