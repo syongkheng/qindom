@@ -6,6 +6,7 @@ import { createUpgradeLimiter, UpgradeLimiter } from "../middlewares/RateLimiter
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { logger } from "../utils/logging/Logger.js";
 import { HttpStatus, registerUpgradeRoutes, rejectUpgrade, toBuffer } from "../utils/WebSocketUtilities.js";
+import { SCREEN_ID_PATTERN, WALL_MAX_PAYLOAD_BYTES } from "./Guestbook.constants.js";
 import { GUESTBOOK_CLOSE_UNAUTHORISED, GuestbookRelay } from "./Guestbook.relay.js";
 import type { GuestbookService } from "./Guestbook.service.js";
 
@@ -16,8 +17,8 @@ const LOG_TAG = "guestbook";
 /** Under nginx's 60 s proxy_read_timeout and Cloudflare's 100 s idle limit. */
 const HEARTBEAT_MS = 25 * Time.SECOND_MS;
 const AUTH_TIMEOUT_MS = 5 * Time.SECOND_MS;
-/** Clients only send tiny JSON; anything larger closes the socket (1009). */
-const MAX_PAYLOAD_BYTES = 1024;
+/** Phones only send tiny JSON; anything larger closes the socket (1009). Walls have their own limit. */
+const PHONE_MAX_PAYLOAD_BYTES = 1024;
 /** Generous: every phone at the venue shares one IP and reconnects when its screen wakes. */
 export const GUESTBOOK_UPGRADE_LIMIT = 1200;
 const CLOSE_INTERNAL_ERROR = 1011;
@@ -55,13 +56,20 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
   const { service, relay, allowedOrigins } = deps;
   const limiter =
     deps.upgradeLimiter ?? createUpgradeLimiter({ windowMs: Time.MINUTE_MS, limit: GUESTBOOK_UPGRADE_LIMIT });
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_PAYLOAD_BYTES });
   const logError = (what: string, err: unknown) => logger.error(LOG_TAG, `${what} failed: ${toMessage(err)}`);
-  wss.on("error", (err) => logError("WebSocket server", err));
+  const socketServer = (maxPayload: number) => {
+    const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload });
+    wss.on("error", (err) => logError("WebSocket server", err));
+    return wss;
+  };
+  // two, so that the walls' larger frames don't raise the limit for every phone
+  const phoneServer = socketServer(PHONE_MAX_PAYLOAD_BYTES);
+  const wallServer = socketServer(WALL_MAX_PAYLOAD_BYTES);
+  const servers = [phoneServer, wallServer];
 
   const alive = new WeakMap<WebSocket, boolean>();
   const heartbeat = setInterval(() => {
-    for (const ws of wss.clients) {
+    for (const ws of servers.flatMap((wss) => [...wss.clients])) {
       try {
         if (alive.get(ws) === false) ws.terminate();
         else {
@@ -127,6 +135,7 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
       ws.on("close", () => relay.removePhone(conn));
       return (message) => {
         if (message.type === "action") relay.onAction(conn, message.action);
+        else if (message.type === "watch") relay.onWatch(conn, message.on);
       };
     });
 
@@ -135,31 +144,38 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
       const event = await service.authenticateWall(auth.key);
       if (!event || ws.readyState !== WebSocket.OPEN) return null;
       // Registered before the snapshot is read, so no change falls between the two.
-      const conn = relay.addWall(ws, event.id!);
+      const screenId = typeof auth.screen === "string" && SCREEN_ID_PATTERN.test(auth.screen) ? auth.screen : null;
+      const conn = relay.addWall(ws, event.id!, screenId, auth.off === true);
       if (!conn) return () => {};
       ws.on("close", () => relay.removeWall(conn));
       relay.sendSnapshot(conn, await service.wallSnapshot(event));
-      return () => {}; // walls only listen
+      return (message) => {
+        if (message.type === "scene") relay.onScene(conn, message);
+      };
     });
 
-  const handle = (onSocket: (ws: WebSocket) => void) => (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (!limiter.allow(req)) return rejectUpgrade(socket, HttpStatus.TOO_MANY_REQUESTS);
-    const origin = req.headers.origin;
-    if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(socket, HttpStatus.FORBIDDEN);
-    wss.handleUpgrade(req, socket, head, onSocket);
-  };
+  const handle =
+    (wss: WebSocketServer, onSocket: (ws: WebSocket) => void) =>
+    (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (!limiter.allow(req)) return rejectUpgrade(socket, HttpStatus.TOO_MANY_REQUESTS);
+      const origin = req.headers.origin;
+      if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(socket, HttpStatus.FORBIDDEN);
+      wss.handleUpgrade(req, socket, head, onSocket);
+    };
 
   const unregister = registerUpgradeRoutes(server, {
-    [GUESTBOOK_WS_PHONE_PATH]: handle(onPhone),
-    [GUESTBOOK_WS_WALL_PATH]: handle(onWall),
+    [GUESTBOOK_WS_PHONE_PATH]: handle(phoneServer, onPhone),
+    [GUESTBOOK_WS_WALL_PATH]: handle(wallServer, onWall),
   });
 
   return {
     close() {
       clearInterval(heartbeat);
       unregister();
-      for (const ws of wss.clients) ws.terminate();
-      wss.close();
+      for (const wss of servers) {
+        for (const ws of wss.clients) ws.terminate();
+        wss.close();
+      }
     },
   };
 }

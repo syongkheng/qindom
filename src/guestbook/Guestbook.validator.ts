@@ -4,10 +4,18 @@ import {
   AVATAR_COLOURS,
   AVATAR_PARTS,
   COLOUR_PATTERN,
+  MAX_GUESTS_TOTAL,
   MAX_TABLE_COUNT,
   NICKNAME_MAX_LENGTH,
   PRIVATE_TEXT_MAX_LENGTH,
   PUBLIC_TEXT_MAX_LENGTH,
+  SCENE_MAX_COORDINATE,
+  SCENE_MAX_ELAPSED_MS,
+  SCENE_MAX_NOTES,
+  SCENE_MAX_REMAINING_MS,
+  SCENE_MAX_SIZE,
+  SCENE_MAX_VERSION,
+  SCENE_MIN_SIZE,
   TITLE_MAX_LENGTH,
 } from "./Guestbook.constants.js";
 import {
@@ -19,6 +27,11 @@ import {
   GuestbookEventBody,
   GuestbookJoinBody,
   GuestbookMessageBody,
+  GuestbookMoment,
+  SceneFrame,
+  SceneMoment,
+  SceneNote,
+  ScenePosition,
 } from "./Guestbook.types.js";
 
 // Bidirectional overrides/isolates can reorder the text around them on the wall.
@@ -122,4 +135,74 @@ export function validateIdParam(value: unknown): number {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1) throw new Exceptions.InvalidRequest("id", "format");
   return id;
+}
+
+// ── Room view: frames from the wall. A bad one is ignored, never answered, so these return null. ──
+
+const isNumber = (value: unknown, min: number, max: number): boolean =>
+  typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+const isInteger = (value: unknown, min: number, max: number): boolean =>
+  Number.isInteger(value) && isNumber(value, min, max);
+const isId = (value: unknown): boolean => isInteger(value, 1, Number.MAX_SAFE_INTEGER);
+const isFlag = (value: unknown): boolean => value === 0 || value === 1;
+
+const isTuple = (value: unknown, min: number, max = min): value is unknown[] =>
+  Array.isArray(value) && value.length >= min && value.length <= max;
+
+function isListOf<T>(value: unknown, max: number, isItem: (item: unknown) => boolean): value is T[] {
+  return Array.isArray(value) && value.length <= max && value.every(isItem);
+}
+
+const isPosition = (value: unknown): boolean =>
+  isTuple(value, 3, 5) &&
+  isId(value[0]) &&
+  isInteger(value[1], 0, SCENE_MAX_COORDINATE) &&
+  isInteger(value[2], 0, SCENE_MAX_COORDINATE) &&
+  value.slice(3).every((ms) => isNumber(ms, 0, SCENE_MAX_REMAINING_MS));
+
+const isMomentName = (value: unknown): value is GuestbookMoment | "" =>
+  value === "" || (value !== "lights" && value !== "stop" && GUESTBOOK_CUES.includes(value as GuestbookCue));
+
+const isMoment = (value: unknown): value is SceneMoment =>
+  isTuple(value, 3) &&
+  isMomentName(value[0]) &&
+  isNumber(value[1], 0, SCENE_MAX_ELAPSED_MS) &&
+  (value[2] === 0 || isId(value[2]));
+
+const isNote = (value: unknown): boolean =>
+  isTuple(value, 3) && isId(value[0]) && isFlag(value[1]) && isNumber(value[2], 0, SCENE_MAX_REMAINING_MS);
+
+const isSize = (value: unknown): value is [number, number] =>
+  isTuple(value, 2) && value.every((side) => isNumber(side, SCENE_MIN_SIZE, SCENE_MAX_SIZE));
+
+/**
+ * A wall's `scene` message, rebuilt from its known fields; null when anything in it is wrong. Whether the
+ * ids are of this guestbook is checked against the cache (Guestbook.screen.ts).
+ */
+export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | null {
+  const { v, full, off, size, p, moment, evening, notes } = message;
+  if (!isInteger(v, 1, SCENE_MAX_VERSION)) return null;
+  for (const flag of [full, off, evening]) if (flag !== undefined && typeof flag !== "boolean") return null;
+  const frame: SceneFrame = { v: v as number, full: full === true };
+  if (off !== undefined) frame.off = off as boolean;
+
+  if (size !== undefined) {
+    if (!isSize(size)) return null;
+    frame.size = size;
+  }
+  if (p !== undefined) {
+    if (!isListOf<ScenePosition>(p, MAX_GUESTS_TOTAL, isPosition)) return null;
+    frame.p = p;
+  }
+  if (moment !== undefined) {
+    if (!isMoment(moment)) return null;
+    frame.moment = moment;
+  }
+  if (evening !== undefined) frame.evening = evening as boolean;
+  if (notes !== undefined) {
+    if (!isListOf<SceneNote>(notes, SCENE_MAX_NOTES, isNote)) return null;
+    frame.notes = notes;
+  }
+  // a full picture cannot be drawn without knowing the screen it was laid out on
+  return frame.full && !frame.size ? null : frame;
 }

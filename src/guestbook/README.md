@@ -10,12 +10,15 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 | `GuestbookAdmin.service.ts`    | create, list, settings, delete, moderation, CSV export (all through `load(userId, id)`) |
 | `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)   |
 | `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher          |
-| `Guestbook.validator.ts`       | text cleaning, avatar allow-list                                                        |
+| `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure   |
+| `Guestbook.validator.ts`       | text cleaning, avatar allow-list, the wall's `scene` frames                             |
 
 Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = owner), `tb_guestbook_guest`, `tb_guestbook_message`.
 
 - `private_text` is only read by the guest's own queries (to report `hasPrivateText`) and the owner's. Wall queries don't select it.
 - There are no seats: `table_no` is unused and always stored as 0. `table_count` is only how many tables the wall draws.
+- Room view: the wall is the only authority on positions; the cache is seeded from the wall snapshot and kept current by `publish()`, with no queries of its own. Walls and phones have separate socket servers, because a wall's frames are up to 64 KB and a phone's 1 KB.
+- Load test (no database, no env file): `node --import tsx scripts/guestbook-load.ts [seconds] [phones] [moving]`.
 - Ownership: never read or write an event, guest or message by id alone; scope by the owner, then by that event.
 - Room state and the join/message/creation locks are in memory: keep the API a single PM2 process.
 - No `/guestbook` path is under the global rate limiter: guests have venue-sized limits, owners have `mw.guestbookAdmin`, so other traffic on the venue's Wi-Fi can't block pause or hide.
