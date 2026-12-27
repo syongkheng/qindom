@@ -15,11 +15,13 @@ import {
   GUESTBOOK_MESSAGE_TABLE,
   MAX_GUESTS_TOTAL,
   MAX_MESSAGES_PER_GUEST,
+  MAX_SECRET_NOTES_PER_GUEST,
   SECRET_BYTES,
   SECRET_PATTERN,
 } from "./Guestbook.constants.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
 import {
+  GuestbookAllowanceDto,
   GuestbookAvatar,
   GuestbookAvatarBody,
   GuestbookGuestDto,
@@ -73,6 +75,15 @@ const toOwnMessageDto = (row: OwnMessageRow): GuestbookOwnMessageDto => ({
   hasPrivateText: Boolean(row.private_text),
   createdAt: Number(row.created_dt),
 });
+
+/** A submission with no public text is a secret note, and has an allowance of its own. */
+function allowance(sent: Pick<ITB_GUESTBOOK_MESSAGE, "public_text">[]): GuestbookAllowanceDto {
+  const shown = sent.filter((row) => row.public_text).length;
+  return {
+    messagesRemaining: Math.max(0, MAX_MESSAGES_PER_GUEST - shown),
+    secretNotesRemaining: Math.max(0, MAX_SECRET_NOTES_PER_GUEST - (sent.length - shown)),
+  };
+}
 
 /** Guest- and wall-facing side of the guestbook. */
 export class GuestbookService {
@@ -155,11 +166,15 @@ export class GuestbookService {
     if (!event.is_open) throw new Exceptions.GuestbookClosed();
     return guestbookLock(guestLock(guest.id!), async () => {
       await this.assertStillHere(guest.id!);
-      const sent = await this.db.count<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, {
-        guest_id: guest.id,
-        record_status: RecordStatus.ACTIVE,
-      });
-      if (sent >= MAX_MESSAGES_PER_GUEST) throw new Exceptions.InvalidRequest("messages", "limit");
+      const sent = await this.db.find<ITB_GUESTBOOK_MESSAGE>(
+        GUESTBOOK_MESSAGE_TABLE,
+        { guest_id: guest.id, record_status: RecordStatus.ACTIVE },
+        { columns: ["public_text"] },
+      );
+      const left = allowance(sent);
+      if (!(body.publicText ? left.messagesRemaining : left.secretNotesRemaining)) {
+        throw new Exceptions.InvalidRequest("messages", "limit");
+      }
 
       const row = await this.db.insert<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, {
         event_id: event.id!,
@@ -172,7 +187,7 @@ export class GuestbookService {
       });
       // A private-only submission has nothing for the wall.
       if (row.public_text) this.relay.publish(event.id!, { type: "message_added", message: toWallMessageDto(row) });
-      return { message: toOwnMessageDto(row), messagesRemaining: MAX_MESSAGES_PER_GUEST - sent - 1 };
+      return { message: toOwnMessageDto(row), ...allowance([...sent, row]) };
     });
   }
 
@@ -276,7 +291,7 @@ export class GuestbookService {
       guest: toGuestDto(guest),
       event: toStateDto(event),
       messages: rows.map(toOwnMessageDto),
-      messagesRemaining: Math.max(0, MAX_MESSAGES_PER_GUEST - rows.length),
+      ...allowance(rows),
     };
   }
 }

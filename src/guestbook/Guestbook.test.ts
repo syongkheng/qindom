@@ -40,6 +40,7 @@ import {
   MAX_GUESTBOOKS_PER_USER,
   MAX_GUESTS_TOTAL,
   MAX_MESSAGES_PER_GUEST,
+  MAX_SECRET_NOTES_PER_GUEST,
   isGuestbookPublicPath,
 } from "./Guestbook.constants.js";
 
@@ -229,6 +230,27 @@ describe("Guestbook service", () => {
     );
     assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_MESSAGES_PER_GUEST);
     assert.equal((await service.me(guestToken)).messagesRemaining, 0);
+  });
+
+  test("secret notes have an allowance of their own: neither kind uses up the other", async () => {
+    const { service, join } = await setup();
+    const { guestToken, ...joined } = await join();
+    assert.deepEqual([joined.messagesRemaining, joined.secretNotesRemaining], [3, MAX_SECRET_NOTES_PER_GUEST]);
+    const note = { publicText: null, privateText: SECRET_NOTE };
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => service.postMessage(guestToken, note)));
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_SECRET_NOTES_PER_GUEST);
+
+    const shown = await service.postMessage(guestToken, { publicText: "hi", privateText: null });
+    assert.deepEqual([shown.messagesRemaining, shown.secretNotesRemaining], [2, 0]);
+    // one with both is a message for the screen
+    const both = await service.postMessage(guestToken, { publicText: "hi", privateText: SECRET_NOTE });
+    assert.deepEqual([both.messagesRemaining, both.secretNotesRemaining], [1, 0]);
+    await service.postMessage(guestToken, { publicText: "hi", privateText: null });
+    const me = await service.me(guestToken);
+    assert.deepEqual([me.messagesRemaining, me.secretNotesRemaining, me.messages.length], [0, 0, 6]);
+    for (const body of [note, { publicText: "more", privateText: null }]) {
+      await assert.rejects(service.postMessage(guestToken, body), { code: "invalid_request_messages" });
+    }
   });
 
   test(`no seats: a table number is ignored and only the ${MAX_GUESTS_TOTAL} total limits joining`, async () => {

@@ -24,23 +24,24 @@ A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take 
 
 ### Limits
 
-| What                  | Value                                                                            |
-| --------------------- | -------------------------------------------------------------------------------- |
-| Guestbooks            | 5 per account, 50 ever (deleted included); 10 creations/hour                     |
-| Sockets               | 5 screens per guestbook, 200 screens and 3000 phones in total (close 1013 above) |
-| Frames from a client  | 1 KB from a phone, 64 KB from a wall (close 1009 above)                          |
-| Tables                | 1–50                                                                             |
-| Guests                | 500 per guestbook                                                                |
-| Extras                | 40 per guestbook, not counted as guests                                          |
-| Submissions per guest | 3                                                                                |
-| `title`               | 100                                                                              |
-| `nickname`            | 20, required (only an extra's is empty)                                          |
-| `publicText`          | 100                                                                              |
-| `privateText`         | 500 (newlines kept)                                                              |
-| REST rate             | 3000/min per IP; 60/min per guest token                                          |
-| Owner rate            | 300/min per user; 100 anonymous fails/IP                                         |
-| Request body          | 8 KB, owner too (413 above it)                                                   |
-| Actions               | 5/s per guest, extra ones silently dropped                                       |
+| What                   | Value                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| Guestbooks             | 5 per account, 50 ever (deleted included); 10 creations/hour                     |
+| Sockets                | 5 screens per guestbook, 200 screens and 3000 phones in total (close 1013 above) |
+| Frames from a client   | 1 KB from a phone, 64 KB from a wall (close 1009 above)                          |
+| Tables                 | 1–50                                                                             |
+| Guests                 | 500 per guestbook                                                                |
+| Extras                 | 40 per guestbook, not counted as guests                                          |
+| Messages per guest     | 3 with `publicText`                                                              |
+| Secret notes per guest | 3 with `privateText` alone, counted apart from the messages                      |
+| `title`                | 100                                                                              |
+| `nickname`             | 20, required (only an extra's is empty)                                          |
+| `publicText`           | 100                                                                              |
+| `privateText`          | 500 (newlines kept)                                                              |
+| REST rate              | 3000/min per IP; 60/min per guest token                                          |
+| Owner rate             | 300/min per user; 100 anonymous fails/IP                                         |
+| Request body           | 8 KB, owner too (413 above it)                                                   |
+| Actions                | 5/s per guest, extra ones silently dropped                                       |
 
 Text is trimmed and control/bidi characters are removed. Blank or invisible-only counts as empty.
 
@@ -85,15 +86,15 @@ Shapes:
 - `State` = `{ title, tableCount, isOpen, isPaused }`
 - `Guest` = `{ id, nickname, avatar }`
 - `OwnMessage` = `{ id, publicText: string|null, hasPrivateText: boolean, createdAt }` (the private note is never sent back)
-- `Me` = `{ guestbookId, guest: Guest, event: State, messages: OwnMessage[], messagesRemaining }`
+- `Me` = `{ guestbookId, guest: Guest, event: State, messages: OwnMessage[], messagesRemaining, secretNotesRemaining }`: what may still be sent, messages (those with `publicText`) and secret notes apart
 
-| Method + path       | Auth        | Body                                   | `data`                                           | Errors (`data.code`)                                                                               |
-| ------------------- | ----------- | -------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `GET /join/:token`  | join token  |                                        | `State` + `{ guestbookId, maxMessagesPerGuest }` | 404 `entity_not_found`                                                                             |
-| `POST /join/:token` | join token  | `{ nickname, avatar, consentVersion }` | `Me` + `{ guestToken }`                          | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_guests`, `consent_required` |
-| `GET /me`           | guest token |                                        | `Me`                                             | 401 `unauthorized_access` (removed or unknown: forget the token)                                   |
-| `POST /me/avatar`   | guest token | `{ avatar }`                           | `Me`                                             | 401; 403; 400 `invalid_request_avatar`                                                             |
-| `POST /me/messages` | guest token | `{ publicText?, privateText? }`        | `{ message: OwnMessage, messagesRemaining }`     | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit)     |
+| Method + path       | Auth        | Body                                   | `data`                                                             | Errors (`data.code`)                                                                               |
+| ------------------- | ----------- | -------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `GET /join/:token`  | join token  |                                        | `State` + `{ guestbookId, maxMessagesPerGuest }`                   | 404 `entity_not_found`                                                                             |
+| `POST /join/:token` | join token  | `{ nickname, avatar, consentVersion }` | `Me` + `{ guestToken }`                                            | 403 `guestbook_closed`; 400 `invalid_request_nickname` / `_avatar` / `_guests`, `consent_required` |
+| `GET /me`           | guest token |                                        | `Me`                                                               | 401 `unauthorized_access` (removed or unknown: forget the token)                                   |
+| `POST /me/avatar`   | guest token | `{ avatar }`                           | `Me`                                                               | 401; 403; 400 `invalid_request_avatar`                                                             |
+| `POST /me/messages` | guest token | `{ publicText?, privateText? }`        | `{ message: OwnMessage, messagesRemaining, secretNotesRemaining }` | 401; 403; 400 `invalid_request_publicText` (both blank) / `_privateText` / `_messages` (limit)     |
 
 **Rescanning**: if the phone has a stored guest token, call `GET /me` first. `POST /join/:token` with a valid `X-Guest-Token` also returns that guest unchanged instead of creating another (no `consentVersion` needed).
 
@@ -234,7 +235,7 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 | `POST /:id/messages/:messageId/delete` | `{}`                                          | `{ deleted: true }`                                                                                  |
 | `GET /:id/export`                      |                                               | CSV file (UTF-8 with BOM), private notes included, not the envelope                                  |
 
-A deleted message no longer counts towards its guest's 3.
+A deleted message no longer counts towards its guest's 3 (of either kind).
 
 `/:id/extras` takes the list of looks wanted, 0 to 40 long, so sending it again changes nothing: the extras already there keep their looks, a longer list adds the missing ones with the looks at their places in it, and a shorter one removes the surplus, newest first.
 

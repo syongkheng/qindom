@@ -9,6 +9,8 @@ export const MAX_GUESTBOOKS_EVER_PER_USER = 50;
 export const MAX_TABLE_COUNT = 50;
 export const MAX_GUESTS_TOTAL = 500;
 export const MAX_MESSAGES_PER_GUEST = 3;
+/** Notes for the couple alone (no public text), counted apart from the messages for the screen. */
+export const MAX_SECRET_NOTES_PER_GUEST = 3;
 /** Characters the owner adds for atmosphere. Not guests: nameless, not counted and not listed. */
 export const MAX_EXTRAS = 40;
 /**

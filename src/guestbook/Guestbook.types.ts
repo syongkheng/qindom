@@ -115,21 +115,25 @@ export interface GuestbookOwnMessageDto {
   createdAt: number;
 }
 
-export interface GuestbookMeDto {
+/** What a guest may still send: messages for the screen, and notes for the couple alone, apart. */
+export interface GuestbookAllowanceDto {
+  messagesRemaining: number;
+  secretNotesRemaining: number;
+}
+
+export interface GuestbookMeDto extends GuestbookAllowanceDto {
   guestbookId: number;
   guest: GuestbookGuestDto;
   event: GuestbookStateDto;
   messages: GuestbookOwnMessageDto[];
-  messagesRemaining: number;
 }
 
 export interface GuestbookJoinedDto extends GuestbookMeDto {
   guestToken: string;
 }
 
-export interface GuestbookPostedDto {
+export interface GuestbookPostedDto extends GuestbookAllowanceDto {
   message: GuestbookOwnMessageDto;
-  messagesRemaining: number;
 }
 
 export interface GuestbookWallMessageDto {
