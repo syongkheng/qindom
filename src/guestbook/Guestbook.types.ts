@@ -74,6 +74,11 @@ export interface GuestbookCueBody {
   cue: GuestbookCue;
 }
 
+export interface GuestbookExtrasBody {
+  /** As long as the number of extras wanted; a new extra takes the look at its place in the list. */
+  avatars: GuestbookAvatar[];
+}
+
 /** A field absent = unchanged; creating a guestbook needs `title` and `tableCount`. */
 export interface GuestbookEventBody {
   title?: string;
@@ -145,6 +150,8 @@ export interface GuestbookWallDto extends GuestbookStateDto {
 export interface GuestbookAdminSummaryDto extends GuestbookStateDto {
   id: number;
   guestCount: number;
+  /** Characters the owner added: not part of `guestCount`. */
+  extraCount: number;
   messageCount: number;
   createdAt: number;
 }

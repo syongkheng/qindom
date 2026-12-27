@@ -5,6 +5,7 @@ export interface ITB_GUESTBOOK_GUEST {
   event_id: number;
   token_hash: string;
   nickname: string;
+  /** 0, but `EXTRA_TABLE_NO` for a character the owner added (no name, not a guest). */
   table_no: number;
   /** JSON of `GuestbookAvatar`. */
   avatar: string;

@@ -18,7 +18,7 @@ Any signed-in user can create guestbooks (the "owner"); each is its own session.
 | guest token | one phone      | `X-Guest-Token` header / WS auth message | Returned once by join. Keep in `localStorage`. Stored hashed.                                                                            |
 | wall key    | the LED screen | `X-Wall-Key` header / WS auth message    | Read-only. Rotating closes open walls. Never put it in a URL path or query (a `#fragment` in the wall page link is fine: it isn't sent). |
 
-There is one way in: `<fndom>/g/<join token>`, printed as a single QR code. There are no seats. `tableCount` is only how many (unnumbered) tables the wall draws as scenery. Everyone appears at the wall's entrance and walks freely. A `?t=` on an old link, or a `tableNo` in the join body, is ignored. (The `table_no` column remains and is always 0.)
+There is one way in: `<fndom>/g/<join token>`, printed as a single QR code. There are no seats. `tableCount` is only how many (unnumbered) tables the wall draws as scenery. Everyone appears at the wall's entrance and walks freely. A `?t=` on an old link, or a `tableNo` in the join body, is ignored. (The `table_no` column remains: 0 for every guest, 65535 to mark an [extra](#extras).)
 
 A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take part in several. `guestbookId` is not a secret.
 
@@ -31,9 +31,10 @@ A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take 
 | Frames from a client  | 1 KB from a phone, 64 KB from a wall (close 1009 above)                          |
 | Tables                | 1–50                                                                             |
 | Guests                | 500 per guestbook                                                                |
+| Extras                | 40 per guestbook, not counted as guests                                          |
 | Submissions per guest | 3                                                                                |
 | `title`               | 100                                                                              |
-| `nickname`            | 20, required                                                                     |
+| `nickname`            | 20, required (only an extra's is empty)                                          |
 | `publicText`          | 100                                                                              |
 | `privateText`         | 500 (newlines kept)                                                              |
 | REST rate             | 3000/min per IP; 60/min per guest token                                          |
@@ -61,6 +62,14 @@ All eight keys required, unknown keys dropped:
 ```
 
 The server returns colours lower-cased. The part lists live in `Guestbook.constants.ts` (`AVATAR_PARTS`).
+
+### Extras
+
+Characters the guestbook's owner adds by hand, for atmosphere while there are few guests. An extra reaches walls and phones as any other `Guest`, **with `nickname: ""`**: a real guest's can't be blank, so that is how a client knows one. It has no messages, no token anyone holds and no consent on record, and it is not counted or listed as a guest.
+
+- The owner sets how many there are (`POST /:id/extras`); they stay until the owner takes them away, then leave as `guest_removed`.
+- The wall draws no name for one, doesn't greet it by name at the arch, never picks it to catch the bouquet, and walks it about by itself. A phone only mirrors, as for anyone.
+- Stored as a `tb_guestbook_guest` row with `nickname` "" and `table_no` 65535.
 
 ### Open and paused
 
@@ -170,6 +179,8 @@ Wall → server, up to 4 times a second and only when something changed, plus an
 }
 ```
 
+`p` holds at most 540 (500 guests and 40 extras).
+
 `x` and `y` are whole numbers 0..9999 in ten-thousandths of the floor: where the guest is heading, or where they are while walking in from the entrance. The wall sends ids and numbers only; the server adds the words. `moment` names are the wedding cues (not `lights` or `stop`).
 
 A bad frame (wrong type or range, an unknown moment) is ignored whole; unknown guest and message ids are left out. The wall is never closed for one.
@@ -199,7 +210,7 @@ Server → phone:
 
 Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:messageId` must belong to it. Anything else, including someone else's guestbook (admins too), is 404 `entity_not_found`.
 
-- `Summary` = `State` + `{ id, guestCount, messageCount, createdAt }`
+- `Summary` = `State` + `{ id, guestCount, extraCount, messageCount, createdAt }` (`guestCount` leaves extras out)
 - `AdminEvent` = `Summary` + `{ joinToken, wallKey }`
 - `AdminGuest` = `Guest` + `{ messageCount, createdAt }`
 - `AdminMessage` = `{ id, guestId, nickname, publicText, privateText, isHidden, createdAt }`
@@ -214,7 +225,8 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 | `POST /:id/rotate-join-link`           | `{}`                                          | `AdminEvent`                                                                                         |
 | `POST /:id/rotate-wall-key`            | `{}`                                          | `AdminEvent`                                                                                         |
 | `POST /:id/cue`                        | `{ cue }`                                     | `{ screens }`: how many open walls got it (0 = none). 400 `invalid_request_cue`                      |
-| `GET /:id/guests`                      |                                               | `{ guests: AdminGuest[] }`                                                                           |
+| `POST /:id/extras`                     | `{ avatars: Avatar[] }`                       | `AdminEvent`, see below. 400 `invalid_request_avatars` / `_avatar`                                   |
+| `GET /:id/guests`                      |                                               | `{ guests: AdminGuest[] }` (no extras)                                                               |
 | `POST /:id/guests/:guestId/delete`     | `{}`                                          | `{ deleted: true }` (their messages go too)                                                          |
 | `GET /:id/messages`                    |                                               | `{ messages: AdminMessage[] }`                                                                       |
 | `POST /:id/messages/:messageId/hide`   | `{}`                                          | `{ updated: true }`                                                                                  |
@@ -224,10 +236,12 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 
 A deleted message no longer counts towards its guest's 3.
 
+`/:id/extras` takes the list of looks wanted, 0 to 40 long, so sending it again changes nothing: the extras already there keep their looks, a longer list adds the missing ones with the looks at their places in it, and a shorter one removes the surplus, newest first.
+
 ## Data and deletion
 
 - Stored: nickname, avatar part ids/colours, messages, private notes, and when the guest agreed to the privacy policy and which version. No photo, name, email or IP.
 - Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook. Positions are never stored.
 - Kept until the owner deletes it; there is no automatic purge.
-- "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables).
+- "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables). Extras are made up, so a removed one's row is deleted outright.
 - Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.
