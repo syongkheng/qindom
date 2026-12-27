@@ -20,7 +20,14 @@ import { TelegramLogSender } from "../utils/logging/TelegramLogSender.js";
 import { GuestbookService } from "./Guestbook.service.js";
 import { GuestbookAdminService, toCsvCell } from "./GuestbookAdmin.service.js";
 import createGuestbookAdminController from "./GuestbookAdmin.controller.js";
-import { GuestbookRelay, GuestbookSocket, MAX_ACTIONS_PER_SECOND, MAX_WALLS_PER_ROOM } from "./Guestbook.relay.js";
+import {
+  GuestbookRelay,
+  GuestbookSocket,
+  MAX_ACTIONS_PER_SECOND,
+  MAX_WALLS_PER_ROOM,
+  PLAYED_BURST,
+  PLAYED_REFILL_MS,
+} from "./Guestbook.relay.js";
 import { attachGuestbookWebSockets, GUESTBOOK_WS_PHONE_PATH, GUESTBOOK_WS_WALL_PATH } from "./Guestbook.ws.js";
 import {
   cleanText,
@@ -87,8 +94,23 @@ function fakeDb() {
       const row = matching(table, where)[0];
       return row ? pick(row, columns) : undefined;
     },
-    async find(table: string, where: Row, options: { columns?: readonly string[] } = {}) {
-      return matching(table, where).map((row) => pick(row, options.columns));
+    async find(
+      table: string,
+      where: Row,
+      options: { columns?: readonly string[]; limit?: number; extraWhere?: (query: any) => void } = {},
+    ) {
+      const tests: ((row: Row) => boolean)[] = [];
+      // the one comparison the guestbook asks for itself
+      options.extraWhere?.({
+        where: (column: string, operator: string, value: number) => {
+          assert.equal(operator, ">");
+          tests.push((row) => (row[column] as number) > value);
+        },
+      });
+      return matching(table, where)
+        .filter((row) => tests.every((t) => t(row)))
+        .slice(0, options.limit)
+        .map((row) => pick(row, options.columns));
     },
     async update(table: string, where: Row, data: Row) {
       const found = matching(table, where);
@@ -820,10 +842,38 @@ describe("Guestbook replay", () => {
     assert.ok(Date.now() - rows[4].created_dt >= 60_000);
   });
 
-  test(`a guestbook keeps at most ${MAX_RECORDED_MOMENTS} of them`, async () => {
+  test(`a guestbook keeps at most ${MAX_RECORDED_MOMENTS} of them in a day, however old they say they are`, async () => {
     const { db, service, event } = await setup();
-    for (let i = 0; i <= MAX_RECORDED_MOMENTS; i++) await service.recordPlayed(event.id, "venue", played("toast"));
+    const old = played("toast", { agoMs: Time.DAY_MS });
+    for (let i = 0; i <= MAX_RECORDED_MOMENTS; i++) await service.recordPlayed(event.id, "venue", old);
     assert.equal((await kept(db)).length, MAX_RECORDED_MOMENTS);
+    await service.recordPlayed(event.id, "venue", played("finale"));
+    assert.equal((await kept(db)).length, MAX_RECORDED_MOMENTS);
+    // a day later there is room again: what was rehearsed or thrown at it does not shut the wedding out
+    const earlier = { reported_dt: Date.now() - Time.DAY_MS - 1 };
+    await db.update<Record<string, unknown>>("tb_guestbook_moment", { event_id: event.id }, earlier);
+    await service.recordPlayed(event.id, "venue", played("finale"));
+    assert.equal((await kept(db)).length, MAX_RECORDED_MOMENTS + 1);
+  });
+
+  test("a screen reports all it kept while offline at once, then a few a minute", () => {
+    let time = 0;
+    const relay = new GuestbookRelay(() => time);
+    const screen = relay.addWall(fakeSocket().socket, 1)!;
+    const take = (n: number) => Array.from({ length: n }, () => relay.allowPlayed(screen)).filter(Boolean).length;
+    assert.equal(take(600), PLAYED_BURST);
+    time += PLAYED_REFILL_MS - 1;
+    assert.equal(take(5), 0);
+    time += 1;
+    assert.equal(take(5), 1);
+    // "play all" again and again: no moment is shorter than the refill
+    for (let i = 0; i < 200; i++) {
+      time += 6000;
+      assert.equal(relay.allowPlayed(screen), true, `moment ${i}`);
+    }
+    time += Time.DAY_MS;
+    assert.equal(take(600), PLAYED_BURST);
+    assert.equal(relay.allowPlayed(relay.addWall(fakeSocket().socket, 1)!), true);
   });
 
   test("it shows what a wall may, with when, to the owner alone", async () => {
@@ -1733,6 +1783,36 @@ describe("Guestbook HTTP + WebSockets", () => {
     );
     assert.equal(walls[0].ws.readyState, WebSocket.OPEN);
     for (const wall of walls) wall.ws.terminate();
+  });
+
+  test("a screen that floods its reports is cut short, and another screen's still count", async () => {
+    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
+      title: "Flood",
+      tableCount: 2,
+    });
+    const recorded = mock.method(context.service, "recordPlayed");
+    const screen = async (id: string) => {
+      const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: id });
+      await wall.next("snapshot");
+      return wall;
+    };
+    const flood = await screen("flood");
+    for (let i = 0; i < 600; i++) flood.ws.send(JSON.stringify({ type: "played", cue: "toast" }));
+    // closing is heard after all that was sent before it
+    flood.ws.close();
+    await flood.closed;
+    const venue = await screen("venue-3");
+    venue.ws.send(JSON.stringify({ type: "played", cue: "finale" }));
+    const kept = () => context.db.find<{ cue: string }>("tb_guestbook_moment", { event_id: event.id });
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    for (let i = 0; i < 200 && !(await kept()).some((r) => r.cue === "finale"); i++) await wait(5);
+    const cues = (await kept()).map((r) => r.cue);
+    assert.equal(cues.filter((c) => c === "toast").length, PLAYED_BURST);
+    assert.equal(cues.filter((c) => c === "finale").length, 1);
+    // the rest were never read or queued
+    assert.equal(recorded.mock.callCount(), PLAYED_BURST + 1);
+    recorded.mock.restore();
+    venue.ws.terminate();
   });
 
   test("shared dispatcher: foreign origin 403, unknown path 404", async () => {

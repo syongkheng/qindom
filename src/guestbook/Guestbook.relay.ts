@@ -12,6 +12,12 @@ export const GUESTBOOK_CLOSE_REPLACED = 4000;
 export const GUESTBOOK_CLOSE_UNAUTHORISED = 4401;
 /** Actions per guest per second; the rest are dropped. */
 export const MAX_ACTIONS_PER_SECOND = 5;
+/**
+ * A screen's `played` reports: this many at once, all it kept while offline (fndom keeps as many), then one
+ * this often, which "play all" and a hand at the buttons stay under. The rest are dropped unread.
+ */
+export const PLAYED_BURST = 60;
+export const PLAYED_REFILL_MS = 5 * Time.SECOND_MS;
 /** A wall whose socket buffer exceeds this gets no actions until it drains. */
 const MAX_WALL_BUFFER = 1024 * 1024;
 /** Sockets held in memory: screens per guestbook, then screens and phones across all of them. */
@@ -30,6 +36,8 @@ export interface WallConnection extends ScreenWall {
   eventId: number;
   /** Messages held back until the snapshot has been sent; null once it has. */
   queue: string[] | null;
+  /** Its allowance of `played` reports, as time saved up towards them. */
+  played?: { saved: number; at: number };
 }
 
 export interface PhoneConnection {
@@ -272,6 +280,17 @@ export class GuestbookRelay {
     room.screen.unwatch(phone.socket);
     room.phones.delete(guestId);
     this.phoneCount--;
+  }
+
+  /** Whether this screen may report one more moment it has played. */
+  allowPlayed(conn: WallConnection): boolean {
+    const time = this.now();
+    const full = PLAYED_BURST * PLAYED_REFILL_MS;
+    const { saved, at } = conn.played ?? { saved: full, at: time };
+    const has = Math.min(full, saved + time - at);
+    const allowed = has >= PLAYED_REFILL_MS;
+    conn.played = { saved: allowed ? has - PLAYED_REFILL_MS : has, at: time };
+    return allowed;
   }
 
   private allow(guestId: number): boolean {

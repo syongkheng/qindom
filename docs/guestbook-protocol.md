@@ -166,7 +166,9 @@ The day can be played back to the owner. Guests, extras and messages are kept al
 ```
 
 - `cue`: a wedding moment, `lights_on`, `lights_off` (how the lights were left, not the switch) or `stop`. `catcher` (a guest id) is who caught the bouquet. `ago` is how many ms ago it was played, up to a day, for a screen that was offline: it keeps them and sends them after its next `snapshot`. A bad message is ignored, never answered.
-- Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own reports are all kept. A guestbook keeps at most 500. Nothing is sent back, and an old server ignores `played`.
+- Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own reports are all kept.
+- Limits: one connection may report 60 at once (all a screen keeps while offline), then one every 5 s, and the rest are dropped unread. A guestbook keeps at most 500 reported in any 24 hours, whatever their `ago`.
+- Nothing is sent back, and an old server ignores `played`.
 
 `GET /guestbook/admin/events/:id/replay` (owner only, never by wall key) → `Replay`:
 

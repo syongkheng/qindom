@@ -10,4 +10,6 @@ export interface ITB_GUESTBOOK_MOMENT {
   record_status?: RecordStatus;
   /** When it was played, which may be before it was reported. */
   created_dt: number;
+  /** When a screen reported it: what the day's cap counts. */
+  reported_dt: number;
 }

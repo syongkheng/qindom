@@ -52,7 +52,7 @@ export const SCENE_MAX_NOTES = 10;
 export const SCENE_MAX_VERSION = 1000;
 
 // Moments kept for the replay: what the screens report having played.
-/** Per guestbook: far more than a wedding day plays. */
+/** Per guestbook, in any 24 hours: far more than a wedding day plays. */
 export const MAX_RECORDED_MOMENTS = 500;
 /** Two screens play the same thing at the same time: reports from different ones this close are one. */
 export const SAME_MOMENT_MS = 5 * Time.SECOND_MS;

@@ -5,6 +5,7 @@ import { requireConsent } from "../utils/ConsentUtilities.js";
 import { createKeyedLock } from "../utils/LockUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
+import { Time } from "../constants/Time.js";
 import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
@@ -268,13 +269,19 @@ export class GuestbookService {
    * nothing; one screen's own reports are all kept, so lights switched back and forth end as they did.
    */
   async recordPlayed(eventId: number, screen: unknown, { cue, catcherId, agoMs }: PlayedReport): Promise<void> {
-    const at = Date.now() - Math.round(agoMs);
+    const now = Date.now();
+    const at = now - Math.round(agoMs);
     await guestbookLock(momentLock(eventId), async () => {
       const heard = this.heard.get(eventId) ?? [];
       if (heard.some(([c, t, by]) => c === cue && by !== screen && Math.abs(t - at) < SAME_MOMENT_MS)) return;
       const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
-      const kept = await this.db.count<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, active);
-      if (kept >= MAX_RECORDED_MOMENTS) return;
+      // by when they were reported, so that no `ago` puts one outside the day
+      const lately = await this.db.find<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, active, {
+        columns: ["id"],
+        limit: MAX_RECORDED_MOMENTS,
+        extraWhere: (query) => void query.where("reported_dt", ">", now - Time.DAY_MS),
+      });
+      if (lately.length >= MAX_RECORDED_MOMENTS) return;
       const catcher = catcherId
         ? await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, { ...active, id: catcherId }, ["id"])
         : undefined;
@@ -284,8 +291,10 @@ export class GuestbookService {
         catcher_guest_id: catcher?.id ?? null,
         record_status: RecordStatus.ACTIVE,
         created_dt: at,
+        reported_dt: now,
       });
-      this.heard.set(eventId, [...heard, [cue, at, screen]]);
+      heard.push([cue, at, screen]);
+      this.heard.set(eventId, heard.slice(-MAX_RECORDED_MOMENTS));
     });
   }
 

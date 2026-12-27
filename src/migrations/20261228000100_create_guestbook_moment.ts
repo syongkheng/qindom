@@ -11,8 +11,10 @@ export async function up(knex: Knex): Promise<void> {
       catcher_guest_id INT UNSIGNED DEFAULT NULL,
       record_status    CHAR(1)      NOT NULL DEFAULT 'A',
       created_dt       BIGINT       NOT NULL,
+      reported_dt      BIGINT       NOT NULL,
       PRIMARY KEY (id),
       KEY idx_guestbook_moment_event (event_id, created_dt),
+      KEY idx_guestbook_moment_reported (event_id, reported_dt),
       CONSTRAINT FK_tb_guestbook_moment_event FOREIGN KEY (event_id) REFERENCES tb_guestbook_event (id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   `);
