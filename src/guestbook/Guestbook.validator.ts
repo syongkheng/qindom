@@ -7,6 +7,7 @@ import {
   MAX_EXTRAS,
   MAX_GUESTS_TOTAL,
   MAX_TABLE_COUNT,
+  MAX_WISHES,
   NICKNAME_MAX_LENGTH,
   PRIVATE_TEXT_MAX_LENGTH,
   PUBLIC_TEXT_MAX_LENGTH,
@@ -18,6 +19,9 @@ import {
   SCENE_MAX_VERSION,
   SCENE_MIN_SIZE,
   TITLE_MAX_LENGTH,
+  WISH_EN_MAX_LENGTH,
+  WISH_ID_PATTERN,
+  WISH_ZH_MAX_LENGTH,
 } from "./Guestbook.constants.js";
 import {
   GuestbookAvatar,
@@ -30,6 +34,7 @@ import {
   GuestbookJoinBody,
   GuestbookMessageBody,
   GuestbookMoment,
+  GuestbookWish,
   SceneFrame,
   SceneMoment,
   SceneNote,
@@ -114,6 +119,28 @@ export function validateMessageBody(body: Record<string, unknown> = {}): Guestbo
   return { publicText, privateText };
 }
 
+/** A ready-made choice is its id alone; the owner's own needs words in at least one language. */
+function validateWish(value: unknown): GuestbookWish {
+  if (!value || typeof value !== "object") throw new Exceptions.InvalidRequest("wishes", "format");
+  const { id, icon, en, zh } = value as Record<string, unknown>;
+  if (id !== undefined) {
+    V.regex(id, WISH_ID_PATTERN, "wishes");
+    return { id: id as string };
+  }
+  V.regex(icon, WISH_ID_PATTERN, "wishes");
+  const english = textField(en, "wishes", WISH_EN_MAX_LENGTH);
+  const chinese = textField(zh, "wishes", WISH_ZH_MAX_LENGTH);
+  if (!english && !chinese) throw new Exceptions.InvalidRequest("wishes", "mandatory");
+  return { icon: icon as string, ...(english && { en: english }), ...(chinese && { zh: chinese }) };
+}
+
+function validateWishes(value: unknown): GuestbookWish[] | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || !value.length) throw new Exceptions.InvalidRequest("wishes", "format");
+  if (value.length > MAX_WISHES) throw new Exceptions.InvalidRequest("wishes", "limit");
+  return value.map(validateWish);
+}
+
 export function validateEventBody(body: Record<string, unknown> = {}): GuestbookEventBody {
   const event: GuestbookEventBody = {};
   if (body.title !== undefined) event.title = requiredField(body.title, "title", TITLE_MAX_LENGTH);
@@ -125,6 +152,7 @@ export function validateEventBody(body: Record<string, unknown> = {}): Guestbook
     V.boolean(body[key], key);
     event[key] = body[key] as boolean;
   }
+  if (body.wishes !== undefined) event.wishes = validateWishes(body.wishes);
   return event;
 }
 

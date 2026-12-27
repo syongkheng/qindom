@@ -35,6 +35,7 @@ import {
   GuestbookStateDto,
   GuestbookWallDto,
   GuestbookWallMessageDto,
+  GuestbookWish,
 } from "./Guestbook.types.js";
 
 const GUEST_COLUMNS = ["id", "event_id", "nickname", "avatar"] as const;
@@ -59,6 +60,7 @@ export const toStateDto = (event: ITB_GUESTBOOK_EVENT): GuestbookStateDto => ({
   tableCount: event.table_count,
   isOpen: Boolean(event.is_open),
   isPaused: Boolean(event.is_paused),
+  wishes: event.wishes ? (JSON.parse(event.wishes) as GuestbookWish[]) : null,
 });
 
 export const toGuestDto = (guest: GuestbookGuestRow): GuestbookGuestDto => ({

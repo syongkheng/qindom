@@ -11,7 +11,7 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 | `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)   |
 | `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher          |
 | `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure   |
-| `Guestbook.validator.ts`       | text cleaning, avatar allow-list, the wall's `scene` frames                             |
+| `Guestbook.validator.ts`       | text cleaning, avatar allow-list, message choices, the wall's `scene` frames            |
 
 Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = owner), `tb_guestbook_guest`, `tb_guestbook_message`.
 

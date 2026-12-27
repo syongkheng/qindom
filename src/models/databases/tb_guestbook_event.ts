@@ -11,6 +11,8 @@ export interface ITB_GUESTBOOK_EVENT {
   is_paused: number;
   join_token: string;
   wall_key: string;
+  /** JSON list of message choices (`GuestbookWish[]`); NULL = the standard ones. */
+  wishes?: string | null;
   record_status?: RecordStatus;
   created_dt: number;
   updated_dt?: number | null;

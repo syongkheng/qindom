@@ -25,6 +25,13 @@ export const NICKNAME_MAX_LENGTH = 20;
 export const PUBLIC_TEXT_MAX_LENGTH = 100;
 export const PRIVATE_TEXT_MAX_LENGTH = 500;
 
+/** The message choices offered on a guest's phone: as many as fit its screen. Keep in sync with fndom. */
+export const MAX_WISHES = 6;
+export const WISH_EN_MAX_LENGTH = 24;
+export const WISH_ZH_MAX_LENGTH = 10;
+/** Ready-made choices and icons are fndom's: only the form of their ids is checked. */
+export const WISH_ID_PATTERN = /^[a-z]{1,16}$/;
+
 /** Guests send a nickname, an avatar and short messages; the owner a few settings. */
 export const GUESTBOOK_BODY_LIMIT = "8kb";
 

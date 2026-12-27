@@ -26,6 +26,7 @@ import {
   cleanText,
   validateAvatar,
   validateCueBody,
+  validateEventBody,
   validateExtrasBody,
   validateJoinBody,
   validateMessageBody,
@@ -169,6 +170,59 @@ describe("Guestbook validator", () => {
       assert.throws(() => validateAvatar({ ...AVATAR, ...bad }), /avatar/);
     }
     assert.throws(() => validateAvatar([]), /avatar/);
+  });
+});
+
+describe("Guestbook message choices", () => {
+  test("ready-made ids or the owner's own words, one to six; null is the standard ones", () => {
+    const wishes = [
+      { id: "love", en: "dropped" },
+      { icon: "cheers", en: "  Huat ah!  ", zh: "" },
+      { icon: "love", zh: "幸福美满" },
+    ];
+    assert.deepEqual(validateEventBody({ wishes }).wishes, [
+      { id: "love" },
+      { icon: "cheers", en: "Huat ah!" },
+      { icon: "love", zh: "幸福美满" },
+    ]);
+    assert.deepEqual(validateEventBody({ wishes: null }), { wishes: null });
+    assert.deepEqual(validateEventBody({ title: "A" }), { title: "A" });
+    const longest = { icon: "love", en: "x".repeat(24), zh: "囍".repeat(10) };
+    assert.equal(validateEventBody({ wishes: Array(6).fill(longest) }).wishes!.length, 6);
+    for (const bad of [
+      [],
+      Array(7).fill({ id: "love" }),
+      {},
+      "love",
+      [null],
+      ["love"],
+      [{}],
+      [{ id: "Love" }],
+      [{ id: "a".repeat(17) }],
+      [{ icon: "love" }],
+      [{ icon: "love", en: " ", zh: "\u200B" }],
+      [{ icon: "love", en: "x".repeat(25) }],
+      [{ icon: "love", zh: "囍".repeat(11) }],
+      [{ icon: "no such", en: "hi" }],
+      [{ icon: "love", en: 3 }],
+    ]) {
+      assert.throws(() => validateEventBody({ wishes: bad }), /wishes/, JSON.stringify(bad));
+    }
+  });
+
+  test("they reach phones and screens at once, and stay until the owner changes them", async () => {
+    const { service, admin, event, join, wall } = await setup();
+    assert.equal(event.wishes, null);
+    const { guestToken } = await join();
+    const wishes = [{ id: "love" }, { icon: "cheers", en: "Huat ah!" }];
+    assert.deepEqual((await admin.update(OWNER, event.id, { wishes })).wishes, wishes);
+    assert.deepEqual(wall.sent.at(-1).wishes, wishes);
+    assert.deepEqual((await service.me(guestToken)).event.wishes, wishes);
+    assert.deepEqual((await service.publicEvent(event.joinToken)).wishes, wishes);
+    assert.deepEqual((await admin.update(OWNER, event.id, { title: "C & D" })).wishes, wishes);
+    assert.equal((await admin.update(OWNER, event.id, { wishes: null })).wishes, null);
+    assert.equal((await service.me(guestToken)).event.wishes, null);
+    await assert.rejects(admin.update(STRANGER, event.id, { wishes }), { code: "entity_not_found" });
   });
 });
 

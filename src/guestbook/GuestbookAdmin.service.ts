@@ -116,6 +116,7 @@ export class GuestbookAdminService {
       if (body.tableCount !== undefined) changes.table_count = body.tableCount;
       if (body.isOpen !== undefined) changes.is_open = Number(body.isOpen);
       if (body.isPaused !== undefined) changes.is_paused = Number(body.isPaused);
+      if (body.wishes !== undefined) changes.wishes = body.wishes && JSON.stringify(body.wishes);
       if (Object.keys(changes).length === 0) return this.toAdminDto(current);
       return this.updateEvent(current, changes);
     });

@@ -72,6 +72,15 @@ Characters the guestbook's owner adds by hand, for atmosphere while there are fe
 - The wall draws no name for one, doesn't greet it by name at the arch, never picks it to catch the bouquet, and walks it about by itself. A phone only mirrors, as for anyone.
 - Stored as a `tb_guestbook_guest` row with `nickname` "" and `table_no` 65535.
 
+### Message choices
+
+The quick messages offered on a guest's phone. `wishes` is `null` for the standard six (fndom holds them), else 1 to 6 of:
+
+- `{ "id": "love" }`: a ready-made one. Its words are in fndom's locales; a phone leaves out an id it doesn't know.
+- `{ "icon": "love", "en": "…", "zh": "…" }`: the owner's own words. At least one language; `en` up to 24 characters, `zh` up to 10. A phone shows its own language, or else the other.
+
+`id` and `icon` are 1–16 of `a-z`, and both lists live in fndom. What a guest picks is sent as an ordinary `publicText`, so a later change to the choices alters nothing already sent. The owner sets them with `POST /:id` (`"wishes": null` goes back to the standard ones), and phones and walls get an `event_updated`.
+
 ### Open and paused
 
 - **Closed** (`isOpen: false`): no joining, avatar changes or messages (403 `guestbook_closed`). Viewing and moving still work.
@@ -83,7 +92,7 @@ Open, paused, realtime messages and every limit except the account's own are per
 
 Shapes:
 
-- `State` = `{ title, tableCount, isOpen, isPaused }`
+- `State` = `{ title, tableCount, isOpen, isPaused, wishes }` (`wishes`: see [Message choices](#message-choices))
 - `Guest` = `{ id, nickname, avatar }`
 - `OwnMessage` = `{ id, publicText: string|null, hasPrivateText: boolean, createdAt }` (the private note is never sent back)
 - `Me` = `{ guestbookId, guest: Guest, event: State, messages: OwnMessage[], messagesRemaining, secretNotesRemaining }`: what may still be sent, messages (those with `publicText`) and secret notes apart
@@ -130,17 +139,17 @@ Shapes:
 
 Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen` is optional (1–64 of `A-Za-z0-9_-`), made once per page and sent again on every reconnect, and `"off": true` is added when the screen's room switch is off; see [Room view](#room-view). The server answers `{ "type": "snapshot", ...snapshot }`, then:
 
-| Message                                                          | Meaning                                        |
-| ---------------------------------------------------------------- | ---------------------------------------------- |
-| `{ type: "guest_joined", guest }`                                | new avatar                                     |
-| `{ type: "guest_updated", guest }`                               | avatar changed                                 |
-| `{ type: "guest_removed", guestId }`                             | drop the avatar and its messages               |
-| `{ type: "message_added", message }`                             | new (or unhidden) message: show for about 10 s |
-| `{ type: "message_removed", messageId }`                         | hidden or deleted: take it down now            |
-| `{ type: "event_updated", title, tableCount, isOpen, isPaused }` |                                                |
-| `{ type: "action", guestId, action }`                            | see below                                      |
-| `{ type: "cue", cue }`                                           | the owner is playing a moment, see below       |
-| `{ type: "report", on, lead }`                                   | whether to send `scene`, see Room view         |
+| Message                                  | Meaning                                        |
+| ---------------------------------------- | ---------------------------------------------- |
+| `{ type: "guest_joined", guest }`        | new avatar                                     |
+| `{ type: "guest_updated", guest }`       | avatar changed                                 |
+| `{ type: "guest_removed", guestId }`     | drop the avatar and its messages               |
+| `{ type: "message_added", message }`     | new (or unhidden) message: show for about 10 s |
+| `{ type: "message_removed", messageId }` | hidden or deleted: take it down now            |
+| `{ type: "event_updated", ...State }`    |                                                |
+| `{ type: "action", guestId, action }`    | see below                                      |
+| `{ type: "cue", cue }`                   | the owner is playing a moment, see below       |
+| `{ type: "report", on, lead }`           | whether to send `scene`, see Room view         |
 
 Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends nothing but `scene`: its switch when that changes, and the picture only once the server has asked for it.
 
@@ -150,7 +159,7 @@ Upsert by id (a change made while the snapshot was loading may arrive again afte
 
 ### Phone
 
-Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop`, which always is). Unknown messages are ignored, both ways.
+Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop`, which always is). Unknown messages are ignored, both ways.
 
 ### Room view
 
@@ -216,24 +225,24 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 - `AdminGuest` = `Guest` + `{ messageCount, createdAt }`
 - `AdminMessage` = `{ id, guestId, nickname, publicText, privateText, isHidden, createdAt }`
 
-| Method + path (under `/events`)        | Body                                          | `data`                                                                                               |
-| -------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `GET /`                                |                                               | `{ guestbooks: Summary[], maxGuestbooks }`                                                           |
-| `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`   | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour |
-| `GET /:id`                             |                                               | `AdminEvent`                                                                                         |
-| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused? }` | `AdminEvent`                                                                                         |
-| `POST /:id/delete`                     | `{}`                                          | `{ deleted: true }`: links and sessions stop, sockets close                                          |
-| `POST /:id/rotate-join-link`           | `{}`                                          | `AdminEvent`                                                                                         |
-| `POST /:id/rotate-wall-key`            | `{}`                                          | `AdminEvent`                                                                                         |
-| `POST /:id/cue`                        | `{ cue }`                                     | `{ screens }`: how many open walls got it (0 = none). 400 `invalid_request_cue`                      |
-| `POST /:id/extras`                     | `{ avatars: Avatar[] }`                       | `AdminEvent`, see below. 400 `invalid_request_avatars` / `_avatar`                                   |
-| `GET /:id/guests`                      |                                               | `{ guests: AdminGuest[] }` (no extras)                                                               |
-| `POST /:id/guests/:guestId/delete`     | `{}`                                          | `{ deleted: true }` (their messages go too)                                                          |
-| `GET /:id/messages`                    |                                               | `{ messages: AdminMessage[] }`                                                                       |
-| `POST /:id/messages/:messageId/hide`   | `{}`                                          | `{ updated: true }`                                                                                  |
-| `POST /:id/messages/:messageId/unhide` | `{}`                                          | `{ updated: true }`                                                                                  |
-| `POST /:id/messages/:messageId/delete` | `{}`                                          | `{ deleted: true }`                                                                                  |
-| `GET /:id/export`                      |                                               | CSV file (UTF-8 with BOM), private notes included, not the envelope                                  |
+| Method + path (under `/events`)        | Body                                                   | `data`                                                                                               |
+| -------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `GET /`                                |                                                        | `{ guestbooks: Summary[], maxGuestbooks }`                                                           |
+| `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`            | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour |
+| `GET /:id`                             |                                                        | `AdminEvent`                                                                                         |
+| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused?, wishes? }` | `AdminEvent`. 400 `invalid_request_wishes`, see [Message choices](#message-choices)                  |
+| `POST /:id/delete`                     | `{}`                                                   | `{ deleted: true }`: links and sessions stop, sockets close                                          |
+| `POST /:id/rotate-join-link`           | `{}`                                                   | `AdminEvent`                                                                                         |
+| `POST /:id/rotate-wall-key`            | `{}`                                                   | `AdminEvent`                                                                                         |
+| `POST /:id/cue`                        | `{ cue }`                                              | `{ screens }`: how many open walls got it (0 = none). 400 `invalid_request_cue`                      |
+| `POST /:id/extras`                     | `{ avatars: Avatar[] }`                                | `AdminEvent`, see below. 400 `invalid_request_avatars` / `_avatar`                                   |
+| `GET /:id/guests`                      |                                                        | `{ guests: AdminGuest[] }` (no extras)                                                               |
+| `POST /:id/guests/:guestId/delete`     | `{}`                                                   | `{ deleted: true }` (their messages go too)                                                          |
+| `GET /:id/messages`                    |                                                        | `{ messages: AdminMessage[] }`                                                                       |
+| `POST /:id/messages/:messageId/hide`   | `{}`                                                   | `{ updated: true }`                                                                                  |
+| `POST /:id/messages/:messageId/unhide` | `{}`                                                   | `{ updated: true }`                                                                                  |
+| `POST /:id/messages/:messageId/delete` | `{}`                                                   | `{ deleted: true }`                                                                                  |
+| `GET /:id/export`                      |                                                        | CSV file (UTF-8 with BOM), private notes included, not the envelope                                  |
 
 A deleted message no longer counts towards its guest's 3 (of either kind).
 

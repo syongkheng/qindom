@@ -52,6 +52,12 @@ export interface SceneFrame {
   notes?: SceneNote[];
 }
 
+/**
+ * A message choice on the guests' phones: a ready-made one by its id (fndom holds its words), or the
+ * owner's own words, in English, Chinese or both, with one of fndom's icons.
+ */
+export type GuestbookWish = { id: string } | { icon: string; en?: string; zh?: string };
+
 // ── Request bodies ──
 
 export interface GuestbookJoinBody {
@@ -85,6 +91,8 @@ export interface GuestbookEventBody {
   tableCount?: number;
   isOpen?: boolean;
   isPaused?: boolean;
+  /** 1 to 6 choices; null goes back to the standard ones. */
+  wishes?: GuestbookWish[] | null;
 }
 
 // ── Public responses (no privateText, no secrets) ──
@@ -94,6 +102,8 @@ export interface GuestbookStateDto {
   tableCount: number;
   isOpen: boolean;
   isPaused: boolean;
+  /** The owner's message choices; null = the standard ones. */
+  wishes: GuestbookWish[] | null;
 }
 
 export interface GuestbookPublicEventDto extends GuestbookStateDto {
