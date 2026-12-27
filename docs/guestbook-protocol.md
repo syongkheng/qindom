@@ -28,6 +28,7 @@ A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take 
 | --------------------- | -------------------------------------------------------------------------------- |
 | Guestbooks            | 5 per account, 50 ever (deleted included); 10 creations/hour                     |
 | Sockets               | 5 screens per guestbook, 200 screens and 3000 phones in total (close 1013 above) |
+| Frames from a client  | 1 KB from a phone, 64 KB from a wall (close 1009 above)                          |
 | Tables                | 1–50                                                                             |
 | Guests                | 500 per guestbook                                                                |
 | Submissions per guest | 3                                                                                |
@@ -106,7 +107,7 @@ Shapes:
 
 ## WebSockets
 
-`wss://<api>/guestbook/ws/wall` and `wss://<api>/guestbook/ws/phone`. The `Origin` must be in `ALLOWED_ORIGINS` (else 403 on the upgrade). JSON text frames only, client frames ≤ 1 KB. The first message must be the auth message, within 5 s. The server pings every 25 s.
+`wss://<api>/guestbook/ws/wall` and `wss://<api>/guestbook/ws/phone`. The `Origin` must be in `ALLOWED_ORIGINS` (else 403 on the upgrade). JSON text frames only; client frames ≤ 1 KB from a phone and ≤ 64 KB from a wall. The first message must be the auth message, within 5 s. The server pings every 25 s.
 
 | Close code | Meaning                                                                 | Client should                                                      |
 | ---------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -117,7 +118,7 @@ Shapes:
 
 ### Wall
 
-Send `{ "type": "auth", "key": "<wall key>" }`. The server answers `{ "type": "snapshot", ...snapshot }`, then:
+Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen` is optional (1–64 of `A-Za-z0-9_-`), made once per page and sent again on every reconnect; see [Room view](#room-view). The server answers `{ "type": "snapshot", ...snapshot }`, then:
 
 | Message                                                          | Meaning                                        |
 | ---------------------------------------------------------------- | ---------------------------------------------- |
@@ -129,8 +130,9 @@ Send `{ "type": "auth", "key": "<wall key>" }`. The server answers `{ "type": "s
 | `{ type: "event_updated", title, tableCount, isOpen, isPaused }` |                                                |
 | `{ type: "action", guestId, action }`                            | see below                                      |
 | `{ type: "cue", cue }`                                           | the owner is playing a moment, see below       |
+| `{ type: "report", on }`                                         | start or stop sending `scene`, see Room view   |
 
-Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know. Reconnecting gives a fresh snapshot. The wall sends nothing after auth.
+Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends nothing but `scene`, and that only once the server has asked for it.
 
 `action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`, `jump`. Positions live only on the wall. `jump` = one hop on the spot; a second one before landing is ignored. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
 
@@ -138,7 +140,57 @@ Upsert by id (a change made while the snapshot was loading may arrive again afte
 
 ### Phone
 
-Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`. The server pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop`, which always is). Unknown messages are ignored.
+Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", title, tableCount, isOpen, isPaused }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop`, which always is). Unknown messages are ignored, both ways.
+
+### Room view
+
+A guest's phone can show a close-up of the big screen with their own character. **The wall is the only authority on positions**: it reports what changed, and the server keeps the latest picture in memory and forwards it at once. Phones never get other guests' presses. Nothing is stored.
+
+```
+wall  -- scene -->  server  -- room -->  phones that are watching
+      <-- report --          <-- watch --
+```
+
+**The wall stays silent until it is asked.** It sends `scene` only after `{ "type": "report", "on": true }` on that connection, and stops at `on: false`. (A server without the room view never asks, and would close a wall that sent a large frame.) `on: true` is sent to one wall, the leader, while at least one phone is watching. Every `on: true` must be answered with a full frame.
+
+Wall → server, up to 4 times a second and only when something changed, plus an empty `{ "type": "scene", "v": 1 }` every 5 s:
+
+```jsonc
+{
+  "type": "scene",
+  "v": 1, // world geometry version (see below)
+  "full": true, // every field below, every guest in p: replaces the picture
+  "off": true, // the screen's own switch is off: nothing else is needed
+  "size": [1920, 1080], // the wall's size in CSS pixels, each 100..20000
+  "p": [[7, 5012, 6300, 2500, 600]], // [guestId, x, y, hiMs?, hopMs?]: changed guests only
+  "moment": ["kiss", 1200, 0], // [name or "", elapsedMs, catcher guestId or 0]
+  "evening": false, // the lights
+  "notes": [[31, 0, 9000]], // every note up now: [messageId, greeting 0|1, remainingMs]
+}
+```
+
+`x` and `y` are whole numbers 0..9999 in ten-thousandths of the floor: where the guest is heading, or where they are while walking in from the entrance. The wall sends ids and numbers only; the server adds the words. `moment` names are the wedding cues (not `lights` or `stop`).
+
+A bad frame (wrong type or range, an unknown moment) is ignored whole; unknown guest and message ids are left out. The wall is never closed for one.
+
+Server → phone:
+
+| Message                                                                    | Meaning                                                                                                   |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `{ type: "room", full: true, v, size, guests, p, moment, evening, notes }` | the whole picture: `guests` are `Guest`s, `notes` are `[messageId, guestId, text, greeting, remainingMs]` |
+| `{ type: "room", v, size?, p?, moment?, evening?, notes? }`                | what changed; with nothing, a sign of life                                                                |
+| `{ type: "room_guest", guest }`                                            | joined, or changed their look                                                                             |
+| `{ type: "room_gone", guestId }`                                           | removed: drop them and their notes                                                                        |
+| `{ type: "room_off" }`                                                     | no screen, or its switch is off                                                                           |
+
+- Send `watch` with `on: true` while the view is on screen and visible, `on: false` when not, and again after every reconnect (`ready`). Times are what is left, or has passed, when sent.
+- Only visible messages with public text are ever in `notes`; while paused `notes` is empty. A removed guest or a hidden or deleted message leaves phones at once.
+- A phone gets a full picture at most once every 2 s (an extra one is delayed, not dropped), and scenes are forwarded at most 5 times a second.
+- A phone with more than 64 KB waiting to be sent is skipped, then sent a full picture once it has drained; above 1 MB it is disconnected.
+- No `room` for 12 s means no picture: the phone shows its plain view. It may send `watch` on again, which also makes the server check on the leader.
+- **Leader**: the first wall to report. If it has been silent for more than 12 s the next wall is asked. A wall that reconnects with the `screen` id of the first one to report takes the lead back. A wall that says `off` stays leader, so its switch holds.
+- **`v`** is bumped whenever the wall's world geometry changes (the same `tableCount` and `size` must give the same layout on both sides). A phone with another `v` shows its plain view. The server passes `v` through.
+- **Compatibility**: an old wall ignores `report`; an old phone never sends `watch`; an old server ignores `watch` and never asks a wall to report.
 
 ## Owner endpoints
 
@@ -174,6 +226,7 @@ A deleted message no longer counts towards its guest's 3.
 ## Data and deletion
 
 - Stored: nickname, avatar part ids/colours, messages, private notes, and when the guest agreed to the privacy policy and which version. No photo, name, email or IP.
+- Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook. Positions are never stored.
 - Kept until the owner deletes it; there is no automatic purge.
 - "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables).
 - Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.
