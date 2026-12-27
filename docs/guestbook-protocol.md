@@ -12,11 +12,11 @@ Any signed-in user can create guestbooks (the "owner"); each is its own session.
 
 ### Secrets
 
-| Secret      | Given to       | Sent as                                  | Notes                                                                                                                                    |
-| ----------- | -------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| join token  | QR code, link  | path segment of `/guestbook/join/:token` | 48 hex chars. Rotating blocks new joins; existing guests stay.                                                                           |
-| guest token | one phone      | `X-Guest-Token` header / WS auth message | Returned once by join. Keep in `localStorage`. Stored hashed.                                                                            |
-| wall key    | the LED screen | `X-Wall-Key` header / WS auth message    | Read-only. Rotating closes open walls. Never put it in a URL path or query (a `#fragment` in the wall page link is fine: it isn't sent). |
+| Secret      | Given to       | Sent as                                  | Notes                                                                                                                                                                                    |
+| ----------- | -------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| join token  | QR code, link  | path segment of `/guestbook/join/:token` | 48 hex chars. Rotating blocks new joins; existing guests stay.                                                                                                                           |
+| guest token | one phone      | `X-Guest-Token` header / WS auth message | Returned once by join. Keep in `localStorage`. Stored hashed.                                                                                                                            |
+| wall key    | the LED screen | `X-Wall-Key` header / WS auth message    | Reads, and reports what it played (see [Replay](#replay)). Rotating closes open walls. Never put it in a URL path or query (a `#fragment` in the wall page link is fine: it isn't sent). |
 
 There is one way in: `<fndom>/g/<join token>`, printed as a single QR code. There are no seats. `tableCount` is only how many (unnumbered) tables the wall draws as scenery. Everyone appears at the wall's entrance and walks freely. A `?t=` on an old link, or a `tableNo` in the join body, is ignored. (The `table_no` column remains: 0 for every guest, 65535 to mark an [extra](#extras).)
 
@@ -151,11 +151,36 @@ Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen
 | `{ type: "cue", cue }`                   | the owner is playing a moment, see below       |
 | `{ type: "report", on, lead }`           | whether to send `scene`, see Room view         |
 
-Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends nothing but `scene`: its switch when that changes, and the picture only once the server has asked for it.
+Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends `played` (see [Replay](#replay)) and `scene`: its switch when that changes, and the picture only once the server has asked for it.
 
 `action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`, `jump`. Positions live only on the wall. `jump` = one hop on the spot; a second one before landing is ignored. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
 
-`cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening) or `stop`. Moments are live only: nothing is stored, and a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons, which send nothing to the server.
+`cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening) or `stop`. Moments are live only: a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons. Whatever a screen plays, however it was asked to, it reports, and that is what the [replay](#replay) keeps.
+
+### Replay
+
+The day can be played back to the owner. Guests, extras and messages are kept already; a screen also reports each moment it starts, and the lights, so those can be played again:
+
+```json
+{ "type": "played", "cue": "bouquet", "catcher": 7, "ago": 0 }
+```
+
+- `cue`: a wedding moment, `lights_on`, `lights_off` (how the lights were left, not the switch) or `stop`. `catcher` (a guest id) is who caught the bouquet. `ago` is how many ms ago it was played, up to a day, for a screen that was offline: it keeps them and sends them after its next `snapshot`. A bad message is ignored, never answered.
+- Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own reports are all kept. A guestbook keeps at most 500. Nothing is sent back, and an old server ignores `played`.
+
+`GET /guestbook/admin/events/:id/replay` (owner only, never by wall key) → `Replay`:
+
+```json
+{
+  "title": "…",
+  "tableCount": 12,
+  "guests": [{ "id": 1, "nickname": "…", "avatar": {}, "createdAt": 0 }],
+  "messages": [{ "id": 1, "guestId": 1, "publicText": "…", "createdAt": 0 }],
+  "moments": [{ "cue": "bouquet", "catcherId": 1, "createdAt": 0 }]
+}
+```
+
+It shows what a wall may show, and no more: guests who are still there (extras too), their visible messages with public text, and never a private note. A removed guest's `catcherId` is `null`. Pause is not recorded.
 
 ### Phone
 
@@ -243,6 +268,7 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 | `POST /:id/messages/:messageId/unhide` | `{}`                                                   | `{ updated: true }`                                                                                  |
 | `POST /:id/messages/:messageId/delete` | `{}`                                                   | `{ deleted: true }`                                                                                  |
 | `GET /:id/export`                      |                                                        | CSV file (UTF-8 with BOM), private notes included, not the envelope                                  |
+| `GET /:id/replay`                      |                                                        | `Replay`, see [Replay](#replay)                                                                      |
 
 A deleted message no longer counts towards its guest's 3 (of either kind).
 
@@ -250,8 +276,8 @@ A deleted message no longer counts towards its guest's 3 (of either kind).
 
 ## Data and deletion
 
-- Stored: nickname, avatar part ids/colours, messages, private notes, and when the guest agreed to the privacy policy and which version. No photo, name, email or IP.
-- Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook. Positions are never stored.
+- Stored: nickname, avatar part ids/colours, messages, private notes, when the guest agreed to the privacy policy and which version, and what the screens played with when and who caught the bouquet. No photo, name, email or IP.
+- Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook; the owner can also play the day back with them. Positions are never stored.
 - Kept until the owner deletes it; there is no automatic purge.
 - "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables). Extras are made up, so a removed one's row is deleted outright.
 - Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.

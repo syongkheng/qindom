@@ -8,14 +8,18 @@ import { RecordStatus } from "../constants/RecordStatus.js";
 import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
+import { ITB_GUESTBOOK_MOMENT } from "../models/databases/tb_guestbook_moment.js";
 import {
   EXTRA_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
+  GUESTBOOK_MOMENT_TABLE,
   MAX_GUESTS_TOTAL,
   MAX_MESSAGES_PER_GUEST,
+  MAX_RECORDED_MOMENTS,
   MAX_SECRET_NOTES_PER_GUEST,
+  SAME_MOMENT_MS,
   SECRET_BYTES,
   SECRET_PATTERN,
 } from "./Guestbook.constants.js";
@@ -30,12 +34,14 @@ import {
   GuestbookMeDto,
   GuestbookMessageBody,
   GuestbookOwnMessageDto,
+  GuestbookPlayed,
   GuestbookPostedDto,
   GuestbookPublicEventDto,
   GuestbookStateDto,
   GuestbookWallDto,
   GuestbookWallMessageDto,
   GuestbookWish,
+  PlayedReport,
 } from "./Guestbook.types.js";
 
 const GUEST_COLUMNS = ["id", "event_id", "nickname", "avatar"] as const;
@@ -52,6 +58,8 @@ export const joinLock = (eventId: number) => `join:${eventId}`;
 export const createLock = (userId: number) => `create:${userId}`;
 /** One guest's writes, and their removal, happen one at a time. */
 export const guestLock = (guestId: number) => `guest:${guestId}`;
+/** One guestbook's moments are kept one at a time, so two screens' reports cannot both get in. */
+const momentLock = (eventId: number) => `moments:${eventId}`;
 
 export const newSecret = () => crypto.randomBytes(SECRET_BYTES).toString("hex");
 
@@ -87,8 +95,27 @@ function allowance(sent: Pick<ITB_GUESTBOOK_MESSAGE, "public_text">[]): Guestboo
   };
 }
 
+/** What may be shown of a guestbook: who is still there, and their visible messages without the private part. */
+export async function onShow(db: KnexSqlUtilities, eventId: number) {
+  const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
+  const guests = await db.find<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active, {
+    columns: [...GUEST_COLUMNS, "created_dt"],
+    orderBy: "id",
+  });
+  const messages = await db.find<ITB_GUESTBOOK_MESSAGE>(
+    GUESTBOOK_MESSAGE_TABLE,
+    { ...active, is_hidden: 0 },
+    { columns: WALL_MESSAGE_COLUMNS, orderBy: "id" },
+  );
+  const present = new Set(guests.map((g) => g.id));
+  return { guests, messages: messages.filter((m) => m.public_text && present.has(m.guest_id)) };
+}
+
 /** Guest- and wall-facing side of the guestbook. */
 export class GuestbookService {
+  /** What screens have reported, by guestbook: [what, when, which screen]. */
+  private heard = new Map<number, [cue: GuestbookPlayed, at: number, screen: unknown][]>();
+
   constructor(
     private db: KnexSqlUtilities,
     private relay: GuestbookRelay,
@@ -232,22 +259,34 @@ export class GuestbookService {
   }
 
   async wallSnapshot(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookWallDto> {
-    const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
-    const guests = await this.db.find<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active, {
-      columns: GUEST_COLUMNS,
-      orderBy: "id",
+    const { guests, messages } = await onShow(this.db, event.id!);
+    return { ...toStateDto(event), guests: guests.map(toGuestDto), messages: messages.map(toWallMessageDto) };
+  }
+
+  /**
+   * Keeps what a screen has played, for the replay. A second screen saying the same at the same time adds
+   * nothing; one screen's own reports are all kept, so lights switched back and forth end as they did.
+   */
+  async recordPlayed(eventId: number, screen: unknown, { cue, catcherId, agoMs }: PlayedReport): Promise<void> {
+    const at = Date.now() - Math.round(agoMs);
+    await guestbookLock(momentLock(eventId), async () => {
+      const heard = this.heard.get(eventId) ?? [];
+      if (heard.some(([c, t, by]) => c === cue && by !== screen && Math.abs(t - at) < SAME_MOMENT_MS)) return;
+      const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
+      const kept = await this.db.count<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, active);
+      if (kept >= MAX_RECORDED_MOMENTS) return;
+      const catcher = catcherId
+        ? await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, { ...active, id: catcherId }, ["id"])
+        : undefined;
+      await this.db.insert<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, {
+        event_id: eventId,
+        cue,
+        catcher_guest_id: catcher?.id ?? null,
+        record_status: RecordStatus.ACTIVE,
+        created_dt: at,
+      });
+      this.heard.set(eventId, [...heard, [cue, at, screen]]);
     });
-    const messages = await this.db.find<ITB_GUESTBOOK_MESSAGE>(
-      GUESTBOOK_MESSAGE_TABLE,
-      { ...active, is_hidden: 0 },
-      { columns: WALL_MESSAGE_COLUMNS, orderBy: "id" },
-    );
-    const present = new Set(guests.map((g) => g.id));
-    return {
-      ...toStateDto(event),
-      guests: guests.map(toGuestDto),
-      messages: messages.filter((m) => m.public_text && present.has(m.guest_id)).map(toWallMessageDto),
-    };
   }
 
   private async activeEvent(id: number): Promise<ITB_GUESTBOOK_EVENT | undefined> {

@@ -30,8 +30,11 @@ import {
   validateExtrasBody,
   validateJoinBody,
   validateMessageBody,
+  parsePlayedReport,
   parseSceneFrame,
 } from "./Guestbook.validator.js";
+import type { GuestbookPlayed, PlayedReport } from "./Guestbook.types.js";
+import { Time } from "../constants/Time.js";
 import { REPORTS_PER_SECOND, SLOW_WALL_BYTES } from "./Guestbook.screen.js";
 import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import {
@@ -41,6 +44,7 @@ import {
   MAX_GUESTBOOKS_PER_USER,
   MAX_GUESTS_TOTAL,
   MAX_MESSAGES_PER_GUEST,
+  MAX_RECORDED_MOMENTS,
   MAX_SECRET_NOTES_PER_GUEST,
   isGuestbookPublicPath,
 } from "./Guestbook.constants.js";
@@ -757,6 +761,107 @@ describe("Guestbook moments", () => {
   });
 });
 
+describe("Guestbook replay", () => {
+  const played = (cue: GuestbookPlayed, more: Partial<PlayedReport> = {}) => ({
+    cue,
+    catcherId: null,
+    agoMs: 0,
+    ...more,
+  });
+  const kept = (db: KnexSqlUtilities) =>
+    db.find<{ cue: string; catcher_guest_id: number | null; created_dt: number }>("tb_guestbook_moment", {});
+
+  test("what a screen says it played is checked like a scene", () => {
+    assert.deepEqual(parsePlayedReport({ type: "played", cue: "bouquet", catcher: 4, ago: 1500 }), {
+      cue: "bouquet",
+      catcherId: 4,
+      agoMs: 1500,
+    });
+    assert.deepEqual(parsePlayedReport({ cue: "lights_on" }), played("lights_on"));
+    assert.deepEqual(parsePlayedReport({ cue: "stop", catcher: 0 }), played("stop"));
+    for (const bad of [
+      {},
+      { cue: "lights" },
+      { cue: "march " },
+      { cue: "march", catcher: -1 },
+      { cue: "march", catcher: "4" },
+      { cue: "march", ago: -1 },
+      { cue: "march", ago: Time.DAY_MS + 1 },
+      { cue: "march", ago: "5" },
+    ]) {
+      assert.equal(parsePlayedReport(bad), null, JSON.stringify(bad));
+    }
+  });
+
+  test("two screens playing the same make one row; a screen's own are all kept", async () => {
+    const { db, service, event, join } = await setup();
+    const { guest } = await join();
+    await service.recordPlayed(event.id, "venue", played("bouquet", { catcherId: guest.id }));
+    await service.recordPlayed(event.id, "laptop", played("bouquet"));
+    // lights on, off and on again in moments: the day ends as the screens did
+    for (const cue of ["lights_on", "lights_off", "lights_on"] as const) {
+      await service.recordPlayed(event.id, "venue", played(cue));
+      await service.recordPlayed(event.id, "laptop", played(cue));
+    }
+    // a late report of the same time is the same; one of an earlier time is not, nor is a stranger a catcher
+    await service.recordPlayed(event.id, "laptop", played("lights_off", { agoMs: 1000 }));
+    await service.recordPlayed(event.id, "laptop", played("kiss", { catcherId: 999, agoMs: 60_000 }));
+    const rows = await kept(db);
+    assert.deepEqual(
+      rows.map((r) => [r.cue, r.catcher_guest_id]),
+      [
+        ["bouquet", guest.id],
+        ["lights_on", null],
+        ["lights_off", null],
+        ["lights_on", null],
+        ["kiss", null],
+      ],
+    );
+    assert.ok(Date.now() - rows[4].created_dt >= 60_000);
+  });
+
+  test(`a guestbook keeps at most ${MAX_RECORDED_MOMENTS} of them`, async () => {
+    const { db, service, event } = await setup();
+    for (let i = 0; i <= MAX_RECORDED_MOMENTS; i++) await service.recordPlayed(event.id, "venue", played("toast"));
+    assert.equal((await kept(db)).length, MAX_RECORDED_MOMENTS);
+  });
+
+  test("it shows what a wall may, with when, to the owner alone", async () => {
+    const { service, admin, event, join } = await setup();
+    const ann = await join("Ann");
+    const bo = await join("Bo");
+    await admin.setExtras(OWNER, event.id, { avatars: [validateAvatar(AVATAR)] });
+    await service.postMessage(ann.guestToken, { publicText: "Congrats", privateText: SECRET_NOTE });
+    await service.postMessage(ann.guestToken, { publicText: null, privateText: SECRET_NOTE });
+    await service.postMessage(ann.guestToken, { publicText: "Hidden one", privateText: null });
+    await service.postMessage(bo.guestToken, { publicText: "From Bo", privateText: null });
+    await admin.setHidden(OWNER, event.id, 3, true);
+    await service.recordPlayed(event.id, "venue", played("bouquet", { catcherId: bo.guest.id }));
+    await admin.removeGuest(OWNER, event.id, bo.guest.id);
+
+    const replay = await admin.replay(OWNER, event.id);
+    assert.deepEqual(
+      replay.guests.map((g) => [g.nickname, typeof g.createdAt]),
+      [
+        ["Ann", "number"],
+        ["", "number"],
+      ],
+    );
+    assert.deepEqual(
+      replay.messages.map((m) => m.publicText),
+      ["Congrats"],
+    );
+    assert.deepEqual(
+      replay.moments.map((m) => [m.cue, m.catcherId]),
+      [["bouquet", null]],
+    );
+    assert.equal(replay.title, "A & B");
+    const everything = JSON.stringify(replay);
+    assert.ok(!everything.includes(SECRET_NOTE) && !everything.includes("private"));
+    await assert.rejects(admin.replay(STRANGER, event.id), { code: "entity_not_found" });
+  });
+});
+
 /** A phone watching the room view, and what the wall does for it. */
 async function watching(guests = 2) {
   const context = await setup();
@@ -1453,7 +1558,7 @@ describe("Guestbook HTTP + WebSockets", () => {
   });
 
   test("owner routes need a login", async () => {
-    for (const path of ["/events", "/events/1", "/events/1/messages", "/events/1/export"]) {
+    for (const path of ["/events", "/events/1", "/events/1/messages", "/events/1/export", "/events/1/replay"]) {
       assert.equal((await fetch(`${base}/guestbook/admin${path}`, { headers: headers() })).status, 401, path);
     }
     const res = await fetch(`${base}/guestbook/admin/events`, { method: "POST", headers: headers(), body: "{}" });
@@ -1603,6 +1708,31 @@ describe("Guestbook HTTP + WebSockets", () => {
     assert.equal(await phone.closed, 1009);
     wall.ws.send(JSON.stringify({ padding: "x".repeat(65 * 1024) }));
     assert.equal(await wall.closed, 1009);
+  });
+
+  test("what walls say they played is kept, once however many screens say it", async () => {
+    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
+      title: "Played",
+      tableCount: 2,
+    });
+    const walls = await Promise.all(
+      ["venue-2", "laptop-2"].map((screen) =>
+        open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen }),
+      ),
+    );
+    for (const wall of walls) await wall.next("snapshot");
+    walls[0].ws.send(JSON.stringify({ type: "played", cue: "nonsense" }));
+    for (const wall of walls) wall.ws.send(JSON.stringify({ type: "played", cue: "rings" }));
+    const kept = () => context.db.find<{ cue: string }>("tb_guestbook_moment", { event_id: event.id });
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    for (let i = 0; i < 100 && !(await kept()).length; i++) await wait(5);
+    await wait(30);
+    assert.deepEqual(
+      (await kept()).map((r) => r.cue),
+      ["rings"],
+    );
+    assert.equal(walls[0].ws.readyState, WebSocket.OPEN);
+    for (const wall of walls) wall.ws.terminate();
   });
 
   test("shared dispatcher: foreign origin 403, unknown path 404", async () => {

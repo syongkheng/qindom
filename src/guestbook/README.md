@@ -2,20 +2,21 @@
 
 Wedding digital guestbook: sessions owned by signed-in users, guests without accounts, a 2D wall on an LED screen. **API, socket, limits and deletion behaviour: [docs/guestbook-protocol.md](../../docs/guestbook-protocol.md)** (not repeated here).
 
-| File                           | Role                                                                                    |
-| ------------------------------ | --------------------------------------------------------------------------------------- |
-| `Guestbook.controller.ts`      | `/guestbook` (`mw.guestbook`): guests and `GET /wall`                                   |
-| `GuestbookAdmin.controller.ts` | `/guestbook/admin` (`mw.auth`, owner-scoped)                                            |
-| `Guestbook.service.ts`         | join, session, avatar, messages, wall snapshot                                          |
-| `GuestbookAdmin.service.ts`    | create, list, settings, delete, moderation, CSV export (all through `load(userId, id)`) |
-| `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)   |
-| `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher          |
-| `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure   |
-| `Guestbook.validator.ts`       | text cleaning, avatar allow-list, message choices, the wall's `scene` frames            |
+| File                           | Role                                                                                     |
+| ------------------------------ | ---------------------------------------------------------------------------------------- |
+| `Guestbook.controller.ts`      | `/guestbook` (`mw.guestbook`): guests and `GET /wall`                                    |
+| `GuestbookAdmin.controller.ts` | `/guestbook/admin` (`mw.auth`, owner-scoped)                                             |
+| `Guestbook.service.ts`         | join, session, avatar, messages, wall snapshot, what the screens played                  |
+| `GuestbookAdmin.service.ts`    | create, list, settings, delete, moderation, CSV, replay (all through `load(userId, id)`) |
+| `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)    |
+| `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher           |
+| `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure    |
+| `Guestbook.validator.ts`       | text cleaning, avatar allow-list, message choices, the wall's `scene` frames             |
 
-Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = owner), `tb_guestbook_guest`, `tb_guestbook_message`.
+Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = owner), `tb_guestbook_guest`, `tb_guestbook_message`, `tb_guestbook_moment` (what the screens played).
 
 - `private_text` is only read by the guest's own queries (to report `hasPrivateText`) and the owner's. Wall queries don't select it.
+- The replay shows what the wall shows: both go through `onShow`, which never selects `private_text`.
 - There are no seats: a guest's `table_no` is stored as 0, and `table_count` is only how many tables the wall draws.
 - Extras (the owner's atmosphere characters) are guest rows with `nickname` "" and `table_no` `EXTRA_TABLE_NO`. Anything that counts or lists guests must leave them out.
 - Room view: the wall is the only authority on positions; the cache is seeded from the wall snapshot and kept current by `publish()`, with no queries of its own. Walls and phones have separate socket servers, because a wall's frames are up to 64 KB and a phone's 1 KB.

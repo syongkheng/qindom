@@ -12,6 +12,7 @@ import {
   GuestbookAdminMessageListDto,
   GuestbookCueDto,
   GuestbookDeletedDto,
+  GuestbookReplayDto,
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
 
@@ -143,6 +144,13 @@ export default function createGuestbookAdminController(db: KnexSqlUtilities, rel
       "Failed to delete the message",
       async (r, cr) =>
         cr.ok<GuestbookDeletedDto>(await svc.deleteMessage(...ids(r), validateIdParam(r.params.messageId))),
+    ),
+  );
+
+  router.get(
+    "/events/:id/replay",
+    route("GuestbookAdminController.GET /events/:id/replay", "Failed to load the day", async (req, cr) =>
+      cr.ok<GuestbookReplayDto>(await svc.replay(...ids(req))),
     ),
   );
 

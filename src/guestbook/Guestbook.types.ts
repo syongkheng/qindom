@@ -29,6 +29,24 @@ export type GuestbookCue = (typeof GUESTBOOK_CUES)[number];
 /** The cues that play out as a moment with the couple: all but the lights and stop. */
 export type GuestbookMoment = Exclude<GuestbookCue, "lights" | "stop">;
 
+/** What a screen reports having played. The lights are told by how they were left, not by the switch. */
+export const GUESTBOOK_PLAYED = [
+  ...GUESTBOOK_CUES.filter((cue): cue is GuestbookMoment => cue !== "lights" && cue !== "stop"),
+  "lights_on",
+  "lights_off",
+  "stop",
+] as const;
+export type GuestbookPlayed = (typeof GUESTBOOK_PLAYED)[number];
+
+/** A wall's `played` message, once validated. */
+export interface PlayedReport {
+  cue: GuestbookPlayed;
+  /** Who caught the bouquet; null when nobody did. */
+  catcherId: number | null;
+  /** How long ago it was played: 0 unless the screen was offline then. */
+  agoMs: number;
+}
+
 // ── Room view (see docs/guestbook-protocol.md) ──
 
 /** `x` and `y` in ten-thousandths of the floor; the times are what is left of a wave and a hop. */
@@ -193,6 +211,27 @@ export interface GuestbookAdminMessageDto {
   privateText: string | null;
   isHidden: boolean;
   createdAt: number;
+}
+
+// ── Replay (owner only, and never a private note) ──
+
+export interface GuestbookReplayGuestDto extends GuestbookGuestDto {
+  createdAt: number;
+}
+
+export interface GuestbookReplayMomentDto {
+  cue: GuestbookPlayed;
+  catcherId: number | null;
+  createdAt: number;
+}
+
+/** What is still on show of a guestbook, with when each thing happened. */
+export interface GuestbookReplayDto {
+  title: string;
+  tableCount: number;
+  guests: GuestbookReplayGuestDto[];
+  messages: GuestbookWallMessageDto[];
+  moments: GuestbookReplayMomentDto[];
 }
 
 export interface GuestbookAdminGuestListDto {

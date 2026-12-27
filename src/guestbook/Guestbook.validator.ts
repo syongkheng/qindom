@@ -6,6 +6,7 @@ import {
   COLOUR_PATTERN,
   MAX_EXTRAS,
   MAX_GUESTS_TOTAL,
+  MAX_PLAYED_AGO_MS,
   MAX_TABLE_COUNT,
   MAX_WISHES,
   NICKNAME_MAX_LENGTH,
@@ -34,7 +35,10 @@ import {
   GuestbookJoinBody,
   GuestbookMessageBody,
   GuestbookMoment,
+  GUESTBOOK_PLAYED,
+  GuestbookPlayed,
   GuestbookWish,
+  PlayedReport,
   SceneFrame,
   SceneMoment,
   SceneNote,
@@ -242,4 +246,13 @@ export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | 
   }
   // a full picture cannot be drawn without knowing the screen it was laid out on
   return frame.full && !frame.size ? null : frame;
+}
+
+/** A wall's `played` message; null when anything in it is wrong, as with `scene`. */
+export function parsePlayedReport(message: Record<string, unknown>): PlayedReport | null {
+  const { cue, catcher = 0, ago = 0 } = message;
+  if (!GUESTBOOK_PLAYED.includes(cue as GuestbookPlayed)) return null;
+  if (catcher !== 0 && !isId(catcher)) return null;
+  if (!isNumber(ago, 0, MAX_PLAYED_AGO_MS)) return null;
+  return { cue: cue as GuestbookPlayed, catcherId: (catcher as number) || null, agoMs: ago as number };
 }

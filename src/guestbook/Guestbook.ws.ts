@@ -9,6 +9,7 @@ import { HttpStatus, registerUpgradeRoutes, rejectUpgrade, toBuffer } from "../u
 import { SCREEN_ID_PATTERN, WALL_MAX_PAYLOAD_BYTES } from "./Guestbook.constants.js";
 import { GUESTBOOK_CLOSE_UNAUTHORISED, GuestbookRelay } from "./Guestbook.relay.js";
 import type { GuestbookService } from "./Guestbook.service.js";
+import { parsePlayedReport } from "./Guestbook.validator.js";
 
 export const GUESTBOOK_WS_PHONE_PATH = "/guestbook/ws/phone";
 export const GUESTBOOK_WS_WALL_PATH = "/guestbook/ws/wall";
@@ -24,7 +25,7 @@ export const GUESTBOOK_UPGRADE_LIMIT = 1200;
 const CLOSE_INTERNAL_ERROR = 1011;
 
 export interface GuestbookWebSocketDeps {
-  service: Pick<GuestbookService, "authenticateGuest" | "authenticateWall" | "wallSnapshot">;
+  service: Pick<GuestbookService, "authenticateGuest" | "authenticateWall" | "wallSnapshot" | "recordPlayed">;
   relay: GuestbookRelay;
   allowedOrigins: readonly string[];
   authTimeoutMs?: number;
@@ -151,6 +152,13 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
       relay.sendSnapshot(conn, await service.wallSnapshot(event));
       return (message) => {
         if (message.type === "scene") relay.onScene(conn, message);
+        else if (message.type === "played") {
+          const played = parsePlayedReport(message);
+          // by its screen id a screen is still itself after reconnecting
+          if (played) {
+            service.recordPlayed(event.id!, screenId ?? conn, played).catch((err) => logError("moment", err));
+          }
+        }
       };
     });
 

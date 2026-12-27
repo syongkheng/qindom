@@ -5,11 +5,13 @@ import { sha256Hex } from "../utils/HashUtilities.js";
 import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
+import { ITB_GUESTBOOK_MOMENT } from "../models/databases/tb_guestbook_moment.js";
 import {
   EXTRA_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
+  GUESTBOOK_MOMENT_TABLE,
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
 } from "./Guestbook.constants.js";
@@ -19,6 +21,7 @@ import {
   guestLock,
   joinLock,
   newSecret,
+  onShow,
   toGuestDto,
   toStateDto,
   toWallMessageDto,
@@ -36,6 +39,7 @@ import {
   GuestbookDeletedDto,
   GuestbookEventBody,
   GuestbookExtrasBody,
+  GuestbookReplayDto,
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
 
@@ -185,6 +189,29 @@ export class GuestbookAdminService {
           },
         ];
       }),
+    };
+  }
+
+  /** The day, to be played back: what a screen may show and when, never a private note. */
+  async replay(userId: number, eventId: number): Promise<GuestbookReplayDto> {
+    const event = await this.load(userId, eventId);
+    const { guests, messages } = await onShow(this.db, eventId);
+    const moments = await this.db.find<ITB_GUESTBOOK_MOMENT>(
+      GUESTBOOK_MOMENT_TABLE,
+      { event_id: eventId, record_status: RecordStatus.ACTIVE },
+      { columns: ["id", "cue", "catcher_guest_id", "created_dt"], orderBy: "created_dt" },
+    );
+    const present = new Set(guests.map((g) => g.id));
+    return {
+      title: event.title,
+      tableCount: event.table_count,
+      guests: guests.map((guest) => ({ ...toGuestDto(guest), createdAt: Number(guest.created_dt) })),
+      messages: messages.map(toWallMessageDto),
+      moments: moments.map((m) => ({
+        cue: m.cue,
+        catcherId: present.has(m.catcher_guest_id!) ? m.catcher_guest_id : null,
+        createdAt: Number(m.created_dt),
+      })),
     };
   }
 

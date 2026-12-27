@@ -1,6 +1,9 @@
+import { Time } from "../constants/Time.js";
+
 export const GUESTBOOK_EVENT_TABLE = "tb_guestbook_event";
 export const GUESTBOOK_GUEST_TABLE = "tb_guestbook_guest";
 export const GUESTBOOK_MESSAGE_TABLE = "tb_guestbook_message";
+export const GUESTBOOK_MOMENT_TABLE = "tb_guestbook_moment";
 
 /** Live guestbooks per account, and ever created (deleted ones keep their rows). */
 export const MAX_GUESTBOOKS_PER_USER = 5;
@@ -47,6 +50,14 @@ export const SCENE_MAX_REMAINING_MS = 60_000;
 export const SCENE_MAX_ELAPSED_MS = 10 * 60_000;
 export const SCENE_MAX_NOTES = 10;
 export const SCENE_MAX_VERSION = 1000;
+
+// Moments kept for the replay: what the screens report having played.
+/** Per guestbook: far more than a wedding day plays. */
+export const MAX_RECORDED_MOMENTS = 500;
+/** Two screens play the same thing at the same time: reports from different ones this close are one. */
+export const SAME_MOMENT_MS = 5 * Time.SECOND_MS;
+/** A screen that was offline reports late; anything said to be older than this is not believed. */
+export const MAX_PLAYED_AGO_MS = Time.DAY_MS;
 
 /** Join token and wall key: 24 random bytes as 48 hex chars (hex, because the column collation ignores case). */
 export const SECRET_BYTES = 24;
