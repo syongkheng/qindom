@@ -9,6 +9,13 @@ export const MAX_GUESTBOOKS_EVER_PER_USER = 50;
 export const MAX_TABLE_COUNT = 50;
 export const MAX_GUESTS_TOTAL = 500;
 export const MAX_MESSAGES_PER_GUEST = 3;
+/** Characters the owner adds for atmosphere. Not guests: nameless, not counted and not listed. */
+export const MAX_EXTRAS = 40;
+/**
+ * The `table_no` that marks an extra's row. Guests have 0, or a table number from before seats were
+ * dropped, which never went above `MAX_TABLE_COUNT`.
+ */
+export const EXTRA_TABLE_NO = 65_535;
 
 // Column widths, in characters. Keep in sync with the migration and fndom's inputs.
 export const TITLE_MAX_LENGTH = 100;

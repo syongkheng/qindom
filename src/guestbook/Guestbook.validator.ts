@@ -4,6 +4,7 @@ import {
   AVATAR_COLOURS,
   AVATAR_PARTS,
   COLOUR_PATTERN,
+  MAX_EXTRAS,
   MAX_GUESTS_TOTAL,
   MAX_TABLE_COUNT,
   NICKNAME_MAX_LENGTH,
@@ -25,6 +26,7 @@ import {
   GUESTBOOK_CUES,
   GuestbookCue,
   GuestbookEventBody,
+  GuestbookExtrasBody,
   GuestbookJoinBody,
   GuestbookMessageBody,
   GuestbookMoment,
@@ -131,6 +133,13 @@ export function validateCueBody(body: Record<string, unknown> = {}): GuestbookCu
   return { cue: body.cue as GuestbookCue };
 }
 
+export function validateExtrasBody(body: Record<string, unknown> = {}): GuestbookExtrasBody {
+  V.required(body.avatars, "avatars");
+  if (!Array.isArray(body.avatars)) throw new Exceptions.InvalidRequest("avatars", "format");
+  if (body.avatars.length > MAX_EXTRAS) throw new Exceptions.InvalidRequest("avatars", "limit");
+  return { avatars: body.avatars.map(validateAvatar) };
+}
+
 export function validateIdParam(value: unknown): number {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1) throw new Exceptions.InvalidRequest("id", "format");
@@ -191,7 +200,7 @@ export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | 
     frame.size = size;
   }
   if (p !== undefined) {
-    if (!isListOf<ScenePosition>(p, MAX_GUESTS_TOTAL, isPosition)) return null;
+    if (!isListOf<ScenePosition>(p, MAX_GUESTS_TOTAL + MAX_EXTRAS, isPosition)) return null;
     frame.p = p;
   }
   if (moment !== undefined) {

@@ -16,7 +16,8 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = owner), `tb_guestbook_guest`, `tb_guestbook_message`.
 
 - `private_text` is only read by the guest's own queries (to report `hasPrivateText`) and the owner's. Wall queries don't select it.
-- There are no seats: `table_no` is unused and always stored as 0. `table_count` is only how many tables the wall draws.
+- There are no seats: a guest's `table_no` is stored as 0, and `table_count` is only how many tables the wall draws.
+- Extras (the owner's atmosphere characters) are guest rows with `nickname` "" and `table_no` `EXTRA_TABLE_NO`. Anything that counts or lists guests must leave them out.
 - Room view: the wall is the only authority on positions; the cache is seeded from the wall snapshot and kept current by `publish()`, with no queries of its own. Walls and phones have separate socket servers, because a wall's frames are up to 64 KB and a phone's 1 KB.
 - Load test (no database, no env file): `node --import tsx scripts/guestbook-load.ts [seconds] [phones] [moving]`.
 - Ownership: never read or write an event, guest or message by id alone; scope by the owner, then by that event.

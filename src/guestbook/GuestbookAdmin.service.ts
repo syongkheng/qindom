@@ -1,10 +1,12 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
+import { sha256Hex } from "../utils/HashUtilities.js";
 import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import {
+  EXTRA_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
@@ -33,6 +35,7 @@ import {
   GuestbookCueDto,
   GuestbookDeletedDto,
   GuestbookEventBody,
+  GuestbookExtrasBody,
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
 
@@ -224,6 +227,42 @@ export class GuestbookAdminService {
     return { deleted: true };
   }
 
+  /**
+   * Makes the guestbook hold as many extras as there are looks in the list: those there keep theirs,
+   * missing ones are added and surplus ones removed, newest first. An extra is a guest row with no name,
+   * marked by its table number, whose token nobody is ever given.
+   */
+  async setExtras(userId: number, eventId: number, body: GuestbookExtrasBody): Promise<GuestbookAdminEventDto> {
+    await this.load(userId, eventId);
+    // The join lock: one at a time, and not while the guestbook is being deleted.
+    return guestbookLock(joinLock(eventId), async () => {
+      const event = await this.load(userId, eventId);
+      const where = { event_id: eventId, table_no: EXTRA_TABLE_NO };
+      const extras = await this.db.find<ITB_GUESTBOOK_GUEST>(
+        GUESTBOOK_GUEST_TABLE,
+        { ...where, record_status: RecordStatus.ACTIVE },
+        { columns: ["id"], orderBy: "id" },
+      );
+      for (const { id } of extras.slice(body.avatars.length).reverse()) {
+        // made up, so nothing to keep: gone for good
+        await this.db.delete<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, { ...where, id });
+        this.relay.removeGuest(eventId, id!);
+      }
+      for (const avatar of body.avatars.slice(extras.length)) {
+        const row = await this.db.insert<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
+          ...where,
+          token_hash: sha256Hex(newSecret()),
+          nickname: "",
+          avatar: JSON.stringify(avatar),
+          record_status: RecordStatus.ACTIVE,
+          created_dt: Date.now(),
+        });
+        this.relay.publish(eventId, { type: "guest_joined", guest: toGuestDto(row) });
+      }
+      return this.toAdminDto(event);
+    });
+  }
+
   /** Removes the guest and their messages; their phone's session stops working. */
   async removeGuest(userId: number, eventId: number, guestId: number): Promise<GuestbookDeletedDto> {
     await this.load(userId, eventId);
@@ -278,12 +317,14 @@ export class GuestbookAdminService {
     if (!message) throw new Exceptions.NotFound("Message not found");
     return message;
   }
-  private activeGuests(eventId: number): Promise<ITB_GUESTBOOK_GUEST[]> {
-    return this.db.find<ITB_GUESTBOOK_GUEST>(
+  /** The people who joined: the owner's extras are left out. */
+  private async activeGuests(eventId: number): Promise<ITB_GUESTBOOK_GUEST[]> {
+    const rows = await this.db.find<ITB_GUESTBOOK_GUEST>(
       GUESTBOOK_GUEST_TABLE,
       { event_id: eventId, record_status: RecordStatus.ACTIVE },
-      { columns: ["id", "event_id", "nickname", "avatar", "created_dt"], orderBy: "id" },
+      { columns: ["id", "event_id", "nickname", "table_no", "avatar", "created_dt"], orderBy: "id" },
     );
+    return rows.filter((row) => row.table_no !== EXTRA_TABLE_NO);
   }
 
   private activeMessages(eventId: number): Promise<ITB_GUESTBOOK_MESSAGE[]> {
@@ -296,10 +337,16 @@ export class GuestbookAdminService {
 
   private async toSummaryDto(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookAdminSummaryDto> {
     const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
+    const rows = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
+    const extraCount = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
+      ...active,
+      table_no: EXTRA_TABLE_NO,
+    });
     return {
       id: event.id!,
       ...toStateDto(event),
-      guestCount: await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active),
+      guestCount: rows - extraCount,
+      extraCount,
       messageCount: await this.db.count<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, active),
       createdAt: Number(event.created_dt),
     };

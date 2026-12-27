@@ -9,6 +9,7 @@ import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 import {
+  EXTRA_TABLE_NO,
   GUESTBOOK_EVENT_TABLE,
   GUESTBOOK_GUEST_TABLE,
   GUESTBOOK_MESSAGE_TABLE,
@@ -103,8 +104,12 @@ export class GuestbookService {
       if (!event.is_open) throw new Exceptions.GuestbookClosed();
       const consentVersion = requireConsent(body.consentVersion);
       const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
-      const total = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
-      if (total >= MAX_GUESTS_TOTAL) throw new Exceptions.InvalidRequest("guests", "limit");
+      const rows = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
+      const extras = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
+        ...active,
+        table_no: EXTRA_TABLE_NO,
+      });
+      if (rows - extras >= MAX_GUESTS_TOTAL) throw new Exceptions.InvalidRequest("guests", "limit");
 
       const guestToken = newSecret();
       const row = await this.db.insert<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {

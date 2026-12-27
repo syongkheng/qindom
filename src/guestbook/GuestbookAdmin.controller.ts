@@ -4,7 +4,7 @@ import { getUser, route } from "../utils/RequestUtilities.js";
 import { guestbookCreateLimiter } from "../middlewares/RateLimiter.js";
 import { GuestbookAdminService } from "./GuestbookAdmin.service.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
-import { validateCueBody, validateEventBody, validateIdParam } from "./Guestbook.validator.js";
+import { validateCueBody, validateEventBody, validateExtrasBody, validateIdParam } from "./Guestbook.validator.js";
 import {
   GuestbookAdminEventDto,
   GuestbookAdminGuestListDto,
@@ -87,6 +87,14 @@ export default function createGuestbookAdminController(db: KnexSqlUtilities, rel
     route("GuestbookAdminController.POST /events/:id/cue", "Failed to play the moment", async (req, cr) => {
       const { cue } = validateCueBody(req.body);
       return cr.ok<GuestbookCueDto>(await svc.cue(...ids(req), cue));
+    }),
+  );
+
+  router.post(
+    "/events/:id/extras",
+    route("GuestbookAdminController.POST /events/:id/extras", "Failed to update the screen", async (req, cr) => {
+      const body = validateExtrasBody(req.body);
+      return cr.ok<GuestbookAdminEventDto>(await svc.setExtras(...ids(req), body));
     }),
   );
 

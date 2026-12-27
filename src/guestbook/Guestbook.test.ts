@@ -26,6 +26,7 @@ import {
   cleanText,
   validateAvatar,
   validateCueBody,
+  validateExtrasBody,
   validateJoinBody,
   validateMessageBody,
   parseSceneFrame,
@@ -33,6 +34,8 @@ import {
 import { REPORTS_PER_SECOND, SLOW_WALL_BYTES } from "./Guestbook.screen.js";
 import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import {
+  EXTRA_TABLE_NO,
+  MAX_EXTRAS,
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
   MAX_GUESTS_TOTAL,
@@ -65,9 +68,12 @@ function fakeDb() {
     rows(table).filter((row) => Object.entries(where).every(([k, v]) => row[k] === v));
   const pick = (row: Row, columns?: readonly string[]) =>
     !columns || columns[0] === "*" ? { ...row } : Object.fromEntries(columns.map((c) => [c, row[c]]));
+  const lastIds = new Map<string, number>();
   const db = {
     async insert(table: string, data: Row) {
-      const row = { id: rows(table).length + 1, ...data };
+      const id = (lastIds.get(table) ?? 0) + 1;
+      lastIds.set(table, id);
+      const row = { id, ...data };
       rows(table).push(row);
       return { ...row };
     },
@@ -82,6 +88,14 @@ function fakeDb() {
       const found = matching(table, where);
       for (const row of found) Object.assign(row, data);
       return found;
+    },
+    async delete(table: string, where: Row) {
+      const gone = new Set(matching(table, where));
+      tables.set(
+        table,
+        rows(table).filter((row) => !gone.has(row)),
+      );
+      return gone.size;
     },
     async count(table: string, where: Row) {
       return matching(table, where).length;
@@ -327,7 +341,10 @@ describe("Guestbook ownership and accounts", () => {
       const res = await fetch(url + path, {
         method,
         headers: { "x-user": String(user), "Content-Type": "application/json" },
-        body: method === "POST" ? JSON.stringify({ title: "hijacked", isOpen: false, cue: "toast" }) : undefined,
+        body:
+          method === "POST"
+            ? JSON.stringify({ title: "hijacked", isOpen: false, cue: "toast", avatars: [AVATAR] })
+            : undefined,
       });
       return { status: res.status, text: await res.text() };
     };
@@ -341,6 +358,7 @@ describe("Guestbook ownership and accounts", () => {
       ["POST", "/rotate-join-link"],
       ["POST", "/rotate-wall-key"],
       ["POST", "/cue"],
+      ["POST", "/extras"],
       ["GET", "/guests"],
       ["POST", "/guests/1/delete"],
       ["GET", "/messages"],
@@ -468,6 +486,125 @@ describe("Guestbook ownership and accounts", () => {
     await assert.rejects(admin.create(OWNER, { title: "Again", tableCount: 1 }), {
       code: "invalid_request_guestbooks",
     });
+  });
+});
+
+describe("Guestbook extras", () => {
+  /** `count` looks, each with its own hair colour, so that who kept what can be told. */
+  const looks = (count: number, from = 0) =>
+    Array.from({ length: count }, (_, i) =>
+      validateAvatar({ ...AVATAR, hairColor: `#${(from + i).toString(16).padStart(6, "0")}` }),
+    );
+  type GuestRow = { id: number; nickname: string; table_no: number; token_hash: string; consent_dt?: number };
+  const extraRows = (db: KnexSqlUtilities) => db.find<GuestRow>("tb_guestbook_guest", { table_no: EXTRA_TABLE_NO });
+  const hairOf = async (service: GuestbookService, wallKey: string) =>
+    (await service.wall(wallKey)).guests.filter((g) => !g.nickname).map((g) => g.avatar.hairColor);
+
+  test("the list is the number wanted: those there keep their looks, surplus go newest first", async () => {
+    const { db, service, admin, event, join, wall } = await setup();
+    const { guest } = await join("Ann");
+
+    const added = await admin.setExtras(OWNER, event.id, { avatars: looks(3) });
+    assert.deepEqual([added.extraCount, added.guestCount], [3, 1]);
+    assert.deepEqual(await hairOf(service, event.wallKey), ["#000000", "#000001", "#000002"]);
+    const joined = wall.sent.filter((m) => m.type === "guest_joined" && !m.guest.nickname);
+    assert.equal(joined.length, 3);
+
+    // the same again changes nothing, whatever the looks say
+    const sent = wall.sent.length;
+    await admin.setExtras(OWNER, event.id, { avatars: looks(3, 100) });
+    assert.equal(wall.sent.length, sent);
+    assert.deepEqual(await hairOf(service, event.wallKey), ["#000000", "#000001", "#000002"]);
+
+    // more: only the missing ones are added, from their places in the list
+    await admin.setExtras(OWNER, event.id, { avatars: looks(5, 100) });
+    assert.deepEqual(await hairOf(service, event.wallKey), ["#000000", "#000001", "#000002", "#000067", "#000068"]);
+
+    // fewer: the newest go, for good, and the walls hear of each
+    const ids = (await extraRows(db)).map((row) => row.id);
+    const before = wall.sent.length;
+    const fewer = await admin.setExtras(OWNER, event.id, { avatars: looks(2) });
+    assert.equal(fewer.extraCount, 2);
+    assert.deepEqual(
+      wall.sent.slice(before),
+      ids
+        .slice(2)
+        .reverse()
+        .map((guestId) => ({ type: "guest_removed", guestId })),
+    );
+    assert.deepEqual(
+      (await extraRows(db)).map((row) => row.id),
+      ids.slice(0, 2),
+    );
+
+    await admin.setExtras(OWNER, event.id, { avatars: [] });
+    assert.deepEqual(await extraRows(db), []);
+    assert.deepEqual(
+      (await service.wall(event.wallKey)).guests.map((g) => g.id),
+      [guest.id],
+    );
+  });
+
+  test("an extra is not a guest: no name, no consent, not counted, not listed, not in the export", async () => {
+    const { db, service, admin, event, join } = await setup();
+    const { guestToken } = await join("Ann");
+    await service.postMessage(guestToken, { publicText: "hi", privateText: null });
+    await admin.setExtras(OWNER, event.id, { avatars: looks(2) });
+
+    const rows = await extraRows(db);
+    assert.ok(rows.every((row) => row.nickname === "" && row.consent_dt === undefined));
+    assert.equal(new Set(rows.map((row) => row.token_hash)).size, 2);
+    assert.equal((await admin.get(OWNER, event.id)).guestCount, 1);
+    assert.deepEqual(
+      (await admin.list(OWNER)).guestbooks.map((g) => [g.guestCount, g.extraCount]),
+      [[1, 2]],
+    );
+    assert.deepEqual(
+      (await admin.listGuests(OWNER, event.id)).guests.map((g) => g.nickname),
+      ["Ann"],
+    );
+    assert.equal((await admin.exportCsv(OWNER, event.id)).trim().split("\r\n").length, 2);
+  });
+
+  test(`extras leave all ${MAX_GUESTS_TOTAL} places to guests`, async () => {
+    const { admin, event, join } = await setup();
+    await admin.setExtras(OWNER, event.id, { avatars: looks(MAX_EXTRAS) });
+    const results = await Promise.allSettled(Array.from({ length: MAX_GUESTS_TOTAL + 1 }, () => join()));
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_GUESTS_TOTAL);
+    const full = await admin.get(OWNER, event.id);
+    assert.deepEqual([full.guestCount, full.extraCount], [MAX_GUESTS_TOTAL, MAX_EXTRAS]);
+  });
+
+  test("asked twice at once, they are added once", async () => {
+    const { admin, event } = await setup();
+    await Promise.all([1, 2].map(() => admin.setExtras(OWNER, event.id, { avatars: looks(4) })));
+    assert.equal((await admin.get(OWNER, event.id)).extraCount, 4);
+  });
+
+  test("only your own guestbook, and not one deleted meanwhile", async () => {
+    const { admin, event } = await setup();
+    const notFound = { code: "entity_not_found" };
+    await assert.rejects(admin.setExtras(STRANGER, event.id, { avatars: looks(1) }), notFound);
+    const [removed, added] = await Promise.allSettled([
+      admin.remove(OWNER, event.id),
+      admin.setExtras(OWNER, event.id, { avatars: looks(1) }),
+    ]);
+    assert.deepEqual([removed.status, added.status], ["fulfilled", "rejected"]);
+  });
+
+  test(`the body: a list of 0 to ${MAX_EXTRAS} allow-listed looks`, () => {
+    assert.equal(validateExtrasBody({ avatars: [] }).avatars.length, 0);
+    assert.equal(validateExtrasBody({ avatars: looks(MAX_EXTRAS) }).avatars.length, MAX_EXTRAS);
+    for (const avatars of [undefined, 3, "x", {}, looks(MAX_EXTRAS + 1), [{ ...AVATAR, hair: "wig" }], [null]]) {
+      assert.throws(() => validateExtrasBody({ avatars }), /avatar/, JSON.stringify(avatars));
+    }
+  });
+
+  test("a full room's frame, guests and extras, is taken", () => {
+    const positions = (count: number) => Array.from({ length: count }, (_, i) => [i + 1, 0, 0]);
+    const frame = (count: number) => parseSceneFrame({ ...FULL_SCENE, v: 1, p: positions(count) });
+    assert.ok(frame(MAX_GUESTS_TOTAL + MAX_EXTRAS));
+    assert.equal(frame(MAX_GUESTS_TOTAL + MAX_EXTRAS + 1), null);
   });
 });
 
@@ -762,7 +899,7 @@ describe("Guestbook room view", () => {
       { p: [[a, 0.5, 0]] },
       { p: [[a, 0, 0, Infinity]] },
       { p: [[a, 0]] },
-      { p: Array(501).fill([a, 0, 0]) },
+      { p: Array(MAX_GUESTS_TOTAL + MAX_EXTRAS + 1).fill([a, 0, 0]) },
       { moment: ["stop", 0, 0] },
       { moment: ["lights", 0, 0] },
       { moment: ["party", 0, 0] },
@@ -1245,6 +1382,30 @@ describe("Guestbook HTTP + WebSockets", () => {
     }
     const res = await fetch(`${base}/guestbook/admin/events`, { method: "POST", headers: headers(), body: "{}" });
     assert.equal(res.status, 401);
+  });
+
+  test(`the longest list of ${MAX_EXTRAS} extras fits under the body limit`, async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = "guestbook-test-secret";
+    const token = signToken({ id: OWNER, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 });
+    const user = mock.method(mysqlDb, "findOne", async () => ({ id: OWNER, token, roles: "[]" }));
+    const longest = {
+      ...AVATAR,
+      hair: "ponytail",
+      top: "tshirt",
+      bottom: "trousers",
+      accessory: "glasses",
+    };
+    const res = await fetch(`${base}/guestbook/admin/events/${context.event.id}/extras`, {
+      method: "POST",
+      headers: headers({ Cookie: `jwt_token=${token}; csrf_token=abc`, "X-CSRF-Token": "abc" }),
+      body: JSON.stringify({ avatars: Array.from({ length: MAX_EXTRAS }, () => longest) }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { data: { extraCount: number } }).data.extraCount, MAX_EXTRAS);
+    user.mock.restore();
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
   });
 
   test("any signed-in account can create, but only with the CSRF header", async () => {
