@@ -191,6 +191,8 @@ export interface GuestbookWallDto extends GuestbookStateDto {
   recent: GuestbookRecentDto[];
   /** Ids of those who have joined since the last farewell in `recent` began: they are still in the room. */
   newcomers?: number[];
+  /** The server's clock as this was made, to tell from a message's time how long ago it was written. */
+  now?: number;
 }
 
 export interface GuestbookRecentDto {

@@ -63,12 +63,22 @@ export const guestLock = (guestId: number) => `guest:${guestId}`;
 /** One guestbook's moments are kept one at a time, so two screens' reports cannot both get in. */
 const momentLock = (eventId: number) => `moments:${eventId}`;
 
-/** Writes one moment down, unless the day has had its fill of them. Only inside `momentLock`. */
+/**
+ * Writes one moment down, unless the day has had its fill of them: `always` is for what the owner asks for,
+ * which is never dropped unsaid. Only inside `momentLock`.
+ */
 async function writeMoment(
   db: KnexSqlUtilities,
-  moment: { eventId: number; cue: GuestbookPlayed; catcherId: number | null; at: number; now: number },
+  moment: {
+    eventId: number;
+    cue: GuestbookPlayed;
+    catcherId: number | null;
+    at: number;
+    now: number;
+    always?: boolean;
+  },
 ): Promise<boolean> {
-  const { eventId, cue, catcherId, at, now } = moment;
+  const { eventId, cue, catcherId, at, now, always } = moment;
   const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
   // by when they were reported, so that no `ago` puts one outside the day
   const lately = await db.find<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, active, {
@@ -76,7 +86,7 @@ async function writeMoment(
     limit: MAX_RECORDED_MOMENTS,
     extraWhere: (query) => void query.where("reported_dt", ">", now - Time.DAY_MS),
   });
-  if (lately.length >= MAX_RECORDED_MOMENTS) return false;
+  if (!always && lately.length >= MAX_RECORDED_MOMENTS) return false;
   const catcher = catcherId
     ? await db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, { ...active, id: catcherId }, ["id"])
     : undefined;
@@ -92,14 +102,35 @@ async function writeMoment(
 }
 
 /**
- * A reset the owner picks is written here, and screens do not report one they are told of: with no screen
- * open, or one whose link has died, the day would otherwise not know of it.
+ * A reset the owner picks is written as it is asked for: with no screen open, or one whose link has died, the
+ * day would otherwise not know of it.
  */
 export function keepReset(db: KnexSqlUtilities, eventId: number): Promise<void> {
   return guestbookLock(momentLock(eventId), async () => {
     const now = Date.now();
-    await writeMoment(db, { eventId, cue: "reset", catcherId: null, at: now, now });
+    await writeMoment(db, { eventId, cue: "reset", catcherId: null, at: now, now, always: true });
   });
+}
+
+/**
+ * A screen's word of a reset already written down moves it to when the screen did it: asked for, it can come
+ * before a moment that screen had played and not yet told. False where there is none so close before.
+ * Only inside `momentLock`.
+ */
+async function moveReset(db: KnexSqlUtilities, eventId: number, at: number): Promise<boolean> {
+  const rows = await db.find<ITB_GUESTBOOK_MOMENT>(
+    GUESTBOOK_MOMENT_TABLE,
+    { event_id: eventId, cue: "reset", record_status: RecordStatus.ACTIVE },
+    {
+      columns: ["id", "created_dt"],
+      orderBy: "created_dt",
+      extraWhere: (query) => void query.where("created_dt", ">", at - SAME_MOMENT_MS),
+    },
+  );
+  const written = rows.filter((row) => Number(row.created_dt) <= at).pop();
+  if (!written) return false;
+  await db.update<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, { id: written.id }, { created_dt: at });
+  return true;
 }
 
 /** Who has joined since the last farewell began: they were not there to leave with everyone else. */
@@ -316,6 +347,7 @@ export class GuestbookService {
       messages: messages.map(toWallMessageDto),
       recent,
       newcomers: joinedSinceFarewell(recent, guests),
+      now: Date.now(),
     };
   }
 
@@ -346,7 +378,8 @@ export class GuestbookService {
     await guestbookLock(momentLock(eventId), async () => {
       const heard = this.heard.get(eventId) ?? [];
       if (heard.some(([c, t, by]) => c === cue && by !== screen && Math.abs(t - at) < SAME_MOMENT_MS)) return;
-      if (!(await writeMoment(this.db, { eventId, cue, catcherId, at, now }))) return;
+      const moved = cue === "reset" && (await moveReset(this.db, eventId, at));
+      if (!moved && !(await writeMoment(this.db, { eventId, cue, catcherId, at, now }))) return;
       heard.push([cue, at, screen]);
       this.heard.set(eventId, heard.slice(-MAX_RECORDED_MOMENTS));
     });

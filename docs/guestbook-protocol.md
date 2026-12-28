@@ -120,11 +120,12 @@ Shapes:
   "guests": [{ "id": 1, "nickname": "…", "avatar": {} }],
   "messages": [{ "id": 1, "guestId": 1, "publicText": "…", "createdAt": 0 }],
   "recent": [{ "cue": "march", "ago": 60000 }],
-  "newcomers": [7]
+  "newcomers": [7],
+  "now": 0
 }
 ```
 
-`messages` holds only visible messages with public text, oldest first. `recent` is what screens have reported playing in the last 24 hours (see [Replay](#replay)), the lights apart, oldest first, with how many ms ago: a screen opened or reconnected part way through the day goes on from it (see [The stage](#the-stage)). `newcomers` are the ids of those who have joined since the last `farewell` in `recent` began (none: an empty list): they did not leave with everyone else.
+`messages` holds only visible messages with public text, oldest first. `recent` is what screens have reported playing in the last 24 hours (see [Replay](#replay)), the lights apart, oldest first, with how many ms ago: a screen opened or reconnected part way through the day goes on from it (see [The stage](#the-stage)). `newcomers` are the ids of those who have joined since the last `farewell` in `recent` began (none: an empty list): they did not leave with everyone else. `now` is the server's clock as the snapshot was made (epoch ms, the clock of `createdAt`): a screen back after a drop tells from it how long ago each message was written, so that only one written after a goodbye brings its writer back.
 
 ## WebSockets
 
@@ -157,9 +158,9 @@ Upsert by id (a change made while the snapshot was loading may arrive again afte
 
 `action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`, `jump`. Positions live only on the wall. `jump` = one hop on the spot; a second one before landing is ignored. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
 
-`cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale`, `farewell` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening), `stop` or `reset`. Moments are live only: a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons. Whatever a screen plays, however it was asked to, it reports, and that is what the [replay](#replay) keeps. The one exception is a `reset` the owner sends: the server writes that down itself as it takes the request, so that it holds with no screen open, and a screen does not report it back.
+`cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale`, `farewell` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening), `stop` or `reset`. Moments are live only: a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons. Whatever a screen plays, however it was asked to, it reports, and that is what the [replay](#replay) keeps. A `reset` the owner sends is also written down by the server as it takes the request, so that it holds with no screen open (see [Replay](#replay)).
 
-`{ "type": "hush" }` from a wall: something done at the screen itself has cut short, or dropped from waiting, a moment that phones may be saying is on. The server passes it to every phone of the guestbook as `{ "type": "cue", "cue": "stop" }`, at most once every 200 ms. It heeds it only from the screen phones follow (see [Room view](#room-view)), or from any while none leads: what is done at another screen does not change what phones show. An old server ignores it.
+`{ "type": "hush" }` from a wall: something done at the screen itself has dropped a moment still waiting to play, or cut a `farewell` short. The server passes it to every phone of the guestbook as `{ "type": "hush" }`, at most once every 200 ms: a phone then does not announce what was waiting, and stops saying goodbye; a line about anything else stays. It heeds it only from the screen phones follow (see [Room view](#room-view)), or from any while none leads: what is done at another screen does not change what phones show. An old server or phone ignores it.
 
 ### The stage
 
@@ -186,7 +187,8 @@ The day can be played back to the owner. Guests, extras and messages are kept al
 - `cue`: a wedding moment, `lights_on`, `lights_off` (how the lights were left, not the switch), `stop` or `reset`. `catcher` (a guest id) is who caught the bouquet. `ago` is how many ms ago it was played, up to a day, for a screen that was offline: it keeps them and sends them after its next `snapshot`. A bad message is ignored, never answered.
 - Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own reports are all kept.
 - Limits: one connection may report 60 at once (all a screen keeps while offline), then one every 5 s, and the rest are dropped unread. A guestbook keeps at most 500 reported in any 24 hours, whatever their `ago`.
-- A `reset` sent with `POST /:id/cue` is written by the server, not reported by a screen; one picked at a screen is reported as usual.
+- A `reset` sent with `POST /:id/cue` is written by the server as it takes the request, so that it holds with no screen open. A screen that carries it out reports it like any other, and that report **moves** what was written to when the screen did it (within 5 s), so that a moment still being reported is not put after it. A `reset` is never dropped for the daily limit when the owner asked for it.
+- A `farewell` reported less than 5 s old is passed to the phones as `{ "type": "cue", "cue": "farewell" }`, by the same rule as `hush` below: phones hear of what the couple pick from the server, and this is how they hear of a goodbye begun at the screen.
 - Nothing is sent back, and an old server ignores `played`.
 
 `GET /guestbook/admin/events/:id/replay` (owner only, never by wall key) → `Replay`:
@@ -207,7 +209,7 @@ It shows what a wall may show, and no more: guests who are still there (extras t
 
 ### Phone
 
-Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop` and `reset`, which always are; a wall's `hush` also sends `stop`). Unknown messages are ignored, both ways.
+Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop` and `reset`, which always are; a goodbye begun at the screen is sent too), and `{ type: "hush" }` (see [WebSockets, Wall](#wall-1)). Unknown messages are ignored, both ways.
 
 ### Room view
 

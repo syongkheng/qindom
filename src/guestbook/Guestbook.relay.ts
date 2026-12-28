@@ -23,6 +23,8 @@ export const PLAYED_BURST = 60;
 export const PLAYED_REFILL_MS = 5 * Time.SECOND_MS;
 /** A screen's `hush` is passed to every phone, so it is heeded this often at most. */
 export const MIN_HUSH_MS = 200;
+/** A goodbye a screen began longer ago than this is no news to phones. */
+export const MAX_NEWS_AGO_MS = 5000;
 /** A wall whose socket buffer exceeds this gets no actions until it drains. */
 const MAX_WALL_BUFFER = 1024 * 1024;
 /** Sockets held in memory: screens per guestbook, then screens and phones across all of them. */
@@ -232,17 +234,16 @@ export class GuestbookRelay {
     conn.stage = parseStage(stage) ?? conn.stage;
   }
 
-  /** A wall's `hush`: a moment was cut short at the screen itself, so phones stop saying it is on. */
+  /** A wall's `hush`: it has dropped a moment still to come, or cut a goodbye short. */
   onHush(conn: WallConnection): void {
-    const room = this.rooms.get(conn.eventId);
     const time = this.now();
-    if (!room?.walls.has(conn) || conn.queue || time - (conn.hushedAt ?? -Infinity) < MIN_HUSH_MS) return;
-    // phones say what is on the screen they follow, whatever is done at another
-    if (room.screen.followsAnother(conn)) return;
-    conn.hushedAt = time;
-    // a phone of any version takes a stop as the end of what it was saying
-    const text = JSON.stringify({ type: "cue", cue: "stop" });
-    for (const phone of room.phones.values()) this.send(phone.socket, text);
+    if (time - (conn.hushedAt ?? -Infinity) < MIN_HUSH_MS) return;
+    if (this.tellPhones(conn, { type: "hush" })) conn.hushedAt = time;
+  }
+
+  /** A goodbye begun at the screen itself: phones, which hear only of what the couple pick, are told too. */
+  onPlayed(conn: WallConnection, cue: string, agoMs: number): void {
+    if (cue === "farewell" && agoMs < MAX_NEWS_AGO_MS) this.tellPhones(conn, { type: "cue", cue });
   }
 
   /**
@@ -286,6 +287,15 @@ export class GuestbookRelay {
   }
 
   // ---- internals ----
+
+  /** Phones say what is on the screen they follow, whatever is done at another. False where nothing went. */
+  private tellPhones(wall: WallConnection, message: { type: string; [key: string]: unknown }): boolean {
+    const room = this.rooms.get(wall.eventId);
+    if (!room?.walls.has(wall) || wall.queue || room.screen.followsAnother(wall)) return false;
+    const text = JSON.stringify(message);
+    for (const phone of room.phones.values()) this.send(phone.socket, text);
+    return true;
+  }
 
   private room(eventId: number): Room {
     let room = this.rooms.get(eventId);

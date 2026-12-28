@@ -159,6 +159,7 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
           const played = parsePlayedReport(message);
           // by its screen id a screen is still itself after reconnecting
           if (played) {
+            relay.onPlayed(conn, played.cue, played.agoMs);
             service.recordPlayed(event.id!, screenId ?? conn, played).catch((err) => logError("moment", err));
           }
         }
