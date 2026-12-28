@@ -188,7 +188,7 @@ The day can be played back to the owner. Guests, extras and messages are kept al
 - Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own reports are all kept.
 - Limits: one connection may report 60 at once (all a screen keeps while offline), then one every 5 s, and the rest are dropped unread. A guestbook keeps at most 500 reported in any 24 hours, whatever their `ago`.
 - A `reset` sent with `POST /:id/cue` is written by the server as it takes the request, so that it holds with no screen open. A screen that carries it out reports it like any other, and that report **moves** what was written to when the screen did it (within 5 s), so that a moment still being reported is not put after it. A `reset` is never dropped for the daily limit when the owner asked for it.
-- A `farewell` reported less than 5 s old is passed to the phones as `{ "type": "cue", "cue": "farewell" }`, by the same rule as `hush` below: phones hear of what the couple pick from the server, and this is how they hear of a goodbye begun at the screen.
+- A `farewell` reported less than 5 s old is passed to the phones as `{ "type": "cue", "cue": "farewell" }`, by the same rule as `hush` below: phones hear of what the couple pick from the server, and this is how they hear of a goodbye begun at the screen. It is not passed on when that screen was asked for a `farewell` in the last 25 s and had not yet reported it (nor sent `hush` since): the phones had it from the cue, and perhaps a `stop` since.
 - Nothing is sent back, and an old server ignores `played`.
 
 `GET /guestbook/admin/events/:id/replay` (owner only, never by wall key) → `Replay`:

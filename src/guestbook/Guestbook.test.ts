@@ -21,6 +21,7 @@ import { GuestbookService } from "./Guestbook.service.js";
 import { GuestbookAdminService, toCsvCell } from "./GuestbookAdmin.service.js";
 import createGuestbookAdminController from "./GuestbookAdmin.controller.js";
 import {
+  ASKED_GOODBYE_MS,
   GuestbookRelay,
   GuestbookSocket,
   MAX_ACTIONS_PER_SECOND,
@@ -852,6 +853,30 @@ describe("Guestbook moments", () => {
     assert.deepEqual(heard(), []);
     relay.onPlayed(screen, "farewell", 0);
     assert.deepEqual(heard(), [{ type: "cue", cue: "farewell" }]);
+  });
+
+  test("a goodbye the couple picked is not said to phones again when the screen begins it", async () => {
+    const { relay, event, screen, advance } = await setup();
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, event.id, 7);
+    const heard = () => phone.sent.filter((m) => m.type === "cue").map((m) => m.cue);
+
+    // picked, and stopped before the screen's word of having begun it has arrived
+    relay.cue(event.id, "farewell");
+    relay.cue(event.id, "stop");
+    relay.onPlayed(screen, "farewell", 0);
+    assert.deepEqual(heard(), ["farewell", "stop"]);
+    // the next is the screen's own
+    relay.onPlayed(screen, "farewell", 0);
+    assert.deepEqual(heard(), ["farewell", "stop", "farewell"]);
+    // as is one after the screen has dropped what was asked, or long after it was
+    for (const gone of [() => relay.onHush(screen), () => advance(ASKED_GOODBYE_MS)]) {
+      relay.cue(event.id, "farewell");
+      gone();
+      const before = heard().length;
+      relay.onPlayed(screen, "farewell", 0);
+      assert.equal(heard().length, before + 1);
+    }
   });
 
   test("only known moments are accepted", () => {

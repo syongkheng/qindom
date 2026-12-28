@@ -25,6 +25,8 @@ export const PLAYED_REFILL_MS = 5 * Time.SECOND_MS;
 export const MIN_HUSH_MS = 200;
 /** A goodbye a screen began longer ago than this is no news to phones. */
 export const MAX_NEWS_AGO_MS = 5000;
+/** How long after being asked for a goodbye a screen may begin it: it waits for a march-in to end. */
+export const ASKED_GOODBYE_MS = 25 * Time.SECOND_MS;
 /** A wall whose socket buffer exceeds this gets no actions until it drains. */
 const MAX_WALL_BUFFER = 1024 * 1024;
 /** Sockets held in memory: screens per guestbook, then screens and phones across all of them. */
@@ -49,6 +51,8 @@ export interface WallConnection extends ScreenWall {
   stage?: GuestbookStage;
   /** When its last `hush` was passed on. */
   hushedAt?: number;
+  /** When it was asked for a goodbye it has not yet said it began. */
+  askedGoodbyeAt?: number;
 }
 
 export interface PhoneConnection {
@@ -236,6 +240,8 @@ export class GuestbookRelay {
 
   /** A wall's `hush`: it has dropped a moment still to come, or cut a goodbye short. */
   onHush(conn: WallConnection): void {
+    // whatever it was asked for and had not begun is gone
+    conn.askedGoodbyeAt = undefined;
     const time = this.now();
     if (time - (conn.hushedAt ?? -Infinity) < MIN_HUSH_MS) return;
     if (this.tellPhones(conn, { type: "hush" })) conn.hushedAt = time;
@@ -243,7 +249,11 @@ export class GuestbookRelay {
 
   /** A goodbye begun at the screen itself: phones, which hear only of what the couple pick, are told too. */
   onPlayed(conn: WallConnection, cue: string, agoMs: number): void {
-    if (cue === "farewell" && agoMs < MAX_NEWS_AGO_MS) this.tellPhones(conn, { type: "cue", cue });
+    if (cue !== "farewell") return;
+    // one the couple picked the phones had from them, and perhaps a stop since: not to be said again
+    const asked = this.now() - (conn.askedGoodbyeAt ?? -Infinity) < ASKED_GOODBYE_MS;
+    conn.askedGoodbyeAt = undefined;
+    if (!asked && agoMs < MAX_NEWS_AGO_MS) this.tellPhones(conn, { type: "cue", cue });
   }
 
   /**
@@ -266,6 +276,7 @@ export class GuestbookRelay {
       // known before the screen says so, for whatever is pressed at once after
       if (wall.stage && cue === "march") wall.stage = "here";
       if (wall.stage && cue === "reset") wall.stage = "away";
+      if (cue === "farewell") wall.askedGoodbyeAt = this.now();
     }
     if (walls.length || cue === "stop" || cue === "reset") {
       for (const phone of room.phones.values()) this.send(phone.socket, text);

@@ -20,7 +20,7 @@ Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = owner), `tb_gue
 - There are no seats: a guest's `table_no` is stored as 0, and `table_count` is only how many tables the wall draws.
 - Where the couple are (yet to march in, on the stage, gone) is worked out by the wall: the server keeps each wall's latest `stage` in memory only, to turn down a cue they are needed for, and gives a wall the last day's moments (`recent`) to go on from.
 - A `reset` the owner sends is written by the server as it is asked for (`keepReset`, past the daily cap), so that it holds with no screen open; the screen's own report of it then moves that row to when the screen did it (`moveReset`).
-- Phones are told of moments by the cue the owner sends. What is done at the lead screen reaches them only two ways: `hush` (it dropped a waiting moment, or cut a farewell short) and a `farewell` it reports fresh (`onPlayed`).
+- Phones are told of moments by the cue the owner sends. What is done at the lead screen reaches them only two ways: `hush` (it dropped a waiting moment, or cut a farewell short) and a `farewell` it reports fresh that the server did not itself ask it for (`onPlayed`).
 - Extras (the owner's atmosphere characters) are guest rows with `nickname` "" and `table_no` `EXTRA_TABLE_NO`. Anything that counts or lists guests must leave them out.
 - Room view: the wall is the only authority on positions; the cache is seeded from the wall snapshot and kept current by `publish()`, with no queries of its own. Walls and phones have separate socket servers, because a wall's frames are up to 64 KB and a phone's 1 KB.
 - Load test (no database, no env file): `node --import tsx scripts/guestbook-load.ts [seconds] [phones] [moving]`.
