@@ -35,11 +35,15 @@ import {
   GuestbookJoinBody,
   GuestbookMessageBody,
   GuestbookMoment,
+  GuestbookStage,
   GUESTBOOK_PLAYED,
+  GUESTBOOK_STAGES,
+  isGuestbookMoment,
   GuestbookPlayed,
   GuestbookWish,
   PlayedReport,
   SceneFrame,
+  SceneStage,
   SceneMoment,
   SceneNote,
   ScenePosition,
@@ -201,8 +205,7 @@ const isPosition = (value: unknown): boolean =>
   isInteger(value[2], 0, SCENE_MAX_COORDINATE) &&
   value.slice(3).every((ms) => isNumber(ms, 0, SCENE_MAX_REMAINING_MS));
 
-const isMomentName = (value: unknown): value is GuestbookMoment | "" =>
-  value === "" || (value !== "lights" && value !== "stop" && GUESTBOOK_CUES.includes(value as GuestbookCue));
+const isMomentName = (value: unknown): value is GuestbookMoment | "" => value === "" || isGuestbookMoment(value);
 
 const isMoment = (value: unknown): value is SceneMoment =>
   isTuple(value, 3) &&
@@ -213,6 +216,13 @@ const isMoment = (value: unknown): value is SceneMoment =>
 const isNote = (value: unknown): boolean =>
   isTuple(value, 3) && isId(value[0]) && isFlag(value[1]) && isNumber(value[2], 0, SCENE_MAX_REMAINING_MS);
 
+/** A wall's word on where its couple are; null when it is no such thing. */
+export const parseStage = (value: unknown): GuestbookStage | null =>
+  GUESTBOOK_STAGES.includes(value as GuestbookStage) ? (value as GuestbookStage) : null;
+
+const isSceneStage = (value: unknown): value is SceneStage =>
+  isTuple(value, 2) && !!parseStage(value[0]) && isListOf<number>(value[1], MAX_GUESTS_TOTAL + MAX_EXTRAS, isId);
+
 const isSize = (value: unknown): value is [number, number] =>
   isTuple(value, 2) && value.every((side) => isNumber(side, SCENE_MIN_SIZE, SCENE_MAX_SIZE));
 
@@ -221,7 +231,7 @@ const isSize = (value: unknown): value is [number, number] =>
  * ids are of this guestbook is checked against the cache (Guestbook.screen.ts).
  */
 export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | null {
-  const { v, full, off, size, p, moment, evening, notes } = message;
+  const { v, full, off, size, p, moment, evening, notes, stage } = message;
   if (!isInteger(v, 1, SCENE_MAX_VERSION)) return null;
   for (const flag of [full, off, evening]) if (flag !== undefined && typeof flag !== "boolean") return null;
   const frame: SceneFrame = { v: v as number, full: full === true };
@@ -240,6 +250,10 @@ export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | 
     frame.moment = moment;
   }
   if (evening !== undefined) frame.evening = evening as boolean;
+  if (stage !== undefined) {
+    if (!isSceneStage(stage)) return null;
+    frame.stage = stage;
+  }
   if (notes !== undefined) {
     if (!isListOf<SceneNote>(notes, SCENE_MAX_NOTES, isNote)) return null;
     frame.notes = notes;

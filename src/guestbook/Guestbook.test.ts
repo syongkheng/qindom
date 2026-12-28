@@ -160,8 +160,9 @@ async function setup(tableCount = 3) {
       validateJoinBody({ nickname, avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
     );
   const wall = fakeSocket();
-  relay.sendSnapshot(relay.addWall(wall.socket, event.id)!, await service.wall(event.wallKey));
-  return { db, relay, service, admin, event, join, wall, advance: (ms: number) => (time += ms) };
+  const screen = relay.addWall(wall.socket, event.id)!;
+  relay.sendSnapshot(screen, await service.wall(event.wallKey));
+  return { db, relay, service, admin, event, join, wall, screen, advance: (ms: number) => (time += ms) };
 }
 
 describe("Guestbook validator", () => {
@@ -735,7 +736,8 @@ describe("Guestbook relay", () => {
     const wall = fakeSocket();
     const conn = relay.addWall(wall.socket, 1)!;
     relay.publish(1, { type: "guest_removed", guestId: 1 });
-    relay.sendSnapshot(conn, { title: "t", tableCount: 1, isOpen: true, isPaused: false, guests: [], messages: [] });
+    const state = { title: "t", tableCount: 1, isOpen: true, isPaused: false };
+    relay.sendSnapshot(conn, { ...state, guests: [], messages: [], recent: [] });
     assert.deepEqual(
       wall.sent.map((m) => m.type),
       ["snapshot", "guest_removed"],
@@ -781,9 +783,61 @@ describe("Guestbook moments", () => {
 
   test("only known moments are accepted", () => {
     assert.deepEqual(validateCueBody({ cue: "bouquet", screens: 9 }), { cue: "bouquet" });
+    for (const cue of ["farewell", "reset"]) assert.deepEqual(validateCueBody({ cue }), { cue });
     for (const cue of [undefined, "", "dance ", "drop", 3, ["kiss"]]) {
       assert.throws(() => validateCueBody({ cue }), /cue/);
     }
+  });
+
+  test("while a screen says the couple are not on stage, what needs them waits for the march-in", async () => {
+    const { relay, admin, event, wall, screen } = await setup();
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, event.id, 7);
+    const cues = (of = wall) => of.sent.filter((m) => m.type === "cue").map((m) => m.cue);
+    const refused = { screens: 0, refused: true };
+
+    // an older page never says, and turns nothing down
+    assert.deepEqual(await admin.cue(OWNER, event.id, "kiss"), { screens: 1 });
+
+    relay.onStage(screen, "away");
+    relay.onStage(screen, "nonsense");
+    for (const cue of ["rings", "kiss", "toast", "cake", "dance", "bouquet", "photo", "finale", "farewell"] as const) {
+      assert.deepEqual(await admin.cue(OWNER, event.id, cue), refused, cue);
+    }
+    assert.deepEqual(cues(), ["kiss"]);
+    assert.deepEqual(cues(phone), ["kiss"]);
+    // the screen's own controls are never turned down
+    for (const cue of ["lights", "stop", "reset"] as const) {
+      assert.deepEqual(await admin.cue(OWNER, event.id, cue), { screens: 1 });
+    }
+
+    // what is pressed right after the march-in is taken, before the screen has said anything
+    await admin.cue(OWNER, event.id, "march");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "toast"), { screens: 1 });
+    // and right after a reset it is not
+    await admin.cue(OWNER, event.id, "reset");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "toast"), refused);
+
+    relay.onStage(screen, "gone");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), refused);
+    relay.onStage(screen, "here");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 1 });
+  });
+
+  test("one screen with the couple on it, or one too old to say, is enough; with none, nothing is refused", async () => {
+    const { relay, admin, event, screen } = await setup();
+    const other = fakeSocket();
+    const second = relay.addWall(other.socket, event.id)!;
+    const loaded = { title: "t", tableCount: 1, isOpen: true, isPaused: false, guests: [], messages: [], recent: [] };
+    relay.sendSnapshot(second, loaded);
+    relay.onStage(screen, "away");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 2 });
+    relay.onStage(second, "gone");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 0, refused: true });
+    relay.onStage(second, "here");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 2 });
+    relay.disconnectWalls(event.id);
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 0 });
   });
 });
 
@@ -805,6 +859,8 @@ describe("Guestbook replay", () => {
     });
     assert.deepEqual(parsePlayedReport({ cue: "lights_on" }), played("lights_on"));
     assert.deepEqual(parsePlayedReport({ cue: "stop", catcher: 0 }), played("stop"));
+    assert.deepEqual(parsePlayedReport({ cue: "farewell" }), played("farewell"));
+    assert.deepEqual(parsePlayedReport({ cue: "reset" }), played("reset"));
     for (const bad of [
       {},
       { cue: "lights" },
@@ -817,6 +873,23 @@ describe("Guestbook replay", () => {
     ]) {
       assert.equal(parsePlayedReport(bad), null, JSON.stringify(bad));
     }
+  });
+
+  test("a screen opened again is told what has been played in the last day, the lights apart", async () => {
+    const { service, event } = await setup();
+    assert.deepEqual((await service.wall(event.wallKey)).recent, []);
+    await service.recordPlayed(event.id, "venue", played("farewell", { agoMs: Time.DAY_MS }));
+    await service.recordPlayed(event.id, "venue", played("march", { agoMs: 60_000 }));
+    await service.recordPlayed(event.id, "venue", played("lights_on"));
+    await service.recordPlayed(event.id, "venue", played("reset"));
+
+    const { recent } = await service.wall(event.wallKey);
+    assert.deepEqual(
+      recent.map((r) => r.cue),
+      ["march", "reset"],
+    );
+    assert.ok(recent[0].ago >= 60_000 && recent[0].ago < 61_000, String(recent[0].ago));
+    assert.ok(recent[1].ago >= 0 && recent[1].ago < 1000, String(recent[1].ago));
   });
 
   test("two screens playing the same make one row; a screen's own are all kept", async () => {
@@ -1167,6 +1240,25 @@ describe("Guestbook room view", () => {
     buffered = 1024 * 1024 + 1;
     scene({ p: [[a, 6, 6]] });
     assert.equal(terminated, 1);
+  });
+
+  test("where the couple are is passed on, with only those guests who are known", async () => {
+    const { relay, joined, phoneConn, scene, full, last, advance } = await watching();
+    const [a] = joined.map((j) => j.guest.id);
+    relay.onWatch(phoneConn, true);
+    full({ stage: ["away", []] });
+    assert.deepEqual(last().stage, ["away", []]);
+    advance(300);
+    scene({ stage: ["gone", [a, 999]] });
+    assert.deepEqual(last(), { type: "room", v: 1, stage: ["gone", [a]] });
+    // past the gap between whole pictures; a wall of the earlier kind says nothing of it, nor does the frame
+    advance(3000);
+    full();
+    assert.equal(last().full, true);
+    assert.equal("stage" in last(), false);
+    for (const stage of ["here", ["here"], ["home", []], ["here", [0]], ["here", "1"], ["here", [], 1]]) {
+      assert.equal(parseSceneFrame({ type: "scene", v: 2, stage }), null, JSON.stringify(stage));
+    }
   });
 
   test("bad frames are ignored and the wall is kept", async () => {
@@ -1874,6 +1966,44 @@ describe("Guestbook HTTP + WebSockets", () => {
     assert.equal(recorded.mock.callCount(), PLAYED_BURST + 1);
     recorded.mock.restore();
     venue.ws.terminate();
+  });
+
+  test("a moment turned down for want of the couple is an ordinary answer: no error, no alert", async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = "guestbook-test-secret";
+    const token = signToken({ id: OWNER, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 });
+    const user = mock.method(mysqlDb, "findOne", async () => ({ id: OWNER, token, roles: "[]" }));
+    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
+      title: "Stage",
+      tableCount: 2,
+    });
+    const press = (cue: string) =>
+      fetch(`${base}/guestbook/admin/events/${event.id}/cue`, {
+        method: "POST",
+        headers: headers({ Cookie: `jwt_token=${token}; csrf_token=abc`, "X-CSRF-Token": "abc" }),
+        body: JSON.stringify({ cue }),
+      });
+    const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey });
+    await wall.next("snapshot");
+    wall.ws.send(JSON.stringify({ type: "stage", stage: "away" }));
+    const alerted = alerts.length;
+
+    let res = await press("toast");
+    for (let i = 0; i < 50 && !((await res.clone().json()) as any).data.refused; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      res = await press("toast");
+    }
+    assert.equal(res.status, 200);
+    assert.deepEqual(((await res.json()) as { data: object }).data, { screens: 0, refused: true });
+    assert.deepEqual(((await (await press("march")).json()) as { data: object }).data, { screens: 1 });
+    assert.deepEqual(await wall.next("cue"), { type: "cue", cue: "march" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(alerts.slice(alerted).every((chats) => chats.length === 0));
+
+    wall.ws.terminate();
+    user.mock.restore();
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
   });
 
   test("shared dispatcher: foreign origin 403, unknown path 404", async () => {

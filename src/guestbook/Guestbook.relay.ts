@@ -4,9 +4,12 @@ import {
   GUESTBOOK_ACTIONS,
   GuestbookAction,
   GuestbookCue,
+  GuestbookStage,
   GuestbookStateDto,
   GuestbookWallDto,
+  isGuestbookMoment,
 } from "./Guestbook.types.js";
+import { parseStage } from "./Guestbook.validator.js";
 
 export const GUESTBOOK_CLOSE_REPLACED = 4000;
 export const GUESTBOOK_CLOSE_UNAUTHORISED = 4401;
@@ -38,6 +41,8 @@ export interface WallConnection extends ScreenWall {
   queue: string[] | null;
   /** Its allowance of `played` reports, as time saved up towards them. */
   played?: { saved: number; at: number };
+  /** Where it says its couple are. An older page never says, and turns nothing down. */
+  stage?: GuestbookStage;
 }
 
 export interface PhoneConnection {
@@ -218,25 +223,36 @@ export class GuestbookRelay {
     for (const phone of this.rooms.get(eventId)?.phones.values() ?? []) this.send(phone.socket, text);
   }
 
+  /** A wall's `stage` message. */
+  onStage(conn: WallConnection, stage: unknown): void {
+    conn.stage = parseStage(stage) ?? conn.stage;
+  }
+
   /**
    * A moment the owner plays. Live only, so a screen still loading or far behind misses it rather than
    * playing it late. Returns how many screens got it. Phones hear it too, to say what is on the screen,
-   * so only when a screen did; a stop always reaches them, to clear that line.
+   * so only when a screen did; a stop or a reset always reaches them, to clear that line.
+   *
+   * Null for a moment that needs the couple when every screen that would get it says they are not on its
+   * stage: nothing is sent, and it waits for the march-in.
    */
-  cue(eventId: number, cue: GuestbookCue): number {
+  cue(eventId: number, cue: GuestbookCue): number | null {
     const room = this.rooms.get(eventId);
     if (!room) return 0;
+    const walls = [...room.walls].filter((wall) => !wall.queue && wall.socket.bufferedAmount <= MAX_WALL_BUFFER);
+    const needsCouple = cue !== "march" && isGuestbookMoment(cue);
+    if (needsCouple && walls.length && walls.every((wall) => wall.stage && wall.stage !== "here")) return null;
     const text = JSON.stringify({ type: "cue", cue });
-    let screens = 0;
-    for (const wall of room.walls) {
-      if (wall.queue || wall.socket.bufferedAmount > MAX_WALL_BUFFER) continue;
+    for (const wall of walls) {
       this.send(wall.socket, text);
-      screens++;
+      // known before the screen says so, for whatever is pressed at once after
+      if (wall.stage && cue === "march") wall.stage = "here";
+      if (wall.stage && cue === "reset") wall.stage = "away";
     }
-    if (screens || cue === "stop") {
+    if (walls.length || cue === "stop" || cue === "reset") {
       for (const phone of room.phones.values()) this.send(phone.socket, text);
     }
-    return screens;
+    return walls.length;
   }
 
   /** The guestbook was deleted. */

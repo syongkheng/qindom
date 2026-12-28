@@ -17,6 +17,7 @@ import type {
   SceneMoment,
   SceneNote,
   ScenePosition,
+  SceneStage,
 } from "./Guestbook.types.js";
 
 /** A leader silent for longer than this is passed over. The wall says something every 5 s. */
@@ -85,6 +86,8 @@ interface Picture {
   moment: { name: SceneMoment[0]; startedAt: number; catcherId: number };
   evening: boolean;
   notes: { messageId: number; greeting: 0 | 1; endsAt: number }[];
+  /** Not said by an older wall page. */
+  stage?: SceneStage;
 }
 
 /** What has changed since the phones were last told. */
@@ -94,6 +97,7 @@ interface Delta {
   moment?: SceneMoment;
   evening?: boolean;
   notes?: boolean;
+  stage?: SceneStage;
 }
 
 export class GuestbookScreen {
@@ -332,7 +336,8 @@ export class GuestbookScreen {
     this.send(wall.socket, JSON.stringify({ type: "report", on, lead }));
   }
 
-  private replace({ v, size, p = [], moment = ["", 0, 0], evening = false, notes = [] }: SceneFrame): void {
+  private replace(frame: SceneFrame): void {
+    const { v, size, p = [], moment = ["", 0, 0], evening = false, notes = [], stage } = frame;
     this.picture = {
       v,
       size: size!,
@@ -340,6 +345,7 @@ export class GuestbookScreen {
       moment: { name: "", startedAt: 0, catcherId: 0 },
       evening,
       notes: [],
+      stage: stage && this.knownStage(stage),
     };
     for (const position of this.known(p)) this.picture.spots.set(position[0], this.spot(position));
     this.setMoment(this.picture, moment);
@@ -364,6 +370,7 @@ export class GuestbookScreen {
       delta.moment = frame.moment;
     }
     if (frame.evening !== undefined) picture.evening = delta.evening = frame.evening;
+    if (frame.stage) picture.stage = delta.stage = this.knownStage(frame.stage);
     if (frame.notes) {
       this.setNotes(picture, frame.notes);
       delta.notes = true;
@@ -373,6 +380,10 @@ export class GuestbookScreen {
 
   private known(positions: ScenePosition[]): ScenePosition[] {
     return positions.filter(([guestId]) => this.guests.has(guestId));
+  }
+
+  private knownStage([stage, back]: SceneStage): SceneStage {
+    return [stage, back.filter((guestId) => this.guests.has(guestId))];
   }
 
   private spot([, x, y, hi = 0, hop = 0]: ScenePosition): Spot {
@@ -456,7 +467,7 @@ export class GuestbookScreen {
       return;
     }
     this.flushes.push(now);
-    const { size, spots, moment, evening, notes } = this.pending;
+    const { size, spots, moment, evening, notes, stage } = this.pending;
     this.pending = null;
     this.tellCurrent({
       type: "room",
@@ -466,6 +477,7 @@ export class GuestbookScreen {
       moment,
       evening,
       notes: notes ? this.notes() : undefined,
+      stage,
     });
   }
 
@@ -497,6 +509,7 @@ export class GuestbookScreen {
       moment: [name, name ? now - startedAt : 0, catcherId],
       evening: picture.evening,
       notes: this.notes(),
+      stage: picture.stage,
     };
   }
 

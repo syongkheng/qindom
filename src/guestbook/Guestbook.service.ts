@@ -39,6 +39,7 @@ import {
   GuestbookPostedDto,
   GuestbookPublicEventDto,
   GuestbookStateDto,
+  GuestbookRecentDto,
   GuestbookWallDto,
   GuestbookWallMessageDto,
   GuestbookWish,
@@ -261,7 +262,29 @@ export class GuestbookService {
 
   async wallSnapshot(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookWallDto> {
     const { guests, messages } = await onShow(this.db, event.id!);
-    return { ...toStateDto(event), guests: guests.map(toGuestDto), messages: messages.map(toWallMessageDto) };
+    return {
+      ...toStateDto(event),
+      guests: guests.map(toGuestDto),
+      messages: messages.map(toWallMessageDto),
+      recent: await this.recentlyPlayed(event.id!),
+    };
+  }
+
+  /** What screens have played in the last day, the lights apart: where the day has got to. */
+  private async recentlyPlayed(eventId: number): Promise<GuestbookRecentDto[]> {
+    const now = Date.now();
+    const rows = await this.db.find<ITB_GUESTBOOK_MOMENT>(
+      GUESTBOOK_MOMENT_TABLE,
+      { event_id: eventId, record_status: RecordStatus.ACTIVE },
+      {
+        columns: ["id", "cue", "created_dt"],
+        orderBy: "created_dt",
+        extraWhere: (query) => void query.where("created_dt", ">", now - Time.DAY_MS),
+      },
+    );
+    return rows
+      .filter(({ cue }) => cue !== "lights_on" && cue !== "lights_off")
+      .map(({ cue, created_dt }) => ({ cue, ago: now - Number(created_dt) }));
   }
 
   /**

@@ -152,6 +152,7 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
       relay.sendSnapshot(conn, await service.wallSnapshot(event));
       return (message) => {
         if (message.type === "scene") relay.onScene(conn, message);
+        else if (message.type === "stage") relay.onStage(conn, message.stage);
         // the allowance comes first: a report over it is neither read nor queued
         else if (message.type === "played" && relay.allowPlayed(conn)) {
           const played = parsePlayedReport(message);

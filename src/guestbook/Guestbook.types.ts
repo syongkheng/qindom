@@ -8,8 +8,8 @@ export const GUESTBOOK_ACTIONS = ["up", "down", "left", "right", "say_hi", "say_
 export type GuestbookAction = (typeof GUESTBOOK_ACTIONS)[number];
 
 /**
- * Wedding moments the owner plays on the screen, plus the evening lights and stop. Keep in sync with
- * fndom and docs/guestbook-protocol.md.
+ * Wedding moments the owner plays on the screen, plus the evening lights, stop, and reset (the couple off
+ * the stage again). Keep in sync with fndom and docs/guestbook-protocol.md.
  */
 export const GUESTBOOK_CUES = [
   "march",
@@ -21,20 +21,26 @@ export const GUESTBOOK_CUES = [
   "bouquet",
   "photo",
   "finale",
+  "farewell",
   "lights",
   "stop",
+  "reset",
 ] as const;
 export type GuestbookCue = (typeof GUESTBOOK_CUES)[number];
 
-/** The cues that play out as a moment with the couple: all but the lights and stop. */
-export type GuestbookMoment = Exclude<GuestbookCue, "lights" | "stop">;
+const CONTROLS = ["lights", "stop", "reset"] as const;
+/** The cues that play out as a moment with the couple: all but the screen's controls. */
+export type GuestbookMoment = Exclude<GuestbookCue, (typeof CONTROLS)[number]>;
+export const isGuestbookMoment = (cue: unknown): cue is GuestbookMoment =>
+  GUESTBOOK_CUES.includes(cue as GuestbookCue) && !(CONTROLS as readonly unknown[]).includes(cue);
 
 /** What a screen reports having played. The lights are told by how they were left, not by the switch. */
 export const GUESTBOOK_PLAYED = [
-  ...GUESTBOOK_CUES.filter((cue): cue is GuestbookMoment => cue !== "lights" && cue !== "stop"),
+  ...GUESTBOOK_CUES.filter(isGuestbookMoment),
   "lights_on",
   "lights_off",
   "stop",
+  "reset",
 ] as const;
 export type GuestbookPlayed = (typeof GUESTBOOK_PLAYED)[number];
 
@@ -47,6 +53,10 @@ export interface PlayedReport {
   agoMs: number;
 }
 
+/** Where the couple are on a screen: yet to march in, on the stage, or gone home after everyone. */
+export const GUESTBOOK_STAGES = ["away", "here", "gone"] as const;
+export type GuestbookStage = (typeof GUESTBOOK_STAGES)[number];
+
 // ── Room view (see docs/guestbook-protocol.md) ──
 
 /** `x` and `y` in ten-thousandths of the floor; the times are what is left of a wave and a hop. */
@@ -56,6 +66,8 @@ export type SceneMoment = [name: GuestbookMoment | "", elapsedMs: number, catche
 export type SceneNote = [messageId: number, greeting: 0 | 1, remainingMs: number];
 /** A note as a phone gets it: the server adds who said it and the words. */
 export type RoomNote = [messageId: number, guestId: number, text: string, greeting: 0 | 1, remainingMs: number];
+/** `back` are the guests who have walked in again since everyone went home. */
+export type SceneStage = [stage: GuestbookStage, back: number[]];
 
 /** What a wall reports, once validated. */
 export interface SceneFrame {
@@ -68,6 +80,7 @@ export interface SceneFrame {
   moment?: SceneMoment;
   evening?: boolean;
   notes?: SceneNote[];
+  stage?: SceneStage;
 }
 
 /**
@@ -174,6 +187,14 @@ export interface GuestbookWallMessageDto {
 export interface GuestbookWallDto extends GuestbookStateDto {
   guests: GuestbookGuestDto[];
   messages: GuestbookWallMessageDto[];
+  /** What screens have played in the last day, oldest first, for one that is opened again to go on from. */
+  recent: GuestbookRecentDto[];
+}
+
+export interface GuestbookRecentDto {
+  cue: GuestbookPlayed;
+  /** How many ms ago. */
+  ago: number;
 }
 
 // ── Owner responses ──
@@ -258,6 +279,8 @@ export interface GuestbookAdminMessageListDto {
 export interface GuestbookCueDto {
   /** Open screens the moment was sent to; 0 = nobody is watching. */
   screens: number;
+  /** Set when it was not sent: the screens say the couple are not on stage, so it waits for the march-in. */
+  refused?: true;
 }
 
 export interface GuestbookUpdatedDto {

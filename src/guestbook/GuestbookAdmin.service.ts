@@ -157,7 +157,9 @@ export class GuestbookAdminService {
   /** Plays a moment on every open screen of this guestbook. */
   async cue(userId: number, eventId: number, cue: GuestbookCue): Promise<GuestbookCueDto> {
     await this.load(userId, eventId);
-    return { screens: this.relay.cue(eventId, cue) };
+    const screens = this.relay.cue(eventId, cue);
+    // turned down is an ordinary answer, not a failed request: the page says why
+    return screens === null ? { screens: 0, refused: true } : { screens };
   }
 
   async listGuests(userId: number, eventId: number): Promise<GuestbookAdminGuestListDto> {
