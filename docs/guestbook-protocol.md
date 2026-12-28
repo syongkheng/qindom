@@ -119,11 +119,12 @@ Shapes:
   "isPaused": false,
   "guests": [{ "id": 1, "nickname": "…", "avatar": {} }],
   "messages": [{ "id": 1, "guestId": 1, "publicText": "…", "createdAt": 0 }],
-  "recent": [{ "cue": "march", "ago": 60000 }]
+  "recent": [{ "cue": "march", "ago": 60000 }],
+  "newcomers": [7]
 }
 ```
 
-`messages` holds only visible messages with public text, oldest first. `recent` is what screens have reported playing in the last 24 hours (see [Replay](#replay)), the lights apart, oldest first, with how many ms ago: a screen opened or reconnected part way through the day goes on from it (see [The stage](#the-stage)).
+`messages` holds only visible messages with public text, oldest first. `recent` is what screens have reported playing in the last 24 hours (see [Replay](#replay)), the lights apart, oldest first, with how many ms ago: a screen opened or reconnected part way through the day goes on from it (see [The stage](#the-stage)). `newcomers` are the ids of those who have joined since the last `farewell` in `recent` began (none: an empty list): they did not leave with everyone else.
 
 ## WebSockets
 
@@ -152,11 +153,13 @@ Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen
 | `{ type: "cue", cue }`                   | the owner is playing a moment, see below       |
 | `{ type: "report", on, lead }`           | whether to send `scene`, see Room view         |
 
-Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends `played` (see [Replay](#replay)), `stage` (see [The stage](#the-stage)) and `scene`: its switch when that changes, and the picture only once the server has asked for it.
+Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends `played` (see [Replay](#replay)), `stage` (see [The stage](#the-stage)), `hush` and `scene`: its switch when that changes, and the picture only once the server has asked for it.
 
 `action` is one of `up`, `down`, `left`, `right`, `say_hi`, `say_greeting`, `jump`. Positions live only on the wall. `jump` = one hop on the spot; a second one before landing is ignored. `say_greeting` = show that guest's newest visible `publicText` (nothing if they have none).
 
-`cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale`, `farewell` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening), `stop` or `reset`. Moments are live only: a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons. Whatever a screen plays, however it was asked to, it reports, and that is what the [replay](#replay) keeps.
+`cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale`, `farewell` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening), `stop` or `reset`. Moments are live only: a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons. Whatever a screen plays, however it was asked to, it reports, and that is what the [replay](#replay) keeps. The one exception is a `reset` the owner sends: the server writes that down itself as it takes the request, so that it holds with no screen open, and a screen does not report it back.
+
+`{ "type": "hush" }` from a wall: something done at the screen itself has cut short, or dropped from waiting, a moment that phones may be saying is on. The server passes it to every phone of the guestbook as `{ "type": "cue", "cue": "stop" }`, at most once every 200 ms. It heeds it only from the screen phones follow (see [Room view](#room-view)), or from any while none leads: what is done at another screen does not change what phones show. An old server ignores it.
 
 ### The stage
 
@@ -183,6 +186,7 @@ The day can be played back to the owner. Guests, extras and messages are kept al
 - `cue`: a wedding moment, `lights_on`, `lights_off` (how the lights were left, not the switch), `stop` or `reset`. `catcher` (a guest id) is who caught the bouquet. `ago` is how many ms ago it was played, up to a day, for a screen that was offline: it keeps them and sends them after its next `snapshot`. A bad message is ignored, never answered.
 - Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own reports are all kept.
 - Limits: one connection may report 60 at once (all a screen keeps while offline), then one every 5 s, and the rest are dropped unread. A guestbook keeps at most 500 reported in any 24 hours, whatever their `ago`.
+- A `reset` sent with `POST /:id/cue` is written by the server, not reported by a screen; one picked at a screen is reported as usual.
 - Nothing is sent back, and an old server ignores `played`.
 
 `GET /guestbook/admin/events/:id/replay` (owner only, never by wall key) → `Replay`:
@@ -203,7 +207,7 @@ It shows what a wall may show, and no more: guests who are still there (extras t
 
 ### Phone
 
-Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop` and `reset`, which always are). Unknown messages are ignored, both ways.
+Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop` and `reset`, which always are; a wall's `hush` also sends `stop`). Unknown messages are ignored, both ways.
 
 ### Room view
 

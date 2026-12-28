@@ -21,6 +21,8 @@ export const MAX_ACTIONS_PER_SECOND = 5;
  */
 export const PLAYED_BURST = 60;
 export const PLAYED_REFILL_MS = 5 * Time.SECOND_MS;
+/** A screen's `hush` is passed to every phone, so it is heeded this often at most. */
+export const MIN_HUSH_MS = 200;
 /** A wall whose socket buffer exceeds this gets no actions until it drains. */
 const MAX_WALL_BUFFER = 1024 * 1024;
 /** Sockets held in memory: screens per guestbook, then screens and phones across all of them. */
@@ -43,6 +45,8 @@ export interface WallConnection extends ScreenWall {
   played?: { saved: number; at: number };
   /** Where it says its couple are. An older page never says, and turns nothing down. */
   stage?: GuestbookStage;
+  /** When its last `hush` was passed on. */
+  hushedAt?: number;
 }
 
 export interface PhoneConnection {
@@ -226,6 +230,19 @@ export class GuestbookRelay {
   /** A wall's `stage` message. */
   onStage(conn: WallConnection, stage: unknown): void {
     conn.stage = parseStage(stage) ?? conn.stage;
+  }
+
+  /** A wall's `hush`: a moment was cut short at the screen itself, so phones stop saying it is on. */
+  onHush(conn: WallConnection): void {
+    const room = this.rooms.get(conn.eventId);
+    const time = this.now();
+    if (!room?.walls.has(conn) || conn.queue || time - (conn.hushedAt ?? -Infinity) < MIN_HUSH_MS) return;
+    // phones say what is on the screen they follow, whatever is done at another
+    if (room.screen.followsAnother(conn)) return;
+    conn.hushedAt = time;
+    // a phone of any version takes a stop as the end of what it was saying
+    const text = JSON.stringify({ type: "cue", cue: "stop" });
+    for (const phone of room.phones.values()) this.send(phone.socket, text);
   }
 
   /**

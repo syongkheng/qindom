@@ -21,6 +21,7 @@ import {
   guestbookLock,
   guestLock,
   joinLock,
+  keepReset,
   newSecret,
   onShow,
   toGuestDto,
@@ -157,6 +158,8 @@ export class GuestbookAdminService {
   /** Plays a moment on every open screen of this guestbook. */
   async cue(userId: number, eventId: number, cue: GuestbookCue): Promise<GuestbookCueDto> {
     await this.load(userId, eventId);
+    // written down before the screens are told, so that it holds with none open
+    if (cue === "reset") await keepReset(this.db, eventId);
     const screens = this.relay.cue(eventId, cue);
     // turned down is an ordinary answer, not a failed request: the page says why
     return screens === null ? { screens: 0, refused: true } : { screens };

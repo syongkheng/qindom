@@ -25,6 +25,7 @@ import {
   GuestbookSocket,
   MAX_ACTIONS_PER_SECOND,
   MAX_WALLS_PER_ROOM,
+  MIN_HUSH_MS,
   PLAYED_BURST,
   PLAYED_REFILL_MS,
 } from "./Guestbook.relay.js";
@@ -781,6 +782,52 @@ describe("Guestbook moments", () => {
     assert.deepEqual(phone.sent.at(-1), { type: "cue", cue: "stop" });
   });
 
+  test("the owner's reset is kept, with or without a screen open to hear it", async () => {
+    const { relay, admin, service, event } = await setup();
+    const recent = async () => (await service.wall(event.wallKey)).recent.map((r) => r.cue);
+
+    await admin.cue(OWNER, event.id, "reset");
+    relay.disconnectWalls(event.id);
+    assert.deepEqual(await admin.cue(OWNER, event.id, "reset"), { screens: 0 });
+    // nothing else is: a moment nobody showed did not happen
+    for (const cue of ["march", "farewell", "stop", "lights"] as const) await admin.cue(OWNER, event.id, cue);
+    assert.deepEqual(await recent(), ["reset", "reset"]);
+    await assert.rejects(admin.cue(STRANGER, event.id, "reset"), { code: "entity_not_found" });
+    assert.deepEqual(await recent(), ["reset", "reset"]);
+  });
+
+  test("a screen's hush has phones stop saying what was on it, but not over and over", async () => {
+    const { relay, service, event, screen, wall, advance } = await setup();
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, event.id, 7);
+    const heard = () => phone.sent.filter((m) => m.type === "cue").map((m) => m.cue);
+    const sent = wall.sent.length;
+
+    relay.onHush(screen);
+    relay.onHush(screen);
+    assert.deepEqual(heard(), ["stop"]);
+    advance(MIN_HUSH_MS);
+    relay.onHush(screen);
+    assert.deepEqual(heard(), ["stop", "stop"]);
+    // it is for the phones: no screen is told anything
+    assert.equal(wall.sent.length, sent);
+
+    // a screen still loading has nothing to say
+    const second = relay.addWall(fakeSocket().socket, event.id)!;
+    advance(MIN_HUSH_MS);
+    relay.onHush(second);
+    // nor has one that phones are not following: theirs still plays
+    relay.sendSnapshot(second, await service.wall(event.wallKey));
+    relay.onHush(second);
+    assert.deepEqual(heard(), ["stop", "stop"]);
+    // nor one that has gone, after which the other is the one they follow
+    relay.removeWall(screen);
+    relay.onHush(screen);
+    assert.deepEqual(heard(), ["stop", "stop"]);
+    relay.onHush(second);
+    assert.deepEqual(heard(), ["stop", "stop", "stop"]);
+  });
+
   test("only known moments are accepted", () => {
     assert.deepEqual(validateCueBody({ cue: "bouquet", screens: 9 }), { cue: "bouquet" });
     for (const cue of ["farewell", "reset"]) assert.deepEqual(validateCueBody({ cue }), { cue });
@@ -890,6 +937,31 @@ describe("Guestbook replay", () => {
     );
     assert.ok(recent[0].ago >= 60_000 && recent[0].ago < 61_000, String(recent[0].ago));
     assert.ok(recent[1].ago >= 0 && recent[1].ago < 1000, String(recent[1].ago));
+  });
+
+  test("it is told who joined after the last farewell began: they did not leave with the rest", async () => {
+    const { db, service, event, join } = await setup();
+    const newcomers = async () => (await service.wall(event.wallKey)).newcomers;
+    const joinedAgo = async (nickname: string, ago: number) => {
+      const { guest } = await join(nickname);
+      await db.update<Record<string, unknown>>(
+        "tb_guestbook_guest",
+        { id: guest.id },
+        { created_dt: Date.now() - ago },
+      );
+      return guest.id;
+    };
+    await joinedAgo("Ann", 120_000);
+    const bo = await joinedAgo("Bo", 50_000);
+    assert.deepEqual(await newcomers(), []);
+
+    await service.recordPlayed(event.id, "venue", played("farewell", { agoMs: 90_000 }));
+    assert.deepEqual(await newcomers(), [bo]);
+    // of two farewells the later one counts
+    await service.recordPlayed(event.id, "venue", played("farewell", { agoMs: 40_000 }));
+    assert.deepEqual(await newcomers(), []);
+    const cy = await joinedAgo("Cy", 1000);
+    assert.deepEqual(await newcomers(), [cy]);
   });
 
   test("two screens playing the same make one row; a screen's own are all kept", async () => {
@@ -1890,6 +1962,8 @@ describe("Guestbook HTTP + WebSockets", () => {
     await phone.next("ready");
     phone.ws.send(JSON.stringify({ type: "watch", on: true }));
     assert.deepEqual(await wall.next("report"), { type: "report", on: true, lead: true });
+    wall.ws.send(JSON.stringify({ type: "hush" }));
+    assert.deepEqual(await phone.next("cue"), { type: "cue", cue: "stop" });
     wall.ws.send("not json");
     wall.ws.send(JSON.stringify({ type: "scene", v: 1, p: "bad" }));
     wall.ws.send(

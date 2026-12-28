@@ -189,6 +189,8 @@ export interface GuestbookWallDto extends GuestbookStateDto {
   messages: GuestbookWallMessageDto[];
   /** What screens have played in the last day, oldest first, for one that is opened again to go on from. */
   recent: GuestbookRecentDto[];
+  /** Ids of those who have joined since the last farewell in `recent` began: they are still in the room. */
+  newcomers?: number[];
 }
 
 export interface GuestbookRecentDto {

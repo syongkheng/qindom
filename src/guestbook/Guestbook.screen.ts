@@ -283,6 +283,11 @@ export class GuestbookScreen {
     this.settle();
   }
 
+  /** Whether phones follow a screen other than this one. */
+  followsAnother(wall: ScreenWall): boolean {
+    return !!this.leader && this.leader !== wall;
+  }
+
   private lead(wall: ScreenWall): void {
     const old = this.leader && this.walls.get(this.leader);
     if (old) old.asked = false;

@@ -63,6 +63,53 @@ export const guestLock = (guestId: number) => `guest:${guestId}`;
 /** One guestbook's moments are kept one at a time, so two screens' reports cannot both get in. */
 const momentLock = (eventId: number) => `moments:${eventId}`;
 
+/** Writes one moment down, unless the day has had its fill of them. Only inside `momentLock`. */
+async function writeMoment(
+  db: KnexSqlUtilities,
+  moment: { eventId: number; cue: GuestbookPlayed; catcherId: number | null; at: number; now: number },
+): Promise<boolean> {
+  const { eventId, cue, catcherId, at, now } = moment;
+  const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
+  // by when they were reported, so that no `ago` puts one outside the day
+  const lately = await db.find<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, active, {
+    columns: ["id"],
+    limit: MAX_RECORDED_MOMENTS,
+    extraWhere: (query) => void query.where("reported_dt", ">", now - Time.DAY_MS),
+  });
+  if (lately.length >= MAX_RECORDED_MOMENTS) return false;
+  const catcher = catcherId
+    ? await db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, { ...active, id: catcherId }, ["id"])
+    : undefined;
+  await db.insert<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, {
+    event_id: eventId,
+    cue,
+    catcher_guest_id: catcher?.id ?? null,
+    record_status: RecordStatus.ACTIVE,
+    created_dt: at,
+    reported_dt: now,
+  });
+  return true;
+}
+
+/**
+ * A reset the owner picks is written here, and screens do not report one they are told of: with no screen
+ * open, or one whose link has died, the day would otherwise not know of it.
+ */
+export function keepReset(db: KnexSqlUtilities, eventId: number): Promise<void> {
+  return guestbookLock(momentLock(eventId), async () => {
+    const now = Date.now();
+    await writeMoment(db, { eventId, cue: "reset", catcherId: null, at: now, now });
+  });
+}
+
+/** Who has joined since the last farewell began: they were not there to leave with everyone else. */
+function joinedSinceFarewell(recent: GuestbookRecentDto[], guests: { id?: number; created_dt?: number }[]): number[] {
+  const farewells = recent.filter(({ cue }) => cue === "farewell");
+  if (!farewells.length) return [];
+  const began = Date.now() - farewells[farewells.length - 1].ago;
+  return guests.filter((guest) => Number(guest.created_dt) > began).map((guest) => guest.id!);
+}
+
 export const newSecret = () => crypto.randomBytes(SECRET_BYTES).toString("hex");
 
 export const toStateDto = (event: ITB_GUESTBOOK_EVENT): GuestbookStateDto => ({
@@ -262,11 +309,13 @@ export class GuestbookService {
 
   async wallSnapshot(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookWallDto> {
     const { guests, messages } = await onShow(this.db, event.id!);
+    const recent = await this.recentlyPlayed(event.id!);
     return {
       ...toStateDto(event),
       guests: guests.map(toGuestDto),
       messages: messages.map(toWallMessageDto),
-      recent: await this.recentlyPlayed(event.id!),
+      recent,
+      newcomers: joinedSinceFarewell(recent, guests),
     };
   }
 
@@ -297,25 +346,7 @@ export class GuestbookService {
     await guestbookLock(momentLock(eventId), async () => {
       const heard = this.heard.get(eventId) ?? [];
       if (heard.some(([c, t, by]) => c === cue && by !== screen && Math.abs(t - at) < SAME_MOMENT_MS)) return;
-      const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
-      // by when they were reported, so that no `ago` puts one outside the day
-      const lately = await this.db.find<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, active, {
-        columns: ["id"],
-        limit: MAX_RECORDED_MOMENTS,
-        extraWhere: (query) => void query.where("reported_dt", ">", now - Time.DAY_MS),
-      });
-      if (lately.length >= MAX_RECORDED_MOMENTS) return;
-      const catcher = catcherId
-        ? await this.db.findOne<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, { ...active, id: catcherId }, ["id"])
-        : undefined;
-      await this.db.insert<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, {
-        event_id: eventId,
-        cue,
-        catcher_guest_id: catcher?.id ?? null,
-        record_status: RecordStatus.ACTIVE,
-        created_dt: at,
-        reported_dt: now,
-      });
+      if (!(await writeMoment(this.db, { eventId, cue, catcherId, at, now }))) return;
       heard.push([cue, at, screen]);
       this.heard.set(eventId, heard.slice(-MAX_RECORDED_MOMENTS));
     });
