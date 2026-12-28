@@ -213,7 +213,7 @@ export interface GuestbookAdminMessageDto {
   createdAt: number;
 }
 
-// ── Replay (owner only, and never a private note) ──
+// ── Replay (owner only; the day itself never carries a private note, those are asked for apart) ──
 
 export interface GuestbookReplayGuestDto extends GuestbookGuestDto {
   createdAt: number;
@@ -232,6 +232,19 @@ export interface GuestbookReplayDto {
   guests: GuestbookReplayGuestDto[];
   messages: GuestbookWallMessageDto[];
   moments: GuestbookReplayMomentDto[];
+}
+
+/** A private note that may be shown when the day is played back, with who wrote it. */
+export interface GuestbookReplayNoteDto {
+  id: number;
+  guestId: number;
+  nickname: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface GuestbookReplayNoteListDto {
+  notes: GuestbookReplayNoteDto[];
 }
 
 export interface GuestbookAdminGuestListDto {

@@ -14,6 +14,7 @@ import {
   GUESTBOOK_MOMENT_TABLE,
   MAX_GUESTBOOKS_EVER_PER_USER,
   MAX_GUESTBOOKS_PER_USER,
+  REPLAY_NOTES_CONSENT_VERSION,
 } from "./Guestbook.constants.js";
 import {
   createLock,
@@ -40,6 +41,8 @@ import {
   GuestbookEventBody,
   GuestbookExtrasBody,
   GuestbookReplayDto,
+  GuestbookReplayNoteDto,
+  GuestbookReplayNoteListDto,
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
 
@@ -192,7 +195,7 @@ export class GuestbookAdminService {
     };
   }
 
-  /** The day, to be played back: what a screen may show and when, never a private note. */
+  /** The day, to be played back: what a screen may show and when. Never a private note: see `replayNotes`. */
   async replay(userId: number, eventId: number): Promise<GuestbookReplayDto> {
     const event = await this.load(userId, eventId);
     const { guests, messages } = await onShow(this.db, eventId);
@@ -212,6 +215,36 @@ export class GuestbookAdminService {
         catcherId: present.has(m.catcher_guest_id!) ? m.catcher_guest_id : null,
         createdAt: Number(m.created_dt),
       })),
+    };
+  }
+
+  /**
+   * The private notes the owner may show when the day is played back, oldest first: of guests who are still
+   * there and agreed to a policy that says so, from messages neither hidden nor deleted. Apart from `replay`,
+   * so that they are sent only when asked for.
+   */
+  async replayNotes(userId: number, eventId: number): Promise<GuestbookReplayNoteListDto> {
+    await this.load(userId, eventId);
+    const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
+    const guests = await this.db.find<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active, {
+      columns: ["id", "nickname", "consent_version"],
+    });
+    const agreed = new Map(
+      guests
+        .filter((guest) => (guest.consent_version ?? "") >= REPLAY_NOTES_CONSENT_VERSION)
+        .map((guest) => [guest.id!, guest.nickname]),
+    );
+    const messages = await this.db.find<ITB_GUESTBOOK_MESSAGE>(
+      GUESTBOOK_MESSAGE_TABLE,
+      { ...active, is_hidden: 0 },
+      { columns: ["id", "guest_id", "private_text", "created_dt"], orderBy: "created_dt" },
+    );
+    return {
+      notes: messages.flatMap((m): GuestbookReplayNoteDto[] => {
+        const nickname = agreed.get(m.guest_id);
+        if (nickname === undefined || !m.private_text) return [];
+        return [{ id: m.id!, guestId: m.guest_id, nickname, text: m.private_text, createdAt: Number(m.created_dt) }];
+      }),
     };
   }
 

@@ -13,6 +13,7 @@ import {
   GuestbookCueDto,
   GuestbookDeletedDto,
   GuestbookReplayDto,
+  GuestbookReplayNoteListDto,
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
 
@@ -151,6 +152,13 @@ export default function createGuestbookAdminController(db: KnexSqlUtilities, rel
     "/events/:id/replay",
     route("GuestbookAdminController.GET /events/:id/replay", "Failed to load the day", async (req, cr) =>
       cr.ok<GuestbookReplayDto>(await svc.replay(...ids(req))),
+    ),
+  );
+
+  router.get(
+    "/events/:id/replay/notes",
+    route("GuestbookAdminController.GET /events/:id/replay/notes", "Failed to load the notes", async (req, cr) =>
+      cr.ok<GuestbookReplayNoteListDto>(await svc.replayNotes(...ids(req))),
     ),
   );
 

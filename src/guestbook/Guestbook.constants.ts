@@ -59,6 +59,12 @@ export const SAME_MOMENT_MS = 5 * Time.SECOND_MS;
 /** A screen that was offline reports late; anything said to be older than this is not believed. */
 export const MAX_PLAYED_AGO_MS = Time.DAY_MS;
 
+/**
+ * The first privacy policy that says a private note may be shown when the day is played back: only the notes of
+ * guests who agreed to it, or to a later one, ever are. It is not the version in force, which later policies move on.
+ */
+export const REPLAY_NOTES_CONSENT_VERSION = "2026-12-28";
+
 /** Join token and wall key: 24 random bytes as 48 hex chars (hex, because the column collation ignores case). */
 export const SECRET_BYTES = 24;
 export const SECRET_PATTERN = /^[a-f0-9]{48}$/;

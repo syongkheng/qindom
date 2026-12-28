@@ -53,6 +53,7 @@ import {
   MAX_MESSAGES_PER_GUEST,
   MAX_RECORDED_MOMENTS,
   MAX_SECRET_NOTES_PER_GUEST,
+  REPLAY_NOTES_CONSENT_VERSION,
   isGuestbookPublicPath,
 } from "./Guestbook.constants.js";
 
@@ -468,6 +469,8 @@ describe("Guestbook ownership and accounts", () => {
       ["POST", "/messages/1/unhide"],
       ["POST", "/messages/1/delete"],
       ["GET", "/export"],
+      ["GET", "/replay"],
+      ["GET", "/replay/notes"],
     ];
     const missing = await call(STRANGER, "GET", "/999");
     for (const [method, path] of routes) {
@@ -483,6 +486,7 @@ describe("Guestbook ownership and accounts", () => {
     assert.equal(list.status, 200);
     assert.ok(!list.text.includes("A & B") && !list.text.includes("Token") && !list.text.includes("wallKey"));
     assert.equal((await call(OWNER, "GET", `/${event.id}/export`)).status, 200);
+    assert.equal((await call(OWNER, "GET", `/${event.id}/replay/notes`)).status, 200);
     server.closeAllConnections();
     server.close();
   });
@@ -909,6 +913,62 @@ describe("Guestbook replay", () => {
     const everything = JSON.stringify(replay);
     assert.ok(!everything.includes(SECRET_NOTE) && !everything.includes("private"));
     await assert.rejects(admin.replay(STRANGER, event.id), { code: "entity_not_found" });
+  });
+
+  test("its secret notes: of guests who agreed to it and are still there, never hidden or deleted ones", async () => {
+    const { db, service, admin, event, join } = await setup();
+    const agreed = async (nickname: string, version: string | null) => {
+      const joined = await join(nickname);
+      // set by hand: a join takes no version that is still to come, whatever day the test runs
+      await db.update<Record<string, unknown>>(
+        "tb_guestbook_guest",
+        { id: joined.guest.id },
+        { consent_version: version },
+      );
+      return joined;
+    };
+    const ann = await agreed("Ann", REPLAY_NOTES_CONSENT_VERSION);
+    const bo = await agreed("Bo", "2027-03-01");
+    const early = await agreed("Early", "2026-12-27");
+    const unknown = await agreed("Unknown", null);
+    const gone = await agreed("Gone", REPLAY_NOTES_CONSENT_VERSION);
+    const left = await agreed("Left", REPLAY_NOTES_CONSENT_VERSION);
+    const post = (who: { guestToken: string }, publicText: string | null, privateText: string | null) =>
+      service.postMessage(who.guestToken, { publicText, privateText });
+
+    await post(ann, null, "from Ann");
+    await post(bo, "For all to see", "with a message");
+    await post(bo, "No note here", null);
+    await post(early, null, "agreed to the earlier policy");
+    await post(unknown, null, "no consent on record");
+    const hidden = (await post(ann, null, "hidden note")).message.id;
+    const deleted = (await post(ann, null, "deleted note")).message.id;
+    await post(gone, null, "removed with its guest");
+    await post(left, null, "its guest is gone, the row is not");
+    await admin.setHidden(OWNER, event.id, hidden, true);
+    await admin.deleteMessage(OWNER, event.id, deleted);
+    await admin.removeGuest(OWNER, event.id, gone.guest.id);
+    await db.update<Record<string, unknown>>("tb_guestbook_guest", { id: left.guest.id }, { record_status: "D" });
+
+    const { notes } = await admin.replayNotes(OWNER, event.id);
+    assert.deepEqual(
+      notes.map((n) => [n.guestId, n.nickname, n.text]),
+      [
+        [ann.guest.id, "Ann", "from Ann"],
+        [bo.guest.id, "Bo", "with a message"],
+      ],
+    );
+    assert.deepEqual(Object.keys(notes[0]).sort(), ["createdAt", "guestId", "id", "nickname", "text"]);
+    assert.equal(typeof notes[0].createdAt, "number");
+
+    // the day itself still carries none of them
+    const day = JSON.stringify(await admin.replay(OWNER, event.id));
+    for (const note of notes) assert.ok(!day.includes(note.text), note.text);
+    assert.ok(!day.includes("private"));
+
+    await admin.setHidden(OWNER, event.id, hidden, false);
+    assert.equal((await admin.replayNotes(OWNER, event.id)).notes.length, 3);
+    await assert.rejects(admin.replayNotes(STRANGER, event.id), { code: "entity_not_found" });
   });
 });
 
@@ -1608,7 +1668,8 @@ describe("Guestbook HTTP + WebSockets", () => {
   });
 
   test("owner routes need a login", async () => {
-    for (const path of ["/events", "/events/1", "/events/1/messages", "/events/1/export", "/events/1/replay"]) {
+    const owners = ["", "/1", "/1/messages", "/1/export", "/1/replay", "/1/replay/notes"].map((p) => `/events${p}`);
+    for (const path of owners) {
       assert.equal((await fetch(`${base}/guestbook/admin${path}`, { headers: headers() })).status, 401, path);
     }
     const res = await fetch(`${base}/guestbook/admin/events`, { method: "POST", headers: headers(), body: "{}" });

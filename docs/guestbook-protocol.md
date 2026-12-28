@@ -184,6 +184,8 @@ The day can be played back to the owner. Guests, extras and messages are kept al
 
 It shows what a wall may show, and no more: guests who are still there (extras too), their visible messages with public text, and never a private note. A removed guest's `catcherId` is `null`. Pause is not recorded.
 
+`GET /guestbook/admin/events/:id/replay/notes` (owner only, never by wall key) → `{ "notes": [{ "id": 1, "guestId": 1, "nickname": "…", "text": "…", "createdAt": 0 }] }`, oldest first: the private notes the owner may choose to show beside the replay. A note is here only when its message is neither hidden nor deleted, its guest is still there, and that guest agreed to privacy policy `2026-12-28` or later (the first that says a note may be shown in a replay; an earlier or missing version never). A note with no public text counts too. The answer is what stands at that moment, so ask again each time the notes are shown.
+
 ### Phone
 
 Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop`, which always is). Unknown messages are ignored, both ways.
@@ -271,6 +273,7 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 | `POST /:id/messages/:messageId/delete` | `{}`                                                   | `{ deleted: true }`                                                                                  |
 | `GET /:id/export`                      |                                                        | CSV file (UTF-8 with BOM), private notes included, not the envelope                                  |
 | `GET /:id/replay`                      |                                                        | `Replay`, see [Replay](#replay)                                                                      |
+| `GET /:id/replay/notes`                |                                                        | `{ notes: ReplayNote[] }`, see [Replay](#replay)                                                     |
 
 A deleted message no longer counts towards its guest's 3 (of either kind).
 
@@ -279,7 +282,7 @@ A deleted message no longer counts towards its guest's 3 (of either kind).
 ## Data and deletion
 
 - Stored: nickname, avatar part ids/colours, messages, private notes, when the guest agreed to the privacy policy and which version, and what the screens played with when and who caught the bouquet. No photo, name, email or IP.
-- Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook; the owner can also play the day back with them. Positions are never stored.
+- Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook; the owner can also play the day back with them. A private note is shown only if the owner switches the notes on for that playback (see [Replay](#replay)). Positions are never stored.
 - Kept until the owner deletes it; there is no automatic purge.
 - "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables). Extras are made up, so a removed one's row is deleted outright.
 - Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.
