@@ -14,6 +14,7 @@ import { CameraRelay } from "./camera/Camera.relay.js";
 import { PairingCodeStore } from "./camera/Camera.pairing.js";
 import { attachCameraWebSockets } from "./camera/Camera.ws.js";
 import { GuestbookRelay } from "./guestbook/Guestbook.relay.js";
+import { getNoteKey, NOTE_KEY_ENV } from "./guestbook/Guestbook.notes.js";
 import { GuestbookService } from "./guestbook/Guestbook.service.js";
 import { attachGuestbookWebSockets } from "./guestbook/Guestbook.ws.js";
 import { logger } from "./utils/logging/Logger.js";
@@ -29,6 +30,10 @@ async function startServer() {
   getJwtSecret(); // fail fast at boot (PM2 restart loop → deploy health check fails) if JWT_SECRET is missing
   const port = Number(process.env.PORT) || DEFAULT_PORT;
   const allowedOrigins = requireAllowedOrigins(process.env.ALLOWED_ORIGINS); // fail fast like JWT_SECRET
+  // the rest of the server does not need it, so this one only shouts
+  if (!getNoteKey()) {
+    logger.error(LOG_TAG, `${NOTE_KEY_ENV} is missing or not 64 hex characters: secret guestbook notes are refused`);
+  }
 
   const db = await initializeDatabase(); // exits the process if the DB is unreachable
 

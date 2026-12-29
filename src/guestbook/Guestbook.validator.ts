@@ -4,6 +4,7 @@ import {
   AVATAR_COLOURS,
   AVATAR_PARTS,
   COLOUR_PATTERN,
+  COUPLE_EMAIL_MAX_LENGTH,
   MAX_EXTRAS,
   MAX_GUESTS_TOTAL,
   MAX_PLAYED_AGO_MS,
@@ -27,6 +28,9 @@ import {
 import {
   GuestbookAvatar,
   GuestbookAvatarBody,
+  GuestbookCoupleEmailBody,
+  GuestbookCreateBody,
+  GuestbookUnlockBody,
   GuestbookCueBody,
   GUESTBOOK_CUES,
   GuestbookCue,
@@ -162,6 +166,33 @@ export function validateEventBody(body: Record<string, unknown> = {}): Guestbook
   }
   if (body.wishes !== undefined) event.wishes = validateWishes(body.wishes);
   return event;
+}
+
+/** Lower case, as accounts keep theirs, so the two compare. */
+function coupleEmail(value: unknown): string {
+  const email = typeof value === "string" ? value.trim() : value;
+  V.requiredEmail(email, "coupleEmail");
+  return V.requiredText(email, "coupleEmail", COUPLE_EMAIL_MAX_LENGTH).toLowerCase();
+}
+
+export function validateCreateBody(body: Record<string, unknown> = {}): GuestbookCreateBody {
+  const isCouple = body.isCouple ?? false;
+  V.boolean(isCouple, "isCouple");
+  return {
+    ...validateEventBody(body),
+    consentVersion: body.consentVersion,
+    isCouple: isCouple as boolean,
+    ...(!isCouple && { coupleEmail: coupleEmail(body.coupleEmail) }),
+  };
+}
+
+export function validateCoupleEmailBody(body: Record<string, unknown> = {}): GuestbookCoupleEmailBody {
+  return { coupleEmail: coupleEmail(body.coupleEmail) };
+}
+
+export function validateUnlockBody(body: Record<string, unknown> = {}): GuestbookUnlockBody {
+  V.regex(body.code, /^\d{6}$/, "code");
+  return { code: body.code as string };
 }
 
 export function validateCueBody(body: Record<string, unknown> = {}): GuestbookCueBody {

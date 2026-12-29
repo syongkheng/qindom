@@ -2,6 +2,10 @@ import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
+import { requireConsent } from "../utils/ConsentUtilities.js";
+import { maskEmail } from "../utils/logging/LogSanitizer.js";
+import { AA_AUTH_USER_TABLE } from "../auth/AuthSession.service.js";
+import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import { ITB_GUESTBOOK_EVENT } from "../models/databases/tb_guestbook_event.js";
 import { ITB_GUESTBOOK_GUEST } from "../models/databases/tb_guestbook_guest.js";
 import { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
@@ -23,12 +27,15 @@ import {
   joinLock,
   keepReset,
   newSecret,
+  noteLock,
   onShow,
   toGuestDto,
   toStateDto,
   toWallMessageDto,
 } from "./Guestbook.service.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
+import { NoteCodes } from "./Guestbook.codes.js";
+import { NoteUnlock, openNote, signUnlock, UNLOCK_TTL_MS, UnlockBinding, verifyUnlock } from "./Guestbook.notes.js";
 import {
   GuestbookAdminEventDto,
   GuestbookAdminGuestListDto,
@@ -36,6 +43,10 @@ import {
   GuestbookAdminMessageDto,
   GuestbookAdminMessageListDto,
   GuestbookAdminSummaryDto,
+  GuestbookCoupleEmailBody,
+  GuestbookCreateBody,
+  GuestbookNotesCodeSentDto,
+  GuestbookUnlockDto,
   GuestbookCue,
   GuestbookCueDto,
   GuestbookDeletedDto,
@@ -46,6 +57,10 @@ import {
   GuestbookReplayNoteListDto,
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
+import { Time } from "../constants/Time.js";
+
+/** In the CSV and nowhere on screen, where fndom has its own words. */
+const UNREADABLE_NOTE = "(can't be opened)";
 
 const CSV_HEADER = ["Sent at (UTC)", "Nickname", "Message", "Private note", "Hidden"];
 /** Excel needs the BOM to read UTF-8 (Chinese, emoji). */
@@ -59,37 +74,67 @@ export function toCsvCell(value: string | number): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+/** The session a request came with, and the unlock of the secret notes it sent, if any. */
+export interface NoteProof {
+  sessionToken: string;
+  unlockToken?: string;
+}
+
+/** A guestbook as one signed-in user stands to it. */
+interface Access {
+  event: ITB_GUESTBOOK_EVENT;
+  isCreator: boolean;
+  /** Their verified email is the couple's. */
+  isCouple: boolean;
+}
+
 /**
- * The owner's side. Every method takes the signed-in user's id and reaches a guestbook only through
- * `load`, so someone else's id (admins' included) is the same 404 as one that doesn't exist. Guest and
- * message ids are only looked up within that guestbook.
+ * The organisers' side: a guestbook's creator and its couple (the account whose verified email it names).
+ * Every method takes the signed-in user's id and reaches a guestbook only through `load`, so someone
+ * else's id (admins' included) is the same 404 as one that doesn't exist. Only the creator may delete it,
+ * and only the couple, unlocked, may read its secret notes. Guest and message ids are only looked up
+ * within that guestbook.
  */
 export class GuestbookAdminService {
   constructor(
     private db: KnexSqlUtilities,
     private relay: GuestbookRelay,
+    private codes = new NoteCodes(),
   ) {}
 
+  /** Those they made and those they are the couple of. */
   async list(userId: number): Promise<GuestbookAdminListDto> {
-    const events = await this.db.find<ITB_GUESTBOOK_EVENT>(
-      GUESTBOOK_EVENT_TABLE,
-      { user_id: userId, record_status: RecordStatus.ACTIVE },
-      { orderBy: "id" },
+    const email = await this.verifiedEmail(userId);
+    const find = (where: Partial<ITB_GUESTBOOK_EVENT>) =>
+      this.db.find<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, { ...where, record_status: RecordStatus.ACTIVE });
+    const events = new Map(
+      [...(await find({ user_id: userId })), ...(email ? await find({ couple_email: email }) : [])].map((event) => [
+        event.id!,
+        event,
+      ]),
     );
+    const sorted = [...events.values()].sort((a, b) => a.id! - b.id!);
     return {
-      guestbooks: await Promise.all(events.map((event) => this.toSummaryDto(event))),
+      guestbooks: await Promise.all(sorted.map((event) => this.toSummaryDto(event, userId))),
       maxGuestbooks: MAX_GUESTBOOKS_PER_USER,
     };
   }
 
   async get(userId: number, eventId: number): Promise<GuestbookAdminEventDto> {
-    return this.toAdminDto(await this.load(userId, eventId));
+    return this.toAdminDto(await this.access(userId, eventId), userId);
   }
 
-  async create(userId: number, body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
+  async create(userId: number, body: GuestbookCreateBody): Promise<GuestbookAdminEventDto> {
     const { title, tableCount } = body;
     if (title === undefined) throw new Exceptions.InvalidRequest("title", "mandatory");
     if (tableCount === undefined) throw new Exceptions.InvalidRequest("tableCount", "mandatory");
+    const consentVersion = requireConsent(body.consentVersion);
+    // the couple's own account: its email is taken from the account, whatever was sent
+    const coupleEmail = body.isCouple ? await this.verifiedEmail(userId) : body.coupleEmail;
+    if (!coupleEmail) {
+      if (body.isCouple) throw new Exceptions.NoVerifiedEmail();
+      throw new Exceptions.InvalidRequest("coupleEmail", "mandatory");
+    }
     return guestbookLock(createLock(userId), async () => {
       const count = (where: Partial<ITB_GUESTBOOK_EVENT>) =>
         this.db.count<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, where);
@@ -99,42 +144,89 @@ export class GuestbookAdminService {
       ) {
         throw new Exceptions.InvalidRequest("guestbooks", "limit");
       }
+      const now = Date.now();
       const row = await this.db.insert<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, {
         user_id: userId,
         title,
+        couple_email: coupleEmail,
+        consent_dt: now,
+        consent_version: consentVersion,
         table_count: tableCount,
         is_open: Number(body.isOpen ?? false),
         is_paused: Number(body.isPaused ?? false),
         join_token: newSecret(),
         wall_key: newSecret(),
         record_status: RecordStatus.ACTIVE,
-        created_dt: Date.now(),
+        created_dt: now,
       });
-      return this.toAdminDto(row);
+      return this.toAdminDto(await this.access(userId, row.id!), userId);
     });
+  }
+
+  /**
+   * Changes whose email reads the secret notes. Until the first one arrives, anyone who manages the
+   * guestbook may; after that (deleted notes count) only the couple, unlocked.
+   */
+  async setCoupleEmail(
+    userId: number,
+    eventId: number,
+    { coupleEmail }: GuestbookCoupleEmailBody,
+    proof?: NoteProof,
+  ): Promise<GuestbookUpdatedDto> {
+    await this.load(userId, eventId);
+    return guestbookLock(noteLock(eventId), async () => {
+      const access = await this.access(userId, eventId);
+      if (await this.hasHadSecretNote(eventId)) this.requireUnlock(access, userId, proof);
+      await this.db.update<ITB_GUESTBOOK_EVENT>(
+        GUESTBOOK_EVENT_TABLE,
+        { id: eventId, record_status: RecordStatus.ACTIVE },
+        { couple_email: coupleEmail, updated_dt: Date.now() },
+      );
+      return { updated: true as const };
+    });
+  }
+
+  /** Emails the couple a code that will open the secret notes. */
+  async sendNotesCode(userId: number, eventId: number, proof: NoteProof): Promise<GuestbookNotesCodeSentDto> {
+    const access = await this.access(userId, eventId);
+    const binding = this.bindingOf(access, userId, proof);
+    return { sent: true, ...(await this.codes.send(binding, access.event.title)) };
+  }
+
+  /** A right code is answered with an unlock, for this account, session and guestbook. */
+  async unlockNotes(userId: number, eventId: number, code: string, proof: NoteProof): Promise<GuestbookUnlockDto> {
+    const binding = this.bindingOf(await this.access(userId, eventId), userId, proof);
+    this.codes.use(binding, code);
+    return { token: signUnlock(binding), expiresInSeconds: UNLOCK_TTL_MS / Time.SECOND_MS };
   }
 
   async update(userId: number, eventId: number, body: GuestbookEventBody): Promise<GuestbookAdminEventDto> {
     await this.load(userId, eventId);
     // The join lock: a join reads whether the guestbook is open and still there.
     return guestbookLock(joinLock(eventId), async () => {
-      const current = await this.load(userId, eventId);
+      const access = await this.access(userId, eventId);
+      const current = access.event;
       const changes: Partial<ITB_GUESTBOOK_EVENT> = {};
       if (body.title !== undefined) changes.title = body.title;
       if (body.tableCount !== undefined) changes.table_count = body.tableCount;
       if (body.isOpen !== undefined) changes.is_open = Number(body.isOpen);
       if (body.isPaused !== undefined) changes.is_paused = Number(body.isPaused);
       if (body.wishes !== undefined) changes.wishes = body.wishes && JSON.stringify(body.wishes);
-      if (Object.keys(changes).length === 0) return this.toAdminDto(current);
-      return this.updateEvent(current, changes);
+      if (Object.keys(changes).length === 0) return this.toAdminDto(access, userId);
+      return this.updateEvent(access, userId, changes);
     });
   }
 
   /** Soft delete: its links stop working at once and every open screen and phone is disconnected. */
   async remove(userId: number, eventId: number): Promise<GuestbookDeletedDto> {
-    await this.load(userId, eventId);
+    const creatorOnly = async () => {
+      if (!(await this.access(userId, eventId)).isCreator) {
+        throw new Exceptions.ForbiddenAccess("Only the person who created the guestbook can delete it");
+      }
+    };
+    await creatorOnly();
     return guestbookLock(joinLock(eventId), async () => {
-      await this.load(userId, eventId);
+      await creatorOnly();
       await this.db.update<ITB_GUESTBOOK_EVENT>(
         GUESTBOOK_EVENT_TABLE,
         { id: eventId, user_id: userId, record_status: RecordStatus.ACTIVE },
@@ -146,11 +238,11 @@ export class GuestbookAdminService {
   }
 
   async rotateJoinLink(userId: number, eventId: number): Promise<GuestbookAdminEventDto> {
-    return this.updateEvent(await this.load(userId, eventId), { join_token: newSecret() });
+    return this.updateEvent(await this.access(userId, eventId), userId, { join_token: newSecret() });
   }
 
   async rotateWallKey(userId: number, eventId: number): Promise<GuestbookAdminEventDto> {
-    const event = await this.updateEvent(await this.load(userId, eventId), { wall_key: newSecret() });
+    const event = await this.updateEvent(await this.access(userId, eventId), userId, { wall_key: newSecret() });
     this.relay.disconnectWalls(eventId);
     return event;
   }
@@ -177,21 +269,26 @@ export class GuestbookAdminService {
     };
   }
 
-  async listMessages(userId: number, eventId: number): Promise<GuestbookAdminMessageListDto> {
-    await this.load(userId, eventId);
+  /** The secret notes' words only with an unlock; without one, only that there is a note. */
+  async listMessages(userId: number, eventId: number, proof?: NoteProof): Promise<GuestbookAdminMessageListDto> {
+    const unlock = this.unlockOf(await this.access(userId, eventId), userId, proof);
     const guests = new Map((await this.activeGuests(eventId)).map((g) => [g.id!, g]));
     const messages = await this.activeMessages(eventId);
     return {
+      notesUnlocked: !!unlock,
       messages: messages.flatMap((m): GuestbookAdminMessageDto[] => {
         const guest = guests.get(m.guest_id);
         if (!guest) return [];
+        const text = unlock && m.private_text ? openNote(unlock, m) : null;
         return [
           {
             id: m.id!,
             guestId: m.guest_id,
             nickname: guest.nickname,
             publicText: m.public_text,
-            privateText: m.private_text,
+            privateText: text,
+            hasPrivateText: !!m.private_text,
+            ...(unlock && m.private_text && text === null && { noteUnreadable: true as const }),
             isHidden: Boolean(m.is_hidden),
             createdAt: Number(m.created_dt),
           },
@@ -202,7 +299,7 @@ export class GuestbookAdminService {
 
   /** The day, to be played back: what a screen may show and when. Never a private note: see `replayNotes`. */
   async replay(userId: number, eventId: number): Promise<GuestbookReplayDto> {
-    const event = await this.load(userId, eventId);
+    const { event, isCouple } = await this.access(userId, eventId);
     const { guests, messages } = await onShow(this.db, eventId);
     const moments = await this.db.find<ITB_GUESTBOOK_MOMENT>(
       GUESTBOOK_MOMENT_TABLE,
@@ -220,16 +317,17 @@ export class GuestbookAdminService {
         catcherId: present.has(m.catcher_guest_id!) ? m.catcher_guest_id : null,
         createdAt: Number(m.created_dt),
       })),
+      isCouple,
     };
   }
 
   /**
-   * The private notes the owner may show when the day is played back, oldest first: of guests who are still
+   * The private notes the couple may show when the day is played back, oldest first: of guests who are still
    * there and agreed to a policy that says so, from messages neither hidden nor deleted. Apart from `replay`,
    * so that they are sent only when asked for.
    */
-  async replayNotes(userId: number, eventId: number): Promise<GuestbookReplayNoteListDto> {
-    await this.load(userId, eventId);
+  async replayNotes(userId: number, eventId: number, proof?: NoteProof): Promise<GuestbookReplayNoteListDto> {
+    const unlock = this.requireUnlock(await this.access(userId, eventId), userId, proof);
     const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
     const guests = await this.db.find<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active, {
       columns: ["id", "nickname", "consent_version"],
@@ -242,25 +340,35 @@ export class GuestbookAdminService {
     const messages = await this.db.find<ITB_GUESTBOOK_MESSAGE>(
       GUESTBOOK_MESSAGE_TABLE,
       { ...active, is_hidden: 0 },
-      { columns: ["id", "guest_id", "private_text", "created_dt"], orderBy: "created_dt" },
+      { columns: ["id", "event_id", "guest_id", "private_text", "created_dt"], orderBy: "created_dt" },
     );
     return {
       notes: messages.flatMap((m): GuestbookReplayNoteDto[] => {
         const nickname = agreed.get(m.guest_id);
         if (nickname === undefined || !m.private_text) return [];
-        return [{ id: m.id!, guestId: m.guest_id, nickname, text: m.private_text, createdAt: Number(m.created_dt) }];
+        const text = openNote(unlock, m);
+        return [
+          {
+            id: m.id!,
+            guestId: m.guest_id,
+            nickname,
+            text: text ?? "",
+            ...(text === null && { unreadable: true as const }),
+            createdAt: Number(m.created_dt),
+          },
+        ];
       }),
     };
   }
 
-  /** Every message with its private note, for the couple. */
-  async exportCsv(userId: number, eventId: number): Promise<string> {
-    const { messages } = await this.listMessages(userId, eventId);
+  /** Every message; the secret notes too for the couple when unlocked, and left out otherwise. */
+  async exportCsv(userId: number, eventId: number, proof?: NoteProof): Promise<string> {
+    const { messages } = await this.listMessages(userId, eventId, proof);
     const rows = messages.map((m) => [
       new Date(m.createdAt).toISOString(),
       m.nickname,
       m.publicText ?? "",
-      m.privateText ?? "",
+      m.noteUnreadable ? UNREADABLE_NOTE : (m.privateText ?? ""),
       m.isHidden ? "yes" : "no",
     ]);
     return CSV_BOM + [CSV_HEADER, ...rows].map((row) => row.map(toCsvCell).join(",")).join("\r\n") + "\r\n";
@@ -302,7 +410,7 @@ export class GuestbookAdminService {
     await this.load(userId, eventId);
     // The join lock: one at a time, and not while the guestbook is being deleted.
     return guestbookLock(joinLock(eventId), async () => {
-      const event = await this.load(userId, eventId);
+      const access = await this.access(userId, eventId);
       const where = { event_id: eventId, table_no: EXTRA_TABLE_NO };
       const extras = await this.db.find<ITB_GUESTBOOK_GUEST>(
         GUESTBOOK_GUEST_TABLE,
@@ -325,7 +433,7 @@ export class GuestbookAdminService {
         });
         this.relay.publish(eventId, { type: "guest_joined", guest: toGuestDto(row) });
       }
-      return this.toAdminDto(event);
+      return this.toAdminDto(access, userId);
     });
   }
 
@@ -349,9 +457,11 @@ export class GuestbookAdminService {
   }
 
   private async updateEvent(
-    current: ITB_GUESTBOOK_EVENT,
+    access: Access,
+    userId: number,
     changes: Partial<ITB_GUESTBOOK_EVENT>,
   ): Promise<GuestbookAdminEventDto> {
+    const current = access.event;
     const data = { ...changes, updated_dt: Date.now() };
     await this.db.update<ITB_GUESTBOOK_EVENT>(
       GUESTBOOK_EVENT_TABLE,
@@ -360,18 +470,64 @@ export class GuestbookAdminService {
     );
     const updated = { ...current, ...data };
     this.relay.eventChanged(updated.id!, toStateDto(updated));
-    return this.toAdminDto(updated);
+    return this.toAdminDto({ ...access, event: updated }, userId);
   }
 
-  /** The one way to a guestbook: it must be this user's and not deleted. */
-  private async load(userId: number, eventId: number): Promise<ITB_GUESTBOOK_EVENT> {
+  /** The one way to a guestbook: theirs as creator or as the couple, and not deleted. */
+  private async access(userId: number, eventId: number): Promise<Access> {
     const event = await this.db.findOne<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, {
       id: eventId,
-      user_id: userId,
       record_status: RecordStatus.ACTIVE,
     });
-    if (!event) throw new Exceptions.NotFound("Guestbook not found");
-    return event;
+    if (event) {
+      const isCreator = event.user_id === userId;
+      const isCouple = (await this.verifiedEmail(userId)) === event.couple_email;
+      if (isCreator || isCouple) return { event, isCreator, isCouple };
+    }
+    throw new Exceptions.NotFound("Guestbook not found");
+  }
+
+  private async load(userId: number, eventId: number): Promise<ITB_GUESTBOOK_EVENT> {
+    return (await this.access(userId, eventId)).event;
+  }
+
+  /** The account's email, lower case, once it has proven to be theirs; null otherwise. */
+  private async verifiedEmail(userId: number): Promise<string | null> {
+    const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
+      { id: userId, record_status: RecordStatus.ACTIVE },
+      ["email", "email_verified"],
+    );
+    return user?.email_verified === 1 && user.email ? user.email.trim().toLowerCase() : null;
+  }
+
+  /** What a code or unlock is bound to; 403 for anyone but the couple. */
+  private bindingOf(access: Access, userId: number, proof: NoteProof): UnlockBinding {
+    if (!access.isCouple) throw new Exceptions.ForbiddenAccess("Only the couple can read the secret notes");
+    const { id, couple_email } = access.event;
+    return { userId, sessionToken: proof.sessionToken, eventId: id!, coupleEmail: couple_email };
+  }
+
+  private unlockOf(access: Access, userId: number, proof?: NoteProof): NoteUnlock | null {
+    if (!access.isCouple || !proof) return null;
+    return verifyUnlock(proof.unlockToken, this.bindingOf(access, userId, proof));
+  }
+
+  private requireUnlock(access: Access, userId: number, proof?: NoteProof): NoteUnlock {
+    if (!access.isCouple) throw new Exceptions.ForbiddenAccess("Only the couple can read the secret notes");
+    const unlock = this.unlockOf(access, userId, proof);
+    if (!unlock) throw new Exceptions.NotesLocked();
+    return unlock;
+  }
+
+  /** Deleted and hidden notes count: their words are still stored. */
+  private async hasHadSecretNote(eventId: number): Promise<boolean> {
+    const rows = await this.db.find<ITB_GUESTBOOK_MESSAGE>(
+      GUESTBOOK_MESSAGE_TABLE,
+      { event_id: eventId },
+      { columns: ["id"], limit: 1, extraWhere: (query) => void query.whereNotNull("private_text") },
+    );
+    return rows.length > 0;
   }
 
   private async loadMessage(eventId: number, id: number): Promise<ITB_GUESTBOOK_MESSAGE> {
@@ -401,7 +557,7 @@ export class GuestbookAdminService {
     );
   }
 
-  private async toSummaryDto(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookAdminSummaryDto> {
+  private async toSummaryDto(event: ITB_GUESTBOOK_EVENT, userId: number): Promise<GuestbookAdminSummaryDto> {
     const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
     const rows = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
     const extraCount = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
@@ -415,10 +571,20 @@ export class GuestbookAdminService {
       extraCount,
       messageCount: await this.db.count<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, active),
       createdAt: Number(event.created_dt),
+      isCreator: event.user_id === userId,
     };
   }
 
-  private async toAdminDto(event: ITB_GUESTBOOK_EVENT): Promise<GuestbookAdminEventDto> {
-    return { ...(await this.toSummaryDto(event)), joinToken: event.join_token, wallKey: event.wall_key };
+  private async toAdminDto({ event, isCouple }: Access, userId: number): Promise<GuestbookAdminEventDto> {
+    const hasHadSecretNote = await this.hasHadSecretNote(event.id!);
+    return {
+      ...(await this.toSummaryDto(event, userId)),
+      joinToken: event.join_token,
+      wallKey: event.wall_key,
+      isCouple,
+      coupleEmail: isCouple ? event.couple_email : maskEmail(event.couple_email),
+      canChangeCoupleEmail: isCouple || !hasHadSecretNote,
+      hasHadSecretNote,
+    };
   }
 }

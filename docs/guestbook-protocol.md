@@ -2,7 +2,7 @@
 
 Master copy (fndom links here). Backend: `src/guestbook`.
 
-Any signed-in user can create guestbooks (the "owner"); each is its own session. Guests scan the guestbook's one QR code, pick a nickname and an avatar and leave messages; the LED "wall" page draws the room and the avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
+Any signed-in user can create guestbooks (the "owner", with the couple it names: see [Owner endpoints](#owner-endpoints)); each is its own session. Guests scan the guestbook's one QR code, pick a nickname and an avatar and leave messages; the LED "wall" page draws the room and the avatars; phones move their own avatar. Selfies never leave the phone: only part ids and colours are sent.
 
 ## Basics
 
@@ -26,7 +26,7 @@ A phone keeps one session per guestbook, keyed by `guestbookId`, so it can take 
 
 | What                   | Value                                                                            |
 | ---------------------- | -------------------------------------------------------------------------------- |
-| Guestbooks             | 5 per account, 50 ever (deleted included); 10 creations/hour                     |
+| Guestbooks             | 5 created per account, 50 ever (deleted included); 10 creations/hour             |
 | Sockets                | 5 screens per guestbook, 200 screens and 3000 phones in total (close 1013 above) |
 | Frames from a client   | 1 KB from a phone, 64 KB from a wall (close 1009 above)                          |
 | Tables                 | 1–50                                                                             |
@@ -193,7 +193,7 @@ The day can be played back to the owner. Guests, extras and messages are kept al
 - A `march` or `farewell` reported less than 5 s old is passed to the phones as `{ "type": "cue", "cue": "farewell" }` (or `"march"`), by the same rule as `hush` below: phones hear of what the couple pick from the server, and this is how they hear of one begun at the screen. It is not passed on when that screen was asked for it in the last 25 s and had not yet reported it (nor, for a `farewell`, sent `hush` since): the phones had it from the cue, and perhaps a `stop` since.
 - An old server ignores `played`.
 
-`GET /guestbook/admin/events/:id/replay` (owner only, never by wall key) → `Replay`:
+`GET /guestbook/admin/events/:id/replay` (creator or couple, never by wall key) → `Replay`:
 
 ```json
 {
@@ -205,9 +205,11 @@ The day can be played back to the owner. Guests, extras and messages are kept al
 }
 ```
 
+`Replay` also carries `isCouple`: whether this account may unlock the notes.
+
 It shows what a wall may show, and no more: guests who are still there (extras too), their visible messages with public text, and never a private note. A removed guest's `catcherId` is `null`. Pause is not recorded.
 
-`GET /guestbook/admin/events/:id/replay/notes` (owner only, never by wall key) → `{ "notes": [{ "id": 1, "guestId": 1, "nickname": "…", "text": "…", "createdAt": 0 }] }`, oldest first: the private notes the owner may choose to show beside the replay. A note is here only when its message is neither hidden nor deleted, its guest is still there, and that guest agreed to privacy policy `2026-12-28` or later (the first that says a note may be shown in a replay; an earlier or missing version never). A note with no public text counts too. The answer is what stands at that moment, so ask again each time the notes are shown.
+`GET /guestbook/admin/events/:id/replay/notes` (the couple with an unlock only, see [Secret notes](#secret-notes); never by wall key) → `{ "notes": [{ "id": 1, "guestId": 1, "nickname": "…", "text": "…", "createdAt": 0 }] }`, oldest first: the private notes the couple may choose to show beside the replay. A note is here only when its message is neither hidden nor deleted, its guest is still there, and that guest agreed to privacy policy `2026-12-28` or later (the first that says a note may be shown in a replay; an earlier or missing version never). A note with no public text counts too. The answer is what stands at that moment, so ask again each time the notes are shown.
 
 ### Phone
 
@@ -272,17 +274,20 @@ Server → phone:
 
 `/guestbook/admin/*`: fndom login cookie and `X-CSRF-Token` on POST; any role (else 401 `token_invalid` / 403 `csrf_invalid`). Not under the global per-IP limit (see Limits).
 
-Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:messageId` must belong to it. Anything else, including someone else's guestbook (admins too), is 404 `entity_not_found`.
+Two accounts reach a guestbook: its **creator**, and the **couple**, the account whose verified email is the guestbook's `coupleEmail` (compared without case or surrounding space; it may be the creator). Both may do everything below, except that only the creator may delete it (403 `forbidden_access` for the couple). Every `:id` must be one of these, and `:guestId` / `:messageId` must belong to it. Anything else, including someone else's guestbook (admins too), is 404 `entity_not_found`. Below, "owner" means either of the two.
 
-- `Summary` = `State` + `{ id, guestCount, extraCount, messageCount, createdAt }` (`guestCount` leaves extras out)
-- `AdminEvent` = `Summary` + `{ joinToken, wallKey }`
+- `Summary` = `State` + `{ id, guestCount, extraCount, messageCount, createdAt, isCreator }` (`guestCount` leaves extras out)
+- `AdminEvent` = `Summary` + `{ joinToken, wallKey, isCouple, coupleEmail, canChangeCoupleEmail, hasHadSecretNote }`; `coupleEmail` is whole for the couple and masked (`a****@example.com`) for anyone else
 - `AdminGuest` = `Guest` + `{ messageCount, createdAt }`
-- `AdminMessage` = `{ id, guestId, nickname, publicText, privateText, isHidden, createdAt }`
+- `AdminMessage` = `{ id, guestId, nickname, publicText, privateText, hasPrivateText, noteUnreadable?, isHidden, createdAt }`: `privateText` is null without an unlock (see [Secret notes](#secret-notes))
 
 | Method + path (under `/events`)        | Body                                                   | `data`                                                                                                                                                                                                 |
 | -------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /`                                |                                                        | `{ guestbooks: Summary[], maxGuestbooks }`                                                                                                                                                             |
-| `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`            | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour                                                                                                   |
+| `GET /`                                |                                                        | `{ guestbooks: Summary[], maxGuestbooks }`: created by them or naming them as the couple; the limit counts only those they created                                                                     |
+| `POST /`                               | `{ title, tableCount, isOpen?, isPaused?, consentVersion, isCouple, coupleEmail? }` | `AdminEvent` (closed unless `isOpen`). `isCouple: true` takes the account's verified email (400 `no_verified_email`) and ignores `coupleEmail`; else `coupleEmail` is required (400 `invalid_request_coupleEmail`). 400 `consent_required`, `invalid_request_guestbooks` (`limit`); 429 above 10/hour (refused requests don't count) |
+| `POST /:id/couple-email`               | `{ coupleEmail }`                                      | `{ updated: true }`. Until the first secret note arrives (deleted ones count): creator or couple. After: the couple with an unlock only (403 `forbidden_access` / `notes_locked`)                      |
+| `POST /:id/notes/code`                 | `{}`                                                   | Couple only. `{ sent: true, resendInSeconds }`, see [Secret notes](#secret-notes)                                                                                                                      |
+| `POST /:id/notes/unlock`               | `{ code }`                                             | Couple only. `{ token, expiresInSeconds }`                                                                                                                                                             |
 | `GET /:id`                             |                                                        | `AdminEvent`                                                                                                                                                                                           |
 | `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused?, wishes? }` | `AdminEvent`. 400 `invalid_request_wishes`, see [Message choices](#message-choices)                                                                                                                    |
 | `POST /:id/delete`                     | `{}`                                                   | `{ deleted: true }`: links and sessions stop, sockets close                                                                                                                                            |
@@ -292,11 +297,11 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 | `POST /:id/extras`                     | `{ avatars: Avatar[] }`                                | `AdminEvent`, see below. 400 `invalid_request_avatars` / `_avatar`                                                                                                                                     |
 | `GET /:id/guests`                      |                                                        | `{ guests: AdminGuest[] }` (no extras)                                                                                                                                                                 |
 | `POST /:id/guests/:guestId/delete`     | `{}`                                                   | `{ deleted: true }` (their messages go too)                                                                                                                                                            |
-| `GET /:id/messages`                    |                                                        | `{ messages: AdminMessage[] }`                                                                                                                                                                         |
+| `GET /:id/messages`                    |                                                        | `{ messages: AdminMessage[], notesUnlocked }`                                                                                                                                                          |
 | `POST /:id/messages/:messageId/hide`   | `{}`                                                   | `{ updated: true }`                                                                                                                                                                                    |
 | `POST /:id/messages/:messageId/unhide` | `{}`                                                   | `{ updated: true }`                                                                                                                                                                                    |
 | `POST /:id/messages/:messageId/delete` | `{}`                                                   | `{ deleted: true }`                                                                                                                                                                                    |
-| `GET /:id/export`                      |                                                        | CSV file (UTF-8 with BOM), private notes included, not the envelope                                                                                                                                    |
+| `GET /:id/export`                      |                                                        | CSV file (UTF-8 with BOM), not the envelope. Secret notes only for the couple with an unlock; otherwise that column is empty                                                                           |
 | `GET /:id/replay`                      |                                                        | `Replay`, see [Replay](#replay)                                                                                                                                                                        |
 | `GET /:id/replay/notes`                |                                                        | `{ notes: ReplayNote[] }`, see [Replay](#replay)                                                                                                                                                       |
 
@@ -304,10 +309,25 @@ A deleted message no longer counts towards its guest's 3 (of either kind).
 
 `/:id/extras` takes the list of looks wanted, 0 to 40 long, so sending it again changes nothing: the extras already there keep their looks, a longer list adds the missing ones with the looks at their places in it, and a shorter one removes the surplus, newest first.
 
+## Secret notes
+
+A guest's `privateText` is stored encrypted: AES-256-GCM under `GUESTBOOK_NOTE_KEY` (64 hex characters, not derived from `JWT_SECRET`), a random 12-byte IV, `"v1:"` + base64(IV, tag, ciphertext), with the guestbook and guest ids as additional data. Without a valid key the server still runs: a submission with `privateText` is refused (503 `notes_unavailable`), public messages work, and `migrate` stops. A stored note that does not decrypt is reported as `noteUnreadable` (`unreadable` in the replay notes), never as an error.
+
+Only the couple read them:
+
+1. `POST /:id/notes/code` emails a 6-digit code to the guestbook's couple email: hashed, 10 minutes, 5 tries, one a minute, 3 unused per 15 minutes per account. 429 `step_up_cooldown` / `too_many_requests`, 502 `step_up_send_failed`. In dev no mail is sent and `111111` works, as for the admin step-up.
+2. `POST /:id/notes/unlock` with the code answers a token for 30 minutes, bound to the account, the session, the guestbook and the couple email. Errors: 400 `invalid_step_up_code` / `code_expired`, 429 `max_verify_attempts`.
+3. Send it as `X-Guestbook-Unlock` with `GET /:id/messages`, `/export`, `/replay/notes` and `POST /:id/couple-email`. Clients keep it in memory only.
+
+Without it (or for the creator who is not the couple) messages carry `hasPrivateText` only, the CSV has no note text, and the replay notes are 403 (`notes_locked` for the couple, `forbidden_access` for others; never 401, which clients take as signed out). Guest, wall and socket payloads never carry it.
+
+This is not end-to-end encryption: whoever runs the server holds the key.
+
 ## Data and deletion
 
-- Stored: nickname, avatar part ids/colours, messages, private notes, when the guest agreed to the privacy policy and which version, and what the screens played with when and who caught the bouquet. No photo, name, email or IP.
-- Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook; the owner can also play the day back with them. A private note is shown only if the owner switches the notes on for that playback (see [Replay](#replay)). Positions are never stored.
-- Kept until the owner deletes it; there is no automatic purge.
+- Stored of guests: nickname, avatar part ids/colours, messages, private notes (encrypted), when the guest agreed to the privacy policy and which version, and what the screens played with when and who caught the bouquet. No photo, name, email or IP.
+- Stored of a guestbook: the couple's email (to decide who reads the notes and to send codes, through Gmail) and when its creator agreed to the policy and which version. Kept with the guestbook's row.
+- Shown to others: nickname, avatar and visible public messages, on the wall and, in the room view, on the phones of guests who joined the same guestbook; the creator and couple can also play the day back with them. A private note is shown only to the couple, unlocked, and on the replay only if they switch the notes on for that playback (see [Replay](#replay)). Positions are never stored.
+- Kept until the creator or couple delete it; there is no automatic purge.
 - "Delete" (a message, a guest or a whole guestbook) is a soft delete: gone from every screen and export, the row stays in the database. Permanent erasure is a manual database step (the `tb_guestbook_*` tables). Extras are made up, so a removed one's row is deleted outright.
 - Each guestbook is linked to its owner's account (`user_id`). There is no self-service account deletion: when erasing an account by hand, erase its `tb_guestbook_*` rows too. Guests have no self-service delete; they ask the owner.

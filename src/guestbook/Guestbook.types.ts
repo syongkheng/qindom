@@ -128,6 +128,22 @@ export interface GuestbookEventBody {
   wishes?: GuestbookWish[] | null;
 }
 
+/** A new guestbook: its settings, the creator's consent, and whose email reads the secret notes. */
+export interface GuestbookCreateBody extends GuestbookEventBody {
+  consentVersion?: unknown;
+  /** The creator is one of the couple: their account's email is used, and `coupleEmail` ignored. */
+  isCouple: boolean;
+  coupleEmail?: string;
+}
+
+export interface GuestbookCoupleEmailBody {
+  coupleEmail: string;
+}
+
+export interface GuestbookUnlockBody {
+  code: string;
+}
+
 // ── Public responses (no privateText, no secrets) ──
 
 export interface GuestbookStateDto {
@@ -213,11 +229,21 @@ export interface GuestbookAdminSummaryDto extends GuestbookStateDto {
   extraCount: number;
   messageCount: number;
   createdAt: number;
+  /** False where the signed-in user is the couple and someone else made it. */
+  isCreator: boolean;
 }
 
 export interface GuestbookAdminEventDto extends GuestbookAdminSummaryDto {
   joinToken: string;
   wallKey: string;
+  /** The signed-in user's verified email is the couple's: they may unlock the secret notes. */
+  isCouple: boolean;
+  /** Whole for the couple, masked for anyone else. */
+  coupleEmail: string;
+  /** False once a secret note has arrived, for all but the couple. */
+  canChangeCoupleEmail: boolean;
+  /** A secret note has arrived at some time: changing the email then takes an unlock. */
+  hasHadSecretNote: boolean;
 }
 
 export interface GuestbookAdminListDto {
@@ -235,7 +261,11 @@ export interface GuestbookAdminMessageDto {
   guestId: number;
   nickname: string;
   publicText: string | null;
+  /** Only with a verified unlock; null otherwise. */
   privateText: string | null;
+  hasPrivateText: boolean;
+  /** Unlocked, but this note cannot be decrypted. */
+  noteUnreadable?: true;
   isHidden: boolean;
   createdAt: number;
 }
@@ -259,6 +289,8 @@ export interface GuestbookReplayDto {
   guests: GuestbookReplayGuestDto[];
   messages: GuestbookWallMessageDto[];
   moments: GuestbookReplayMomentDto[];
+  /** The signed-in user may unlock the secret notes to show beside it. */
+  isCouple: boolean;
 }
 
 /** A private note that may be shown when the day is played back, with who wrote it. */
@@ -267,6 +299,8 @@ export interface GuestbookReplayNoteDto {
   guestId: number;
   nickname: string;
   text: string;
+  /** It cannot be decrypted: `text` is "". */
+  unreadable?: true;
   createdAt: number;
 }
 
@@ -280,6 +314,18 @@ export interface GuestbookAdminGuestListDto {
 
 export interface GuestbookAdminMessageListDto {
   messages: GuestbookAdminMessageDto[];
+  /** The request came with an unlock that still holds. */
+  notesUnlocked: boolean;
+}
+
+export interface GuestbookNotesCodeSentDto {
+  sent: true;
+  resendInSeconds: number;
+}
+
+export interface GuestbookUnlockDto {
+  token: string;
+  expiresInSeconds: number;
 }
 
 export interface GuestbookCueDto {

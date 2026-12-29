@@ -77,7 +77,9 @@ Per-IP unless noted (X-Real-IP, IPv6 collapsed to /56, socket address if the hea
 | `cameraClaimUserLimiter` | 5 / 15 min     | failures only, keyed on `req.user.id`                                                 |
 | `guestbookIpLimiter`     | 3000 / 1 min   | public `/guestbook/*` (one venue Wi-Fi IP); these paths skip `globalLimiter`          |
 | `guestbookAdmin*`        | 300 / 1 min    | per user; anonymous failures 100 / 1 min per IP                                       |
-| `guestbookCreateLimiter` | 10 / 1 h       | per user, `POST /guestbook/admin/events`                                              |
+| `guestbookCreateLimiter` | 10 / 1 h       | per user, `POST /guestbook/admin/events`; refused requests don't count                |
+| `notesCodeRequestLimiter` | 3 / 15 min    | per user, codes sent and not used (`…/notes/code`)                                    |
+| `notesCodeVerifyLimiter` | 10 / 15 min    | per user, failures only (`…/notes/unlock`)                                            |
 | `sessionCheckLimiter`    | 60 / 1 min     | per user, `POST /auth/verification` with a signed session                             |
 | `guestbookTokenLimiter`  | 60 / 1 min     | keyed on the hashed `X-Guest-Token`                                                   |
 | `domainLimiter`          | 30 / 1 min     | per user, `/domains`                                                                  |

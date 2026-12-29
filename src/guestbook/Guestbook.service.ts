@@ -26,6 +26,7 @@ import {
   SECRET_PATTERN,
 } from "./Guestbook.constants.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
+import { sealNote } from "./Guestbook.notes.js";
 import {
   GuestbookAllowanceDto,
   GuestbookAvatar,
@@ -61,6 +62,8 @@ export const joinLock = (eventId: number) => `join:${eventId}`;
 export const createLock = (userId: number) => `create:${userId}`;
 /** One guest's writes, and their removal, happen one at a time. */
 export const guestLock = (guestId: number) => `guest:${guestId}`;
+/** A note is written and the couple's email changed one at a time, so no change slips past the first note. */
+export const noteLock = (eventId: number) => `notes:${eventId}`;
 /** One guestbook's moments are kept one at a time, so two screens' reports cannot both get in. */
 const momentLock = (eventId: number) => `moments:${eventId}`;
 
@@ -306,15 +309,20 @@ export class GuestbookService {
         throw new Exceptions.InvalidRequest("messages", "limit");
       }
 
-      const row = await this.db.insert<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, {
-        event_id: event.id!,
-        guest_id: guest.id!,
-        public_text: body.publicText,
-        private_text: body.privateText,
-        is_hidden: 0,
-        record_status: RecordStatus.ACTIVE,
-        created_dt: Date.now(),
-      });
+      const insert = (privateText: string | null) =>
+        this.db.insert<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, {
+          event_id: event.id!,
+          guest_id: guest.id!,
+          public_text: body.publicText,
+          private_text: privateText,
+          is_hidden: 0,
+          record_status: RecordStatus.ACTIVE,
+          created_dt: Date.now(),
+        });
+      const { privateText } = body;
+      const row = privateText
+        ? await guestbookLock(noteLock(event.id!), () => insert(sealNote(privateText, event.id!, guest.id!)))
+        : await insert(null);
       // A private-only submission has nothing for the wall.
       if (row.public_text) this.relay.publish(event.id!, { type: "message_added", message: toWallMessageDto(row) });
       return { message: toOwnMessageDto(row), ...allowance([...sent, row]) };

@@ -41,7 +41,7 @@ server    Environment: <APP_ENV> (env file: <.env | .env.dev>)
 
 ## Required variables
 
-`JWT_SECRET` (boot fails without it), `DB_URL` (boot fails without it), `ALLOWED_ORIGINS` (comma-separated; boot fails when it is unset, empty or only blanks/commas, since every browser origin would get 403: "Startup failed: ALLOWED_ORIGINS is not set …" in the PM2 log), `DB_USER`, `DB_PW`, `DB_NAME`. Optional: `PORT` (default 3000), `RUN_MIGRATIONS=true`. Module-specific keys (SMTP, Telegram, LTA, wedding URL) are listed in their module READMEs.
+`JWT_SECRET` (boot fails without it), `DB_URL` (boot fails without it), `ALLOWED_ORIGINS` (comma-separated; boot fails when it is unset, empty or only blanks/commas, since every browser origin would get 403: "Startup failed: ALLOWED_ORIGINS is not set …" in the PM2 log), `DB_USER`, `DB_PW`, `DB_NAME`. Optional: `PORT` (default 3000), `RUN_MIGRATIONS=true`. `GUESTBOOK_NOTE_KEY` (64 hex: secret guestbook notes; boot logs an error without it and refuses them, `migrate` and `migrate.js` stop). Module-specific keys (SMTP, Telegram, LTA, wedding URL) are listed in their module READMEs.
 
 ## Crash guard (log and keep serving)
 

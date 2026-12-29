@@ -88,6 +88,12 @@ export class ConsentRequiredException extends BaseException {
   }
 }
 
+export class NoVerifiedEmailException extends BaseException {
+  constructor() {
+    super("no_verified_email", "Your account has no verified email address to send codes to.", 400);
+  }
+}
+
 // ── 401 Unauthorized ────────────────────────────────────────────
 
 export class UnauthorizedAccessException extends BaseException {
@@ -126,6 +132,13 @@ export class AdminStepUpRequiredException extends BaseException {
 export class GuestbookClosedException extends BaseException {
   constructor() {
     super("guestbook_closed", "The guestbook is closed.", 403);
+  }
+}
+
+/** The couple's secret notes without an unlock. Not a 401: the session itself is fine. */
+export class NotesLockedException extends BaseException {
+  constructor() {
+    super("notes_locked", "Enter the emailed code to read the secret notes.", 403);
   }
 }
 
@@ -212,6 +225,14 @@ export class StepUpSendFailedException extends BaseException {
   }
 }
 
+// ── 503 Service Unavailable ─────────────────────────────────────
+
+export class NotesUnavailableException extends BaseException {
+  constructor() {
+    super("notes_unavailable", "Secret notes can't be saved just now. Public messages still work.", 503);
+  }
+}
+
 // ── Registry ────────────────────────────────────────────────────
 
 export const Exceptions = {
@@ -231,6 +252,9 @@ export const Exceptions = {
   MaxVerifyAttempts: MaxVerifyAttemptsException,
   InvalidStepUpCode: InvalidStepUpCodeException,
   StepUpNoEmail: StepUpNoEmailException,
+  NoVerifiedEmail: NoVerifiedEmailException,
+  NotesLocked: NotesLockedException,
+  NotesUnavailable: NotesUnavailableException,
   AdminStepUpRequired: AdminStepUpRequiredException,
   StepUpCooldown: StepUpCooldownException,
   StepUpSendFailed: StepUpSendFailedException,

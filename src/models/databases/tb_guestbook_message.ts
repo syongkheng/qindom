@@ -5,7 +5,7 @@ export interface ITB_GUESTBOOK_MESSAGE {
   event_id: number;
   guest_id: number;
   public_text: string | null;
-  /** For the couple only: never selected by a public, wall or socket query. */
+  /** For the couple only, sealed (`Guestbook.notes.ts`): never selected by a public, wall or socket query. */
   private_text: string | null;
   /** TINYINT 0/1. */
   is_hidden: number;

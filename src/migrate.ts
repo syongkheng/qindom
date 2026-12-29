@@ -11,10 +11,17 @@ import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
 import { DB_CLIENT, readDbConnection } from "./config/db/connection.js";
+import { getNoteKey, NOTE_KEY_ENV } from "./guestbook/Guestbook.notes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 dotenv.config();
+
+// before anything is touched, so that a deploy without it stops here and the running server stays
+if (!getNoteKey()) {
+  console.error(`Migration failed: ${NOTE_KEY_ENV} must be 64 hex characters (openssl rand -hex 32)`);
+  process.exit(1);
+}
 
 const k = knex({
   client: DB_CLIENT,

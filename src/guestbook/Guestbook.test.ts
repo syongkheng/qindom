@@ -35,6 +35,7 @@ import { attachGuestbookWebSockets, GUESTBOOK_WS_PHONE_PATH, GUESTBOOK_WS_WALL_P
 import {
   cleanText,
   validateAvatar,
+  validateCreateBody,
   validateCueBody,
   validateEventBody,
   validateExtrasBody,
@@ -61,11 +62,22 @@ import {
   SAME_MOMENT_MS,
   isGuestbookPublicPath,
 } from "./Guestbook.constants.js";
+import { NOTE_KEY_ENV, openNote, sealNote, signUnlock, UNLOCK_TTL_MS, verifyUnlock } from "./Guestbook.notes.js";
+import { NOTES_CODE_COOLDOWN_MS, NOTES_CODE_TTL_MS, NoteCodes } from "./Guestbook.codes.js";
+import { MailerUtilities } from "../utils/MailerUtilities.js";
+import { up as migrateNotes } from "../migrations/20261229000000_guestbook_secret_notes.js";
+
+// test values only: nothing here loads an env file
+process.env[NOTE_KEY_ENV] = "ab".repeat(32);
+process.env.JWT_SECRET = "guestbook-test-secret";
 
 const SECRET_NOTE = "only for the couple 秘密";
 const ORIGIN = "https://app.example";
 const OWNER = 1;
 const STRANGER = 2;
+/** A third account, for guestbooks made by someone other than the couple. */
+const COUPLE = 3;
+const EMAILS = { [OWNER]: "owner@example.com", [STRANGER]: "stranger@example.com", [COUPLE]: "couple@example.com" };
 const AVATAR = {
   hair: "bob",
   top: "suit",
@@ -112,8 +124,9 @@ function fakeDb() {
       } = {},
     ) {
       const tests: ((row: Row) => boolean)[] = [];
-      // the one comparison the guestbook asks for itself
+      // the two conditions the guestbook asks for itself
       options.extraWhere?.({
+        whereNotNull: (column: string) => tests.push((row) => row[column] != null),
         where: (column: string, operator: string, value: number) => {
           assert.equal(operator, ">");
           tests.push((row) => (row[column] as number) > value);
@@ -161,13 +174,29 @@ function fakeSocket() {
   return { socket, sent, closed };
 }
 
+/** A new guestbook as the form sends it: by default its creator is one of the couple. */
+const newBook = (body: Record<string, unknown> = {}) => ({
+  consentVersion: PRIVACY_POLICY_VERSION,
+  isCouple: true,
+  ...body,
+});
+
+/** An unlock as the couple's browser would send it, without going through the emailed code. */
+const unlocked = (userId: number, eventId: number, coupleEmail: string, sessionToken = "session") => ({
+  sessionToken,
+  unlockToken: signUnlock({ userId, sessionToken, eventId, coupleEmail }),
+});
+
 async function setup(tableCount = 3) {
   const db = fakeDb();
   let time = 0;
   const relay = new GuestbookRelay(() => time);
   const service = new GuestbookService(db, relay);
   const admin = new GuestbookAdminService(db, relay);
-  const event = await admin.create(OWNER, { title: "A & B", tableCount, isOpen: true });
+  for (const email of Object.values(EMAILS)) {
+    await db.insert<Row>("tb_aa_auth_user", { email, email_verified: 1, record_status: RecordStatus.ACTIVE });
+  }
+  const event = await admin.create(OWNER, newBook({ title: "A & B", tableCount, isOpen: true }));
   const join = (nickname = "Guest") =>
     service.join(
       event.joinToken,
@@ -291,8 +320,9 @@ describe("Guestbook service", () => {
     assert.ok(!everything.includes("privateText"));
     // The private-only submission is not pushed; the organiser still gets it.
     assert.equal(wall.sent.filter((m) => m.type === "message_added" && m.message.id === 2).length, 0);
-    assert.equal((await admin.listMessages(OWNER, event.id)).messages[1].privateText, SECRET_NOTE);
-    assert.ok((await admin.exportCsv(OWNER, event.id)).includes(SECRET_NOTE));
+    const proof = unlocked(OWNER, event.id, EMAILS[OWNER]);
+    assert.equal((await admin.listMessages(OWNER, event.id, proof)).messages[1].privateText, SECRET_NOTE);
+    assert.ok((await admin.exportCsv(OWNER, event.id, proof)).includes(SECRET_NOTE));
   });
 
   test("one avatar per phone: joining again with its token restores it", async () => {
@@ -432,7 +462,7 @@ describe("Guestbook ownership and accounts", () => {
     const { admin, service, join } = context;
     const mine = await join();
     await service.postMessage(mine.guestToken, { publicText: "mine", privateText: SECRET_NOTE });
-    const other = await admin.create(STRANGER, { title: "Other", tableCount: 5, isOpen: true });
+    const other = await admin.create(STRANGER, newBook({ title: "Other", tableCount: 5, isOpen: true }));
     const theirs = await service.join(
       other.joinToken,
       validateJoinBody({ nickname: "Theirs", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
@@ -461,7 +491,14 @@ describe("Guestbook ownership and accounts", () => {
         headers: { "x-user": String(user), "Content-Type": "application/json" },
         body:
           method === "POST"
-            ? JSON.stringify({ title: "hijacked", isOpen: false, cue: "toast", avatars: [AVATAR] })
+            ? JSON.stringify({
+                title: "hijacked",
+                isOpen: false,
+                cue: "toast",
+                avatars: [AVATAR],
+                coupleEmail: "stranger@example.com",
+                code: "123456",
+              })
             : undefined,
       });
       return { status: res.status, text: await res.text() };
@@ -486,6 +523,9 @@ describe("Guestbook ownership and accounts", () => {
       ["GET", "/export"],
       ["GET", "/replay"],
       ["GET", "/replay/notes"],
+      ["POST", "/couple-email"],
+      ["POST", "/notes/code"],
+      ["POST", "/notes/unlock"],
     ];
     const missing = await call(STRANGER, "GET", "/999");
     for (const [method, path] of routes) {
@@ -501,7 +541,8 @@ describe("Guestbook ownership and accounts", () => {
     assert.equal(list.status, 200);
     assert.ok(!list.text.includes("A & B") && !list.text.includes("Token") && !list.text.includes("wallKey"));
     assert.equal((await call(OWNER, "GET", `/${event.id}/export`)).status, 200);
-    assert.equal((await call(OWNER, "GET", `/${event.id}/replay/notes`)).status, 200);
+    // theirs to manage, but the notes stay shut without an unlock
+    assert.equal((await call(OWNER, "GET", `/${event.id}/replay/notes`)).status, 403);
     server.closeAllConnections();
     server.close();
   });
@@ -586,14 +627,14 @@ describe("Guestbook ownership and accounts", () => {
 
   test(`at most ${MAX_GUESTBOOKS_PER_USER} guestbooks per account, also when created at once`, async () => {
     const { admin } = await setup(); // already owns one
-    const create = () => admin.create(OWNER, { title: "More", tableCount: 1 });
+    const create = () => admin.create(OWNER, newBook({ title: "More", tableCount: 1 }));
     const results = await Promise.allSettled(Array.from({ length: MAX_GUESTBOOKS_PER_USER + 2 }, create));
     assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_GUESTBOOKS_PER_USER - 1);
     await assert.rejects(create(), { code: "invalid_request_guestbooks" });
-    assert.ok(await admin.create(STRANGER, { title: "Theirs", tableCount: 1 }));
+    assert.ok(await admin.create(STRANGER, newBook({ title: "Theirs", tableCount: 1 })));
     await admin.remove(OWNER, 1);
     assert.ok(await create());
-    await assert.rejects(admin.create(STRANGER, { tableCount: 1 }), /title/);
+    await assert.rejects(admin.create(STRANGER, newBook({ tableCount: 1 })), /title/);
   });
 
   test("deleted guestbooks still count towards the lifetime cap", async () => {
@@ -601,10 +642,10 @@ describe("Guestbook ownership and accounts", () => {
     let id = event.id;
     for (let i = 1; i < MAX_GUESTBOOKS_EVER_PER_USER; i++) {
       await admin.remove(OWNER, id);
-      id = (await admin.create(OWNER, { title: "Again", tableCount: 1 })).id;
+      id = (await admin.create(OWNER, newBook({ title: "Again", tableCount: 1 }))).id;
     }
     await admin.remove(OWNER, id);
-    await assert.rejects(admin.create(OWNER, { title: "Again", tableCount: 1 }), {
+    await assert.rejects(admin.create(OWNER, newBook({ title: "Again", tableCount: 1 })), {
       code: "invalid_request_guestbooks",
     });
   });
@@ -1247,7 +1288,7 @@ describe("Guestbook replay", () => {
     await admin.removeGuest(OWNER, event.id, gone.guest.id);
     await db.update<Record<string, unknown>>("tb_guestbook_guest", { id: left.guest.id }, { record_status: "D" });
 
-    const { notes } = await admin.replayNotes(OWNER, event.id);
+    const { notes } = await admin.replayNotes(OWNER, event.id, unlocked(OWNER, event.id, EMAILS[OWNER]));
     assert.deepEqual(
       notes.map((n) => [n.guestId, n.nickname, n.text]),
       [
@@ -1264,7 +1305,7 @@ describe("Guestbook replay", () => {
     assert.ok(!day.includes("private"));
 
     await admin.setHidden(OWNER, event.id, hidden, false);
-    assert.equal((await admin.replayNotes(OWNER, event.id)).notes.length, 3);
+    assert.equal((await admin.replayNotes(OWNER, event.id, unlocked(OWNER, event.id, EMAILS[OWNER]))).notes.length, 3);
     await assert.rejects(admin.replayNotes(STRANGER, event.id), { code: "entity_not_found" });
   });
 });
@@ -1807,6 +1848,376 @@ describe("Guestbook relay memory", () => {
   });
 });
 
+describe("Guestbook secret notes", () => {
+  /** OWNER makes it, COUPLE (another account) are the couple, and one guest has written a secret note. */
+  async function theirBook() {
+    const context = await setup();
+    const { admin, service } = context;
+    const book = await admin.create(
+      OWNER,
+      newBook({ title: "Mei & Jun", tableCount: 2, isOpen: true, isCouple: false, coupleEmail: EMAILS[COUPLE] }),
+    );
+    const guest = await service.join(
+      book.joinToken,
+      validateJoinBody({ nickname: "May", avatar: AVATAR, consentVersion: REPLAY_NOTES_CONSENT_VERSION }),
+    );
+    await service.postMessage(guest.guestToken, { publicText: "hi", privateText: SECRET_NOTE });
+    const proof = unlocked(COUPLE, book.id, EMAILS[COUPLE]);
+    return { ...context, book, guest, proof };
+  }
+  const stored = (db: KnexSqlUtilities) =>
+    db.find<{ id: number; event_id: number; guest_id: number; private_text: string }>("tb_guestbook_message", {});
+  const forbidden = { code: "forbidden_access" };
+  const locked = { code: "notes_locked" };
+  const notFound = { code: "entity_not_found" };
+
+  test("a new guestbook needs consent and the couple's email, and keeps both", async () => {
+    const { db, admin } = await setup();
+    const books = () => db.count("tb_guestbook_event", {});
+    const body = validateCreateBody({ title: "T", tableCount: 1, coupleEmail: "  Couple@Example.COM " });
+    assert.equal(body.coupleEmail, EMAILS[COUPLE]);
+    await assert.rejects(admin.create(OWNER, body), { code: "consent_required" });
+    for (const coupleEmail of [undefined, "", "   ", "no-at-sign", `${"a".repeat(251)}@b.co`]) {
+      assert.throws(() => validateCreateBody({ coupleEmail }), /coupleEmail/, JSON.stringify(coupleEmail));
+    }
+    assert.throws(() => validateCreateBody({ isCouple: "yes" }), /isCouple/);
+    assert.equal(await books(), 1);
+
+    const made = await admin.create(OWNER, { ...body, consentVersion: PRIVACY_POLICY_VERSION });
+    const row = (await db.findOne<Row>("tb_guestbook_event", { id: made.id }))!;
+    assert.equal(row.couple_email, EMAILS[COUPLE]);
+    assert.equal(row.consent_version, PRIVACY_POLICY_VERSION);
+    assert.ok((row.consent_dt as number) <= Date.now());
+    // not theirs to read, so only part of the address is shown to them
+    assert.deepEqual([made.isCouple, made.isCreator, made.coupleEmail], [false, true, "c*****@example.com"]);
+    assert.equal((await admin.get(COUPLE, made.id)).coupleEmail, EMAILS[COUPLE]);
+  });
+
+  test("the couple's own account: its verified email, whatever was sent", async () => {
+    const { db, admin } = await setup();
+    const ignored = validateCreateBody(newBook({ title: "T", tableCount: 1, coupleEmail: EMAILS[STRANGER] }));
+    assert.equal(ignored.coupleEmail, undefined);
+    const made = await admin.create(OWNER, { ...ignored, coupleEmail: EMAILS[STRANGER] });
+    assert.deepEqual([made.isCouple, made.coupleEmail], [true, EMAILS[OWNER]]);
+
+    await db.update<Row>("tb_aa_auth_user", { id: OWNER }, { email_verified: 0 });
+    await assert.rejects(admin.create(OWNER, ignored), { code: "no_verified_email" });
+  });
+
+  test("notes are stored sealed, and tied to their guestbook and guest", async () => {
+    const { db, admin, book, proof, service } = await theirBook();
+    const [row] = await stored(db);
+    assert.match(row.private_text, /^v1:[A-Za-z0-9+/]+=*$/);
+    assert.ok(!Buffer.from(row.private_text.slice(3), "base64").toString("utf8").includes(SECRET_NOTE));
+    assert.notEqual(sealNote("same", 1, 1), sealNote("same", 1, 1));
+
+    const open = () =>
+      verifyUnlock(proof.unlockToken, { ...proof, userId: COUPLE, eventId: book.id, coupleEmail: EMAILS[COUPLE] })!;
+    assert.equal(openNote(open(), row), SECRET_NOTE);
+    assert.equal(openNote(open(), { ...row, guest_id: row.guest_id + 1 }), null);
+    assert.throws(() => openNote(open(), { ...row, event_id: row.event_id + 1 }), locked);
+    // nothing but a verified unlock opens one
+    assert.throws(() => openNote({ eventId: book.id }, row), locked);
+
+    // moved to another guest, or garbage: said so, never the stored text, never a failure
+    for (const private_text of [sealNote(SECRET_NOTE, book.id, 99), "plain words", "v1:short"]) {
+      await db.update<Row>("tb_guestbook_message", { id: row.id }, { private_text });
+      const list = await admin.listMessages(COUPLE, book.id, proof);
+      assert.deepEqual(
+        [list.messages[0].privateText, list.messages[0].noteUnreadable, list.messages[0].hasPrivateText],
+        [null, true, true],
+      );
+      const notes = (await admin.replayNotes(COUPLE, book.id, proof)).notes;
+      assert.deepEqual([notes[0].text, notes[0].unreadable], ["", true]);
+      const csv = await admin.exportCsv(COUPLE, book.id, proof);
+      assert.ok(csv.includes("(can't be opened)") && !csv.includes(private_text));
+    }
+    assert.ok(service);
+  });
+
+  test("every read path is closed to anyone but the couple, and to the couple while locked", async () => {
+    const { db, service, admin, book, guest, proof } = await theirBook();
+    const [row] = await stored(db);
+    const shut = async (userId: number, sent?: ReturnType<typeof unlocked>) => {
+      const list = await admin.listMessages(userId, book.id, sent);
+      assert.equal(list.notesUnlocked, false);
+      assert.deepEqual([list.messages[0].privateText, list.messages[0].hasPrivateText], [null, true]);
+      assert.equal(list.messages[0].noteUnreadable, undefined);
+      const csv = await admin.exportCsv(userId, book.id, sent);
+      const seen = JSON.stringify([
+        list,
+        csv,
+        await admin.replay(userId, book.id),
+        await admin.get(userId, book.id),
+        await admin.list(userId),
+        await admin.listGuests(userId, book.id),
+      ]);
+      assert.ok(!seen.includes(SECRET_NOTE) && !seen.includes(row.private_text));
+    };
+
+    // the creator: even with a token signed for them, or the couple's sent as their own
+    for (const sent of [undefined, unlocked(OWNER, book.id, EMAILS[COUPLE]), proof]) {
+      await shut(OWNER, sent);
+      await assert.rejects(admin.replayNotes(OWNER, book.id, sent), forbidden);
+    }
+    await assert.rejects(admin.sendNotesCode(OWNER, book.id, { sessionToken: "session" }), forbidden);
+    await assert.rejects(admin.unlockNotes(OWNER, book.id, "123456", { sessionToken: "session" }), forbidden);
+
+    // the couple without an unlock that holds for this account, session, guestbook and email
+    const wrong = [
+      undefined,
+      { sessionToken: "session" },
+      { sessionToken: "session", unlockToken: "forged" },
+      { ...proof, sessionToken: "another sign-in" },
+      unlocked(OWNER, book.id, EMAILS[COUPLE]),
+      unlocked(COUPLE, book.id + 1, EMAILS[COUPLE]),
+      unlocked(COUPLE, book.id, EMAILS[STRANGER]),
+      {
+        sessionToken: "session",
+        unlockToken: signToken({ id: COUPLE, username: "c", system: "fndom", roles: [], lastLoggedInDt: 1 }),
+      },
+    ];
+    for (const sent of wrong) {
+      await shut(COUPLE, sent);
+      await assert.rejects(admin.replayNotes(COUPLE, book.id, sent), locked);
+    }
+
+    // guests, screens and sockets never carry it either way
+    const shown = JSON.stringify([await service.me(guest.guestToken), await service.wall(book.wallKey)]);
+    assert.ok(!shown.includes(SECRET_NOTE) && !shown.includes(row.private_text));
+
+    // the key to it all: unlocked, the couple read it everywhere
+    assert.equal((await admin.listMessages(COUPLE, book.id, proof)).messages[0].privateText, SECRET_NOTE);
+    assert.ok((await admin.exportCsv(COUPLE, book.id, proof)).includes(SECRET_NOTE));
+    assert.equal((await admin.replayNotes(COUPLE, book.id, proof)).notes[0].text, SECRET_NOTE);
+  });
+
+  test("an unlock lasts 30 minutes", async () => {
+    const { admin, book, proof } = await theirBook();
+    mock.timers.enable({ apis: ["Date"], now: Date.now() + UNLOCK_TTL_MS + 2000 });
+    try {
+      await assert.rejects(admin.replayNotes(COUPLE, book.id, proof), locked);
+      assert.equal((await admin.listMessages(COUPLE, book.id, proof)).notesUnlocked, false);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  test("the couple join in by their verified email: all but deleting; strangers get nothing", async () => {
+    const { db, admin, book } = await theirBook();
+    const listed = (await admin.list(COUPLE)).guestbooks;
+    assert.deepEqual(
+      listed.map((g) => [g.id, g.isCreator]),
+      [[book.id, false]],
+    );
+    assert.equal((await admin.update(COUPLE, book.id, { title: "Ours" })).title, "Ours");
+    assert.ok(await admin.rotateWallKey(COUPLE, book.id));
+    await admin.setHidden(COUPLE, book.id, 1, true);
+    await admin.cue(COUPLE, book.id, "lights");
+    await assert.rejects(admin.remove(COUPLE, book.id), forbidden);
+    await assert.rejects(admin.get(STRANGER, book.id), notFound);
+    await assert.rejects(admin.remove(STRANGER, book.id), notFound);
+
+    // the creation limit counts only what the account made
+    for (let i = 0; i < MAX_GUESTBOOKS_PER_USER; i++) {
+      await admin.create(COUPLE, newBook({ title: "Mine", tableCount: 1 }));
+    }
+    assert.equal((await admin.list(COUPLE)).guestbooks.length, MAX_GUESTBOOKS_PER_USER + 1);
+
+    // an address nobody has proven to own opens nothing
+    await db.update<Row>("tb_aa_auth_user", { id: COUPLE }, { email_verified: 0 });
+    await assert.rejects(admin.get(COUPLE, book.id), notFound);
+    await db.update<Row>("tb_aa_auth_user", { id: COUPLE }, { email_verified: 1, email: " Couple@Example.com " });
+    assert.ok(await admin.get(COUPLE, book.id));
+
+    await admin.remove(OWNER, book.id);
+    await assert.rejects(admin.get(COUPLE, book.id), notFound);
+  });
+
+  test("the couple's email: anyone managing may change it until the first note, then only the couple", async () => {
+    const { db, service, admin } = await setup();
+    const book = await admin.create(
+      OWNER,
+      newBook({ title: "T", tableCount: 1, isOpen: true, isCouple: false, coupleEmail: "typo@example.com" }),
+    );
+    assert.equal((await admin.get(OWNER, book.id)).canChangeCoupleEmail, true);
+    await admin.setCoupleEmail(OWNER, book.id, { coupleEmail: EMAILS[COUPLE] });
+    await assert.rejects(admin.setCoupleEmail(STRANGER, book.id, { coupleEmail: EMAILS[STRANGER] }), notFound);
+
+    const { guestToken } = await service.join(
+      book.joinToken,
+      validateJoinBody({ nickname: "May", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
+    );
+    await service.postMessage(guestToken, { publicText: null, privateText: SECRET_NOTE });
+    // deleting it, or removing its guest, does not open the door again
+    await admin.removeGuest(OWNER, book.id, 1);
+    const view = await admin.get(OWNER, book.id);
+    assert.deepEqual([view.canChangeCoupleEmail, view.hasHadSecretNote], [false, true]);
+    await assert.rejects(admin.setCoupleEmail(OWNER, book.id, { coupleEmail: EMAILS[OWNER] }), forbidden);
+    await assert.rejects(admin.setCoupleEmail(COUPLE, book.id, { coupleEmail: EMAILS[STRANGER] }), locked);
+
+    const proof = unlocked(COUPLE, book.id, EMAILS[COUPLE]);
+    await admin.setCoupleEmail(COUPLE, book.id, { coupleEmail: EMAILS[STRANGER] }, proof);
+    assert.equal((await db.findOne<Row>("tb_guestbook_event", { id: book.id }))!.couple_email, EMAILS[STRANGER]);
+    // the old couple are out, and their unlock with them
+    await assert.rejects(admin.replayNotes(COUPLE, book.id, proof), notFound);
+    await assert.rejects(admin.replayNotes(STRANGER, book.id, proof), locked);
+  });
+
+  test("a change of email sent while the first note is being written does not get in ahead", async () => {
+    const { db, service, admin, event, join } = await setup();
+    const { guestToken } = await join();
+    const insert = db.insert.bind(db);
+    db.insert = (async (...args: Parameters<typeof insert>) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return insert(...args);
+    }) as typeof db.insert;
+    await db.update<Row>("tb_guestbook_event", { id: event.id }, { user_id: STRANGER });
+    const [, change] = await Promise.allSettled([
+      service.postMessage(guestToken, { publicText: null, privateText: SECRET_NOTE }),
+      new Promise((resolve) => setImmediate(resolve)).then(() =>
+        admin.setCoupleEmail(STRANGER, event.id, { coupleEmail: EMAILS[STRANGER] }),
+      ),
+    ]);
+    assert.equal(change.status, "rejected");
+  });
+
+  test("without the key, public messages work, notes are refused, and nothing breaks", async () => {
+    const { admin, service, book, guest, proof } = await theirBook();
+    const key = process.env[NOTE_KEY_ENV];
+    try {
+      for (const bad of [undefined, "short", "z".repeat(64)]) {
+        if (bad === undefined) delete process.env[NOTE_KEY_ENV];
+        else process.env[NOTE_KEY_ENV] = bad;
+        await assert.rejects(service.postMessage(guest.guestToken, { publicText: null, privateText: "x" }), {
+          code: "notes_unavailable",
+        });
+        assert.equal((await admin.listMessages(COUPLE, book.id, proof)).messages[0].noteUnreadable, true);
+      }
+      assert.ok(await service.postMessage(guest.guestToken, { publicText: "still works", privateText: null }));
+    } finally {
+      process.env[NOTE_KEY_ENV] = key;
+    }
+  });
+
+  test("the code: emailed to the couple, hashed, one a minute, ten minutes, five tries", async () => {
+    const { db, relay, book } = await theirBook();
+    await db.update<Row>("tb_guestbook_event", { id: book.id }, { title: '<b>"Us"</b>' });
+    let now = 1_000_000;
+    let next = 111_110;
+    const codes = new NoteCodes({ devBypass: false, generateCode: () => String(++next), now: () => now });
+    const admin = new GuestbookAdminService(db, relay, codes);
+    const sent: { to: unknown; html?: string; subject: string }[] = [];
+    let broken = false;
+    const mail = mock.method(MailerUtilities, "sendMail", async (options: (typeof sent)[number]) => {
+      if (broken) throw new Error("smtp down");
+      sent.push(options);
+    });
+    const session = { sessionToken: "session" };
+    const send = () => admin.sendNotesCode(COUPLE, book.id, session);
+    const unlock = (code: string, sessionToken = "session") =>
+      admin.unlockNotes(COUPLE, book.id, code, { sessionToken });
+    try {
+      assert.deepEqual(await send(), { sent: true, resendInSeconds: 60 });
+      assert.equal(sent[0].to, EMAILS[COUPLE]);
+      assert.ok(sent[0].html!.includes("&lt;b&gt;&quot;Us&quot;&lt;/b&gt;") && !sent[0].html!.includes('<b>"'));
+      assert.ok(sent[0].html!.includes("https://wedding.awense.com/privacy"));
+      await assert.rejects(send(), { code: "step_up_cooldown" });
+      await assert.rejects(unlock("111111", "another sign-in"), { code: "code_expired" });
+      await assert.rejects(unlock("000000"), { code: "invalid_step_up_code" });
+
+      const { token, expiresInSeconds } = await unlock("111111");
+      assert.equal(expiresInSeconds, 1800);
+      const proof = { sessionToken: "session", unlockToken: token };
+      assert.equal((await admin.listMessages(COUPLE, book.id, proof)).messages[0].privateText, SECRET_NOTE);
+      // used up, and the dev code is refused where there is no bypass
+      await assert.rejects(unlock("111111"), { code: "code_expired" });
+
+      now += NOTES_CODE_COOLDOWN_MS;
+      await send();
+      for (let i = 0; i < 4; i++) await assert.rejects(unlock("000000"), { code: "invalid_step_up_code" });
+      await assert.rejects(unlock("000000"), { code: "max_verify_attempts" });
+      await assert.rejects(unlock("111112"), { code: "max_verify_attempts" });
+
+      now += NOTES_CODE_COOLDOWN_MS;
+      await send();
+      now += NOTES_CODE_TTL_MS + 1;
+      await assert.rejects(unlock("111113"), { code: "code_expired" });
+
+      // one that could not be sent leaves the one before as it was
+      await send();
+      now += NOTES_CODE_COOLDOWN_MS;
+      broken = true;
+      await assert.rejects(send(), { code: "step_up_send_failed" });
+      assert.ok(await unlock("111114"));
+    } finally {
+      mail.mock.restore();
+    }
+  });
+
+  test("over HTTP: the header unlocks, and a locked read is 403, never 401", async () => {
+    const { db, relay, book, proof } = await theirBook();
+    const app = express();
+    app.use(express.json(), (req, _res, next) => {
+      const id = Number(req.headers["x-user"]);
+      req.user = { id, username: "u", system: "s", roles: [], lastLoggedInDt: null };
+      req.cookies = { jwt_token: "session" };
+      next();
+    });
+    app.use(createGuestbookAdminController(db, relay, new NoteCodes({ devBypass: true })), ErrorHandler);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/events/${book.id}`;
+    const call = async (path: string, extra: Record<string, string> = {}, body?: unknown) => {
+      const res = await fetch(url + path, {
+        method: body ? "POST" : "GET",
+        headers: { "x-user": String(COUPLE), "Content-Type": "application/json", ...extra },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    try {
+      for (const path of ["/messages", "/export", "/replay"]) {
+        assert.ok(!(await call(path)).text.includes(SECRET_NOTE), path);
+      }
+      assert.equal((await call("/replay/notes")).status, 403);
+      for (const path of ["/messages", "/export", "/replay/notes"]) {
+        const res = await call(path, { "X-Guestbook-Unlock": proof.unlockToken });
+        assert.ok(res.status === 200 && res.text.includes(SECRET_NOTE), path);
+      }
+      assert.equal((await call("/notes/code", {}, {})).status, 200);
+      const unlockedBy = await call("/notes/unlock", {}, { code: "111111" });
+      const { data } = JSON.parse(unlockedBy.text) as { data: { token: string } };
+      assert.equal((await call("/replay/notes", { "X-Guestbook-Unlock": data.token })).status, 200);
+      assert.equal((await call("/notes/unlock", {}, { code: "12" })).status, 400);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("the migration refuses to delete anything without the key", async () => {
+    const ran: string[] = [];
+    const knex = { raw: async (sql: string) => void ran.push(sql.trim().split("\n")[0]) } as never;
+    const key = process.env[NOTE_KEY_ENV];
+    try {
+      delete process.env[NOTE_KEY_ENV];
+      await assert.rejects(migrateNotes(knex), /GUESTBOOK_NOTE_KEY/);
+      assert.deepEqual(ran, []);
+    } finally {
+      process.env[NOTE_KEY_ENV] = key;
+    }
+    await migrateNotes(knex);
+    assert.deepEqual(ran.slice(0, 4), [
+      "DELETE FROM tb_guestbook_moment",
+      "DELETE FROM tb_guestbook_message",
+      "DELETE FROM tb_guestbook_guest",
+      "DELETE FROM tb_guestbook_event",
+    ]);
+    assert.ok(ran.slice(4).every((sql) => sql.startsWith("ALTER TABLE")));
+  });
+});
+
 describe("Guestbook paths", () => {
   test("public paths exclude the organiser's", () => {
     for (const path of ["/guestbook", "/guestbook/me", "/GUESTBOOK/wall", "/guestbook/administer"]) {
@@ -1985,6 +2396,10 @@ describe("Guestbook HTTP + WebSockets", () => {
 
   test("owner routes need a login", async () => {
     const owners = ["", "/1", "/1/messages", "/1/export", "/1/replay", "/1/replay/notes"].map((p) => `/events${p}`);
+    for (const path of ["/events/1/couple-email", "/events/1/notes/code", "/events/1/notes/unlock"]) {
+      const res = await fetch(`${base}/guestbook/admin${path}`, { method: "POST", headers: headers(), body: "{}" });
+      assert.equal(res.status, 401, path);
+    }
     for (const path of owners) {
       assert.equal((await fetch(`${base}/guestbook/admin${path}`, { headers: headers() })).status, 401, path);
     }
@@ -2025,7 +2440,7 @@ describe("Guestbook HTTP + WebSockets", () => {
       fetch(`${base}/guestbook/admin/events`, {
         method: "POST",
         headers: headers({ Cookie: `jwt_token=${token}; csrf_token=abc`, ...extra }),
-        body: JSON.stringify({ title: "Mine", tableCount: 2 }),
+        body: JSON.stringify(newBook({ title: "Mine", tableCount: 2, isCouple: false, coupleEmail: "c@example.com" })),
       });
     assert.equal((await post({})).status, 403);
     assert.equal((await post({ "X-CSRF-Token": "abd" })).status, 403);
@@ -2047,12 +2462,26 @@ describe("Guestbook HTTP + WebSockets", () => {
     const server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/events`;
-    const statuses: number[] = [];
-    for (let i = 0; i < 11; i++) {
-      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      statuses.push(res.status);
+    const post = async (body: unknown) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const { data } = (await res.json()) as { data: { id?: number } };
+      return { status: res.status, id: data.id };
+    };
+    // a form sent back to be corrected does not count
+    for (let i = 0; i < 12; i++) assert.equal((await post({})).status, 400);
+    const good = newBook({ title: "T", tableCount: 1, isCouple: false, coupleEmail: "c@example.com" });
+    const admin = new GuestbookAdminService(context.db, context.relay);
+    for (let i = 0; i < 10; i++) {
+      const made = await post(good);
+      assert.equal(made.status, 200);
+      // one at a time, under the cap on guestbooks
+      await admin.remove(77, made.id!);
     }
-    assert.deepEqual(statuses, [...Array(10).fill(400), 429]);
+    assert.equal((await post(good)).status, 429);
     server.closeAllConnections();
     server.close();
   });
@@ -2096,11 +2525,14 @@ describe("Guestbook HTTP + WebSockets", () => {
 
   test("room view over sockets: the wall may send large frames, a phone may not", async () => {
     // a guestbook of its own: the shared one already has a screen on it
-    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
-      title: "Room",
-      tableCount: 2,
-      isOpen: true,
-    });
+    const event = await new GuestbookAdminService(context.db, context.relay).create(
+      OWNER,
+      newBook({
+        title: "Room",
+        tableCount: 2,
+        isOpen: true,
+      }),
+    );
     const { guestToken, guest } = await context.service.join(
       event.joinToken,
       validateJoinBody({ nickname: "Watcher", avatar: AVATAR, consentVersion: PRIVACY_POLICY_VERSION }),
@@ -2142,10 +2574,13 @@ describe("Guestbook HTTP + WebSockets", () => {
   });
 
   test("what walls say they played is kept, once however many screens say it", async () => {
-    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
-      title: "Played",
-      tableCount: 2,
-    });
+    const event = await new GuestbookAdminService(context.db, context.relay).create(
+      OWNER,
+      newBook({
+        title: "Played",
+        tableCount: 2,
+      }),
+    );
     const walls = await Promise.all(
       ["venue-2", "laptop-2"].map((screen) =>
         open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen }),
@@ -2167,10 +2602,15 @@ describe("Guestbook HTTP + WebSockets", () => {
   });
 
   test("every screen's reports are written down, also from one reloaded while a copy is open", async () => {
-    const event = await new GuestbookAdminService(context.db, context.relay).create(31, {
-      title: "Reload",
-      tableCount: 2,
-    });
+    const event = await new GuestbookAdminService(context.db, context.relay).create(
+      31,
+      newBook({
+        title: "Reload",
+        tableCount: 2,
+        isCouple: false,
+        coupleEmail: "c@example.com",
+      }),
+    );
     const screen = async (id: string) => {
       const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: id });
       await wall.next("snapshot");
@@ -2208,10 +2648,15 @@ describe("Guestbook HTTP + WebSockets", () => {
   });
 
   test("each report is acknowledged once it is dealt with, and one sent again is not kept twice", async () => {
-    const event = await new GuestbookAdminService(context.db, context.relay).create(32, {
-      title: "Acks",
-      tableCount: 2,
-    });
+    const event = await new GuestbookAdminService(context.db, context.relay).create(
+      32,
+      newBook({
+        title: "Acks",
+        tableCount: 2,
+        isCouple: false,
+        coupleEmail: "c@example.com",
+      }),
+    );
     const screen = async (id: string) => {
       const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: id });
       assert.equal((await wall.next("snapshot")).acks, true);
@@ -2249,10 +2694,13 @@ describe("Guestbook HTTP + WebSockets", () => {
   });
 
   test("a screen that floods its reports is cut short, and another screen's still count", async () => {
-    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
-      title: "Flood",
-      tableCount: 2,
-    });
+    const event = await new GuestbookAdminService(context.db, context.relay).create(
+      OWNER,
+      newBook({
+        title: "Flood",
+        tableCount: 2,
+      }),
+    );
     const recorded = mock.method(context.service, "recordPlayed");
     const screen = async (id: string) => {
       const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: id });
@@ -2283,10 +2731,13 @@ describe("Guestbook HTTP + WebSockets", () => {
     process.env.JWT_SECRET = "guestbook-test-secret";
     const token = signToken({ id: OWNER, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 });
     const user = mock.method(mysqlDb, "findOne", async () => ({ id: OWNER, token, roles: "[]" }));
-    const event = await new GuestbookAdminService(context.db, context.relay).create(OWNER, {
-      title: "Stage",
-      tableCount: 2,
-    });
+    const event = await new GuestbookAdminService(context.db, context.relay).create(
+      OWNER,
+      newBook({
+        title: "Stage",
+        tableCount: 2,
+      }),
+    );
     const press = (cue: string) =>
       fetch(`${base}/guestbook/admin/events/${event.id}/cue`, {
         method: "POST",

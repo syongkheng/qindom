@@ -27,6 +27,8 @@ export const TITLE_MAX_LENGTH = 100;
 export const NICKNAME_MAX_LENGTH = 20;
 export const PUBLIC_TEXT_MAX_LENGTH = 100;
 export const PRIVATE_TEXT_MAX_LENGTH = 500;
+/** `couple_email`, as wide as an account's email. */
+export const COUPLE_EMAIL_MAX_LENGTH = 255;
 
 /** The message choices offered on a guest's phone: as many as fit its screen. Keep in sync with fndom. */
 export const MAX_WISHES = 6;
@@ -73,6 +75,7 @@ export const SECRET_PATTERN = /^[a-f0-9]{48}$/;
 
 export const GUEST_TOKEN_HEADER = "x-guest-token";
 export const WALL_KEY_HEADER = "x-wall-key";
+export const UNLOCK_HEADER = "x-guestbook-unlock";
 
 /** Avatar part ids (allow-list). Keep in sync with fndom's sprite assets and docs/guestbook-protocol.md. */
 export const AVATAR_PARTS = {
