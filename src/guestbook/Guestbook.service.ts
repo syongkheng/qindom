@@ -20,6 +20,7 @@ import {
   MAX_MESSAGES_PER_GUEST,
   MAX_RECORDED_MOMENTS,
   MAX_SECRET_NOTES_PER_GUEST,
+  REPEATED_RESET_MS,
   SAME_MOMENT_MS,
   SECRET_BYTES,
   SECRET_PATTERN,
@@ -108,8 +109,27 @@ async function writeMoment(
 export function keepReset(db: KnexSqlUtilities, eventId: number): Promise<void> {
   return guestbookLock(momentLock(eventId), async () => {
     const now = Date.now();
+    if (await repeatReset(db, eventId, now)) return;
     await writeMoment(db, { eventId, cue: "reset", catcherId: null, at: now, now, always: true });
   });
+}
+
+/**
+ * Asked for again with nothing played since: the reset already written moves on to now, so that pressing it
+ * over and over, past the day's limit as it may, adds nothing. Only inside `momentLock`.
+ */
+async function repeatReset(db: KnexSqlUtilities, eventId: number, now: number): Promise<boolean> {
+  const active = { event_id: eventId, record_status: RecordStatus.ACTIVE };
+  const [newest] = await db.find<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, active, {
+    columns: ["id", "cue", "created_dt"],
+    orderBy: "created_dt",
+    orderDirection: "desc",
+    limit: 1,
+  });
+  if (newest?.cue !== "reset" || Number(newest.created_dt) <= now - REPEATED_RESET_MS) return false;
+  const where = { id: newest.id, record_status: RecordStatus.ACTIVE };
+  await db.update<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, where, { created_dt: now });
+  return true;
 }
 
 /**
@@ -129,7 +149,8 @@ async function moveReset(db: KnexSqlUtilities, eventId: number, at: number): Pro
   );
   const written = rows.filter((row) => Number(row.created_dt) <= at).pop();
   if (!written) return false;
-  await db.update<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, { id: written.id }, { created_dt: at });
+  const where = { id: written.id, record_status: RecordStatus.ACTIVE };
+  await db.update<ITB_GUESTBOOK_MOMENT>(GUESTBOOK_MOMENT_TABLE, where, { created_dt: at });
   return true;
 }
 
@@ -194,7 +215,7 @@ export async function onShow(db: KnexSqlUtilities, eventId: number) {
 /** Guest- and wall-facing side of the guestbook. */
 export class GuestbookService {
   /** What screens have reported, by guestbook: [what, when, which screen]. */
-  private heard = new Map<number, [cue: GuestbookPlayed, at: number, screen: unknown][]>();
+  private heard = new Map<number, [cue: GuestbookPlayed, at: number, screen: unknown, id?: number][]>();
 
   constructor(
     private db: KnexSqlUtilities,
@@ -351,7 +372,7 @@ export class GuestbookService {
     };
   }
 
-  /** What screens have played in the last day, the lights apart: where the day has got to. */
+  /** What screens have played in the last day, the lights apart, latest last: where the day has got to. */
   private async recentlyPlayed(eventId: number): Promise<GuestbookRecentDto[]> {
     const now = Date.now();
     const rows = await this.db.find<ITB_GUESTBOOK_MOMENT>(
@@ -359,28 +380,36 @@ export class GuestbookService {
       { event_id: eventId, record_status: RecordStatus.ACTIVE },
       {
         columns: ["id", "cue", "created_dt"],
+        // the latest, however long the day's log has grown
         orderBy: "created_dt",
+        orderDirection: "desc",
+        limit: MAX_RECORDED_MOMENTS,
         extraWhere: (query) => void query.where("created_dt", ">", now - Time.DAY_MS),
       },
     );
     return rows
+      .reverse()
       .filter(({ cue }) => cue !== "lights_on" && cue !== "lights_off")
       .map(({ cue, created_dt }) => ({ cue, ago: now - Number(created_dt) }));
   }
 
   /**
    * Keeps what a screen has played, for the replay. A second screen saying the same at the same time adds
-   * nothing; one screen's own reports are all kept, so lights switched back and forth end as they did.
+   * nothing, nor does a report sent again; one screen's own are all kept, so lights switched back and forth end
+   * as they did.
    */
-  async recordPlayed(eventId: number, screen: unknown, { cue, catcherId, agoMs }: PlayedReport): Promise<void> {
+  async recordPlayed(eventId: number, screen: unknown, { cue, catcherId, agoMs, id }: PlayedReport): Promise<void> {
     const now = Date.now();
     const at = now - Math.round(agoMs);
     await guestbookLock(momentLock(eventId), async () => {
       const heard = this.heard.get(eventId) ?? [];
-      if (heard.some(([c, t, by]) => c === cue && by !== screen && Math.abs(t - at) < SAME_MOMENT_MS)) return;
+      const told = heard.some(([c, t, by, n]) =>
+        by === screen ? id !== undefined && n === id : c === cue && Math.abs(t - at) < SAME_MOMENT_MS,
+      );
+      if (told) return;
       const moved = cue === "reset" && (await moveReset(this.db, eventId, at));
       if (!moved && !(await writeMoment(this.db, { eventId, cue, catcherId, at, now }))) return;
-      heard.push([cue, at, screen]);
+      heard.push([cue, at, screen, id]);
       this.heard.set(eventId, heard.slice(-MAX_RECORDED_MOMENTS));
     });
   }

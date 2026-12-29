@@ -125,7 +125,7 @@ Shapes:
 }
 ```
 
-`messages` holds only visible messages with public text, oldest first. `recent` is what screens have reported playing in the last 24 hours (see [Replay](#replay)), the lights apart, oldest first, with how many ms ago: a screen opened or reconnected part way through the day goes on from it (see [The stage](#the-stage)). `newcomers` are the ids of those who have joined since the last `farewell` in `recent` began (none: an empty list): they did not leave with everyone else. `now` is the server's clock as the snapshot was made (epoch ms, the clock of `createdAt`): a screen back after a drop tells from it how long ago each message was written, so that only one written after a goodbye brings its writer back.
+`messages` holds only visible messages with public text, oldest first. `recent` is what screens have reported playing in the last 24 hours (see [Replay](#replay)), the lights apart, the latest 500 at most, oldest first, with how many ms ago: a screen opened or reconnected part way through the day goes on from it (see [The stage](#the-stage)). `newcomers` are the ids of those who have joined since the last `farewell` in `recent` began (none: an empty list): they did not leave with everyone else. `now` is the server's clock as the snapshot was made (epoch ms, the clock of `createdAt`): a screen back after a drop tells from it how long ago each message was written, so that only one written after a goodbye brings its writer back.
 
 ## WebSockets
 
@@ -140,7 +140,7 @@ Shapes:
 
 ### Wall
 
-Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen` is optional (1–64 of `A-Za-z0-9_-`), made once per page and sent again on every reconnect, and `"off": true` is added when the screen's room switch is off; see [Room view](#room-view). The server answers `{ "type": "snapshot", ...snapshot }`, then:
+Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen` is optional (1–64 of `A-Za-z0-9_-`), made once per page and sent again on every reconnect, and `"off": true` is added when the screen's room switch is off; see [Room view](#room-view). The server answers `{ "type": "snapshot", ...snapshot, "acks": true }` (`acks`: numbered `played` reports are answered, see [Replay](#replay)), then:
 
 | Message                                  | Meaning                                        |
 | ---------------------------------------- | ---------------------------------------------- |
@@ -153,6 +153,7 @@ Send `{ "type": "auth", "key": "<wall key>", "screen": "<random id>" }`. `screen
 | `{ type: "action", guestId, action }`    | see below                                      |
 | `{ type: "cue", cue }`                   | the owner is playing a moment, see below       |
 | `{ type: "report", on, lead }`           | whether to send `scene`, see Room view         |
+| `{ type: "ack", id }`                    | that `played` report has been dealt with       |
 
 Upsert by id (a change made while the snapshot was loading may arrive again after it) and ignore ids you don't know, and message types you don't know. Reconnecting gives a fresh snapshot. After auth a wall sends `played` (see [Replay](#replay)), `stage` (see [The stage](#the-stage)), `hush` and `scene`: its switch when that changes, and the picture only once the server has asked for it.
 
@@ -160,7 +161,7 @@ Upsert by id (a change made while the snapshot was loading may arrive again afte
 
 `cue` is one of `march`, `rings`, `kiss`, `toast`, `cake`, `dance`, `bouquet`, `photo`, `finale`, `farewell` (a wedding moment, which the wall plays out and ends by itself; a new one replaces it), `lights` (switches between day and evening), `stop` or `reset`. Moments are live only: a screen that is not connected at that instant misses it. Pause does not hold them back. The wall can also be driven from its own keyboard and on-screen buttons. Whatever a screen plays, however it was asked to, it reports, and that is what the [replay](#replay) keeps. A `reset` the owner sends is also written down by the server as it takes the request, so that it holds with no screen open (see [Replay](#replay)).
 
-`{ "type": "hush" }` from a wall: something done at the screen itself has dropped a moment still waiting to play, or cut a `farewell` short. The server passes it to every phone of the guestbook as `{ "type": "hush" }`, at most once every 200 ms: a phone then does not announce what was waiting, and stops saying goodbye; a line about anything else stays. It heeds it only from the screen phones follow (see [Room view](#room-view)), or from any while none leads: what is done at another screen does not change what phones show. An old server or phone ignores it.
+`{ "type": "hush" }` from a wall: something done at the screen itself has dropped a moment still waiting to play, or cut a `farewell` short. The server passes it to every phone of the guestbook as `{ "type": "hush" }`, at most once every 200 ms: a phone then does not announce what was waiting, and stops saying goodbye; a line about anything else stays. It heeds it only from a screen that counts (see [Which screen counts](#which-screen-counts)): what is done at a second copy does not change what phones show. An old server or phone ignores it.
 
 ### The stage
 
@@ -174,22 +175,24 @@ The couple are not on a screen's stage until the march-in brings them. A screen 
 
 While not `here`, a screen turns down every moment but `march` (`lights` and `stop` are never turned down), and `farewell` can be cut short with `stop`, which leaves everyone where they were. A moment picked while the couple are still marching in waits for them to arrive. A guest who sends an action or a message after everyone has gone walks in again; guests who join then walk in as usual. `reset` puts the couple off the stage, brings every guest back and stops whatever is playing.
 
-A screen says `{ "type": "stage", "stage": "away" }` after each `snapshot` and whenever it changes. The server keeps it for as long as the connection, to answer the owner: see `POST /:id/cue`. A screen that never says is an older page, and nothing is turned down on its account. An old server ignores `stage`.
+A screen says `{ "type": "stage", "stage": "away" }` after each `snapshot` and whenever it changes. The server keeps it for as long as the connection, to answer the owner: see `POST /:id/cue` and [Which screen counts](#which-screen-counts). A screen that never says is an older page, and nothing is turned down on its account. An old server ignores `stage`.
 
 ### Replay
 
 The day can be played back to the owner. Guests, extras and messages are kept already; a screen also reports each moment it starts, and the lights, so those can be played again:
 
 ```json
-{ "type": "played", "cue": "bouquet", "catcher": 7, "ago": 0 }
+{ "type": "played", "cue": "bouquet", "catcher": 7, "ago": 0, "id": 12 }
 ```
 
 - `cue`: a wedding moment, `lights_on`, `lights_off` (how the lights were left, not the switch), `stop` or `reset`. `catcher` (a guest id) is who caught the bouquet. `ago` is how many ms ago it was played, up to a day, for a screen that was offline: it keeps them and sends them after its next `snapshot`. A bad message is ignored, never answered.
-- Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own reports are all kept.
+- `id` (optional, a positive whole number) is the screen's own number for the report, counting up for as long as the page is open. The server answers `{ "type": "ack", "id": 12 }` once it has dealt with it: written down, or not to be. A screen on a server that said `acks` keeps a report until then and sends it again on its next connection, so that one sent into a dead link is not lost; a report with the same `screen` and `id` as one already written is not written twice. (What has been written is remembered in memory: across a server restart a report can be kept twice.)
+- Only a screen that counts is written down (see [Which screen counts](#which-screen-counts)); the rest are acknowledged and dropped.
+- Reports from **different screens** of one guestbook with the same `cue` within 5 s are one (the first one's `catcher` stands); a screen's own are all kept, save one sent again.
 - Limits: one connection may report 60 at once (all a screen keeps while offline), then one every 5 s, and the rest are dropped unread. A guestbook keeps at most 500 reported in any 24 hours, whatever their `ago`.
-- A `reset` sent with `POST /:id/cue` is written by the server as it takes the request, so that it holds with no screen open. A screen that carries it out reports it like any other, and that report **moves** what was written to when the screen did it (within 5 s), so that a moment still being reported is not put after it. A `reset` is never dropped for the daily limit when the owner asked for it.
-- A `farewell` reported less than 5 s old is passed to the phones as `{ "type": "cue", "cue": "farewell" }`, by the same rule as `hush` below: phones hear of what the couple pick from the server, and this is how they hear of a goodbye begun at the screen. It is not passed on when that screen was asked for a `farewell` in the last 25 s and had not yet reported it (nor sent `hush` since): the phones had it from the cue, and perhaps a `stop` since.
-- Nothing is sent back, and an old server ignores `played`.
+- A `reset` sent with `POST /:id/cue` is written by the server as it takes the request, so that it holds with no screen open. A screen that carries it out reports it like any other, and that report **moves** what was written to when the screen did it (within 5 s), so that a moment still being reported is not put after it. A `reset` is never dropped for the daily limit when the owner asked for it. One asked for again within an hour, with nothing written since, moves that row on instead of adding another.
+- A `march` or `farewell` reported less than 5 s old is passed to the phones as `{ "type": "cue", "cue": "farewell" }` (or `"march"`), by the same rule as `hush` below: phones hear of what the couple pick from the server, and this is how they hear of one begun at the screen. It is not passed on when that screen was asked for it in the last 25 s and had not yet reported it (nor, for a `farewell`, sent `hush` since): the phones had it from the cue, and perhaps a `stop` since.
+- An old server ignores `played`.
 
 `GET /guestbook/admin/events/:id/replay` (owner only, never by wall key) → `Replay`:
 
@@ -209,7 +212,7 @@ It shows what a wall may show, and no more: guests who are still there (extras t
 
 ### Phone
 
-Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop` and `reset`, which always are; a goodbye begun at the screen is sent too), and `{ type: "hush" }` (see [WebSockets, Wall](#wall-1)). Unknown messages are ignored, both ways.
+Send `{ "type": "auth", "token": "<guest token>" }` → `{ "type": "ready", "isPaused": false }`. Then send `{ "type": "action", "action": "up" }`, and `{ "type": "watch", "on": true }` for the [Room view](#room-view). The server pushes `{ type: "event_updated", ...State }` and `{ type: "cue", cue }` (to tell the guest what is on the screen: sent only when at least one wall got it, except `stop` and `reset`, which always are; a march-in or goodbye begun at the screen is sent too), and `{ type: "hush" }` (see [WebSockets, Wall](#wall-1)). Unknown messages are ignored, both ways.
 
 ### Room view
 
@@ -261,10 +264,14 @@ Server → phone:
 - A phone gets a full picture at most once every 2 s (an extra one is delayed, not dropped), and scenes are forwarded at most 5 times a second; what is held back goes as soon as that allows.
 - A phone with more than 64 KB waiting to be sent is skipped, then sent a full picture once it has drained; above 1 MB it is disconnected.
 - No `room` for 12 s means no picture: the phone shows its plain view. It may send `watch` on again, which also makes the server check on the leader.
-- **Leader**: the first wall with its switch on. If it has been silent for more than 12 s the next such wall is asked. A wall that reconnects with the `screen` id of the first one to report takes the lead back. A leader switched off gives up the lead (and the right to take it back) to the next wall with its switch on; with none, phones get `room_off` and the first wall switched on or connecting leads. Switching on takes the lead from nobody.
+- **Leader**: the wall phones follow, at first the first with its switch on. If it has been silent for more than 12 s the next such wall is asked. Every wall that has led keeps a claim by its `screen` id, in the order they came by it: one that reconnects, or speaks again (`played`, `stage`, `hush`) after its silence, takes the lead back from a wall with a lesser claim or none. Switching a wall on by hand gives it the best claim and the lead. A leader switched off gives up the lead to the next wall with its switch on; with none, phones get `room_off`, and the first wall switched on or connecting leads. It gives up its claim too unless it is the only wall open. Claims are forgotten once no wall is open.
 - **`v`** is bumped whenever the wall's world geometry changes (the same `tableCount` and `size` must give the same layout on both sides), or a phone would otherwise draw the room differently: 2 since the stage can be empty. A phone with another `v` shows its plain view. The server passes `v` through.
 - `stage` is left out for an old wall page, whose couple are always there.
 - **Compatibility**: an old wall ignores `report`; an old phone never sends `watch`; an old server ignores `watch` and never asks a wall to report.
+
+### Which screen counts
+
+More than one wall page may be open (the venue's screen, and a laptop taking a look). One of them is the day's: what it plays is written down and passed to phones, and where its couple are decides whether a moment is turned down. It is the leader; but a wall with a better claim than the leader's that keeps phones out with its switch is still the one. With neither, every wall counts: what any reports is written down, and a moment is turned down only when all of them say the couple are away. A wall that has not yet had its `snapshot` has no say.
 
 ## Owner endpoints
 
@@ -277,26 +284,26 @@ Every `:id` must be a guestbook the signed-in user owns, and `:guestId` / `:mess
 - `AdminGuest` = `Guest` + `{ messageCount, createdAt }`
 - `AdminMessage` = `{ id, guestId, nickname, publicText, privateText, isHidden, createdAt }`
 
-| Method + path (under `/events`)        | Body                                                   | `data`                                                                                                                                                                                                 |
-| -------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /`                                |                                                        | `{ guestbooks: Summary[], maxGuestbooks }`                                                                                                                                                             |
-| `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`            | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour                                                                                                   |
-| `GET /:id`                             |                                                        | `AdminEvent`                                                                                                                                                                                           |
-| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused?, wishes? }` | `AdminEvent`. 400 `invalid_request_wishes`, see [Message choices](#message-choices)                                                                                                                    |
-| `POST /:id/delete`                     | `{}`                                                   | `{ deleted: true }`: links and sessions stop, sockets close                                                                                                                                            |
-| `POST /:id/rotate-join-link`           | `{}`                                                   | `AdminEvent`                                                                                                                                                                                           |
-| `POST /:id/rotate-wall-key`            | `{}`                                                   | `AdminEvent`                                                                                                                                                                                           |
-| `POST /:id/cue`                        | `{ cue }`                                              | `{ screens }`: how many open walls got it (0 = none); `{ screens: 0, refused: true }` when every one of them says the couple are not on stage (see [The stage](#the-stage)). 400 `invalid_request_cue` |
-| `POST /:id/extras`                     | `{ avatars: Avatar[] }`                                | `AdminEvent`, see below. 400 `invalid_request_avatars` / `_avatar`                                                                                                                                     |
-| `GET /:id/guests`                      |                                                        | `{ guests: AdminGuest[] }` (no extras)                                                                                                                                                                 |
-| `POST /:id/guests/:guestId/delete`     | `{}`                                                   | `{ deleted: true }` (their messages go too)                                                                                                                                                            |
-| `GET /:id/messages`                    |                                                        | `{ messages: AdminMessage[] }`                                                                                                                                                                         |
-| `POST /:id/messages/:messageId/hide`   | `{}`                                                   | `{ updated: true }`                                                                                                                                                                                    |
-| `POST /:id/messages/:messageId/unhide` | `{}`                                                   | `{ updated: true }`                                                                                                                                                                                    |
-| `POST /:id/messages/:messageId/delete` | `{}`                                                   | `{ deleted: true }`                                                                                                                                                                                    |
-| `GET /:id/export`                      |                                                        | CSV file (UTF-8 with BOM), private notes included, not the envelope                                                                                                                                    |
-| `GET /:id/replay`                      |                                                        | `Replay`, see [Replay](#replay)                                                                                                                                                                        |
-| `GET /:id/replay/notes`                |                                                        | `{ notes: ReplayNote[] }`, see [Replay](#replay)                                                                                                                                                       |
+| Method + path (under `/events`)        | Body                                                   | `data`                                                                                                                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                                |                                                        | `{ guestbooks: Summary[], maxGuestbooks }`                                                                                                                                                                  |
+| `POST /`                               | `{ title, tableCount, isOpen?, isPaused? }`            | `AdminEvent` (closed unless `isOpen`). 400 `invalid_request_guestbooks` (`limit`); 429 above 10/hour                                                                                                        |
+| `GET /:id`                             |                                                        | `AdminEvent`                                                                                                                                                                                                |
+| `POST /:id`                            | `{ title?, tableCount?, isOpen?, isPaused?, wishes? }` | `AdminEvent`. 400 `invalid_request_wishes`, see [Message choices](#message-choices)                                                                                                                         |
+| `POST /:id/delete`                     | `{}`                                                   | `{ deleted: true }`: links and sessions stop, sockets close                                                                                                                                                 |
+| `POST /:id/rotate-join-link`           | `{}`                                                   | `AdminEvent`                                                                                                                                                                                                |
+| `POST /:id/rotate-wall-key`            | `{}`                                                   | `AdminEvent`                                                                                                                                                                                                |
+| `POST /:id/cue`                        | `{ cue }`                                              | `{ screens }`: how many open walls got it (0 = none); `{ screens: 0, refused: true }` when every wall that counts says the couple are not on stage (see [The stage](#the-stage)). 400 `invalid_request_cue` |
+| `POST /:id/extras`                     | `{ avatars: Avatar[] }`                                | `AdminEvent`, see below. 400 `invalid_request_avatars` / `_avatar`                                                                                                                                          |
+| `GET /:id/guests`                      |                                                        | `{ guests: AdminGuest[] }` (no extras)                                                                                                                                                                      |
+| `POST /:id/guests/:guestId/delete`     | `{}`                                                   | `{ deleted: true }` (their messages go too)                                                                                                                                                                 |
+| `GET /:id/messages`                    |                                                        | `{ messages: AdminMessage[] }`                                                                                                                                                                              |
+| `POST /:id/messages/:messageId/hide`   | `{}`                                                   | `{ updated: true }`                                                                                                                                                                                         |
+| `POST /:id/messages/:messageId/unhide` | `{}`                                                   | `{ updated: true }`                                                                                                                                                                                         |
+| `POST /:id/messages/:messageId/delete` | `{}`                                                   | `{ deleted: true }`                                                                                                                                                                                         |
+| `GET /:id/export`                      |                                                        | CSV file (UTF-8 with BOM), private notes included, not the envelope                                                                                                                                         |
+| `GET /:id/replay`                      |                                                        | `Replay`, see [Replay](#replay)                                                                                                                                                                             |
+| `GET /:id/replay/notes`                |                                                        | `{ notes: ReplayNote[] }`, see [Replay](#replay)                                                                                                                                                            |
 
 A deleted message no longer counts towards its guest's 3 (of either kind).
 

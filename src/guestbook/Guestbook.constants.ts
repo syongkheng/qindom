@@ -56,6 +56,8 @@ export const SCENE_MAX_VERSION = 1000;
 export const MAX_RECORDED_MOMENTS = 500;
 /** Two screens play the same thing at the same time: reports from different ones this close are one. */
 export const SAME_MOMENT_MS = 5 * Time.SECOND_MS;
+/** The owner's reset asked for again within this long, with nothing played since, is the same one. */
+export const REPEATED_RESET_MS = Time.HOUR_MS;
 /** A screen that was offline reports late; anything said to be older than this is not believed. */
 export const MAX_PLAYED_AGO_MS = Time.DAY_MS;
 

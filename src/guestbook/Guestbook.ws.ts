@@ -157,11 +157,12 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
         // the allowance comes first: a report over it is neither read nor queued
         else if (message.type === "played" && relay.allowPlayed(conn)) {
           const played = parsePlayedReport(message);
+          if (!played) return;
+          // a screen keeps a numbered report until it hears back, and sends it again if it has not
+          const done = () => void (played.id && relay.ackPlayed(conn, played.id));
+          if (!relay.onPlayed(conn, played.cue, played.agoMs)) return done();
           // by its screen id a screen is still itself after reconnecting
-          if (played) {
-            relay.onPlayed(conn, played.cue, played.agoMs);
-            service.recordPlayed(event.id!, screenId ?? conn, played).catch((err) => logError("moment", err));
-          }
+          service.recordPlayed(event.id!, screenId ?? conn, played).then(done, (err) => logError("moment", err));
         }
       };
     });

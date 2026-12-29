@@ -264,9 +264,11 @@ export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | 
 
 /** A wall's `played` message; null when anything in it is wrong, as with `scene`. */
 export function parsePlayedReport(message: Record<string, unknown>): PlayedReport | null {
-  const { cue, catcher = 0, ago = 0 } = message;
+  const { cue, catcher = 0, ago = 0, id } = message;
   if (!GUESTBOOK_PLAYED.includes(cue as GuestbookPlayed)) return null;
   if (catcher !== 0 && !isId(catcher)) return null;
   if (!isNumber(ago, 0, MAX_PLAYED_AGO_MS)) return null;
-  return { cue: cue as GuestbookPlayed, catcherId: (catcher as number) || null, agoMs: ago as number };
+  if (id !== undefined && !isId(id)) return null;
+  const played = { cue: cue as GuestbookPlayed, catcherId: (catcher as number) || null, agoMs: ago as number };
+  return id === undefined ? played : { ...played, id: id as number };
 }

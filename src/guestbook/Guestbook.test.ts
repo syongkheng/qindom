@@ -21,7 +21,7 @@ import { GuestbookService } from "./Guestbook.service.js";
 import { GuestbookAdminService, toCsvCell } from "./GuestbookAdmin.service.js";
 import createGuestbookAdminController from "./GuestbookAdmin.controller.js";
 import {
-  ASKED_GOODBYE_MS,
+  ASKED_MS,
   GuestbookRelay,
   GuestbookSocket,
   MAX_ACTIONS_PER_SECOND,
@@ -45,6 +45,7 @@ import {
 } from "./Guestbook.validator.js";
 import type { GuestbookPlayed, PlayedReport } from "./Guestbook.types.js";
 import { Time } from "../constants/Time.js";
+import { RecordStatus } from "../constants/RecordStatus.js";
 import { REPORTS_PER_SECOND, SLOW_WALL_BYTES } from "./Guestbook.screen.js";
 import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import {
@@ -105,6 +106,7 @@ function fakeDb() {
       options: {
         columns?: readonly string[];
         orderBy?: string;
+        orderDirection?: "asc" | "desc";
         limit?: number;
         extraWhere?: (query: any) => void;
       } = {},
@@ -118,9 +120,10 @@ function fakeDb() {
         },
       });
       const by = options.orderBy;
+      const way = options.orderDirection === "desc" ? -1 : 1;
       return matching(table, where)
         .filter((row) => tests.every((t) => t(row)))
-        .sort((a, b) => (by ? Number(a[by]) - Number(b[by]) : 0))
+        .sort((a, b) => (by ? way * (Number(a[by]) - Number(b[by])) : 0))
         .slice(0, options.limit)
         .map((row) => pick(row, options.columns));
     },
@@ -796,14 +799,18 @@ describe("Guestbook moments", () => {
     const { relay, admin, service, event } = await setup();
     const recent = async () => (await service.wall(event.wallKey)).recent.map((r) => r.cue);
 
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
     await admin.cue(OWNER, event.id, "reset");
     relay.disconnectWalls(event.id);
+    await tick();
+    await service.recordPlayed(event.id, "venue", { cue: "kiss", catcherId: null, agoMs: 0 });
+    await tick();
     assert.deepEqual(await admin.cue(OWNER, event.id, "reset"), { screens: 0 });
     // nothing else is: a moment nobody showed did not happen
     for (const cue of ["march", "farewell", "stop", "lights"] as const) await admin.cue(OWNER, event.id, cue);
-    assert.deepEqual(await recent(), ["reset", "reset"]);
+    assert.deepEqual(await recent(), ["reset", "kiss", "reset"]);
     await assert.rejects(admin.cue(STRANGER, event.id, "reset"), { code: "entity_not_found" });
-    assert.deepEqual(await recent(), ["reset", "reset"]);
+    assert.deepEqual(await recent(), ["reset", "kiss", "reset"]);
   });
 
   test("a screen's hush has phones stop saying what was on it, but not over and over", async () => {
@@ -870,13 +877,36 @@ describe("Guestbook moments", () => {
     relay.onPlayed(screen, "farewell", 0);
     assert.deepEqual(heard(), ["farewell", "stop", "farewell"]);
     // as is one after the screen has dropped what was asked, or long after it was
-    for (const gone of [() => relay.onHush(screen), () => advance(ASKED_GOODBYE_MS)]) {
+    for (const gone of [() => relay.onHush(screen), () => advance(ASKED_MS)]) {
       relay.cue(event.id, "farewell");
       gone();
       const before = heard().length;
       relay.onPlayed(screen, "farewell", 0);
       assert.equal(heard().length, before + 1);
     }
+  });
+
+  test("a march-in begun at the screen is said on phones too, one the couple picked only once", async () => {
+    const { relay, admin, event, screen, advance } = await setup();
+    const phone = fakeSocket();
+    relay.addPhone(phone.socket, event.id, 7);
+    const heard = () => phone.sent.filter((m) => m.type === "cue").map((m) => m.cue);
+
+    relay.onPlayed(screen, "march", 0);
+    assert.deepEqual(heard(), ["march"]);
+    // picked on the couple's phone: the phones have it from there
+    await admin.cue(OWNER, event.id, "march");
+    relay.onPlayed(screen, "march", 0);
+    assert.equal(heard().length, 2);
+    // the next is the screen's own again, and so is one long after being asked for
+    relay.onPlayed(screen, "march", 0);
+    await admin.cue(OWNER, event.id, "march");
+    advance(ASKED_MS);
+    relay.onPlayed(screen, "march", 0);
+    assert.deepEqual(heard(), Array(5).fill("march"));
+    // old news is not said
+    relay.onPlayed(screen, "march", MAX_NEWS_AGO_MS);
+    assert.equal(heard().length, 5);
   });
 
   test("only known moments are accepted", () => {
@@ -922,20 +952,29 @@ describe("Guestbook moments", () => {
     assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 1 });
   });
 
-  test("one screen with the couple on it, or one too old to say, is enough; with none, nothing is refused", async () => {
-    const { relay, admin, event, screen } = await setup();
-    const other = fakeSocket();
-    const second = relay.addWall(other.socket, event.id)!;
-    const loaded = { title: "t", tableCount: 1, isOpen: true, isPaused: false, guests: [], messages: [], recent: [] };
-    relay.sendSnapshot(second, loaded);
+  test("the screen phones follow is believed about the couple; with none followed, any that says so", async () => {
+    const context = await setup();
+    const { relay, admin, event, screen } = context;
+    const copy = await addScreen(context, "copy");
+    const cake = () => admin.cue(OWNER, event.id, "cake");
+    const refused = { screens: 0, refused: true };
+
+    // a copy that has them there does not let through what the screen would ignore
     relay.onStage(screen, "away");
-    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 2 });
-    relay.onStage(second, "gone");
-    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 0, refused: true });
-    relay.onStage(second, "here");
-    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 2 });
+    relay.onStage(copy.conn, "here");
+    assert.deepEqual(await cake(), refused);
+    relay.onStage(screen, "here");
+    relay.onStage(copy.conn, "gone");
+    assert.deepEqual(await cake(), { screens: 2 });
+
+    // none followed: one with the couple on it is enough, and with none it waits
+    relay.onScene(screen, { type: "scene", v: 1, off: true });
+    relay.onScene(copy.conn, { type: "scene", v: 1, off: true });
+    assert.deepEqual(await cake(), { screens: 2 });
+    relay.onStage(screen, "away");
+    assert.deepEqual(await cake(), refused);
     relay.disconnectWalls(event.id);
-    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 0 });
+    assert.deepEqual(await cake(), { screens: 0 });
   });
 });
 
@@ -1085,6 +1124,46 @@ describe("Guestbook replay", () => {
     await db.update<Record<string, unknown>>("tb_guestbook_moment", { event_id: event.id }, long);
     await service.recordPlayed(event.id, "venue", played("reset"));
     assert.equal((await kept(db)).length, 4);
+  });
+
+  test("a reset pressed over and over with nothing played between stays one row", async () => {
+    const { db, admin, service, event } = await setup();
+    const reset = () => admin.cue(OWNER, event.id, "reset");
+    const cues = async () => (await kept(db)).map((r) => r.cue);
+    for (let i = 0; i < 20; i++) await reset();
+    assert.deepEqual(await cues(), ["reset"]);
+    // something played since: the next one is another
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await service.recordPlayed(event.id, "venue", played("kiss"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await reset();
+    await reset();
+    assert.deepEqual(await cues(), ["reset", "kiss", "reset"]);
+    // and so is one from long before, whose own day keeps it
+    const earlier = { created_dt: Date.now() - Time.HOUR_MS - 1 };
+    await db.update<Record<string, unknown>>("tb_guestbook_moment", { id: 3 }, earlier);
+    await db.update<Record<string, unknown>>("tb_guestbook_moment", { id: 2 }, { created_dt: earlier.created_dt - 1 });
+    await db.update<Record<string, unknown>>("tb_guestbook_moment", { id: 1 }, { created_dt: earlier.created_dt - 2 });
+    await reset();
+    assert.equal((await kept(db)).length, 4);
+  });
+
+  test(`a screen is told of the latest ${MAX_RECORDED_MOMENTS} only, however long the day's log`, async () => {
+    const { db, service, event } = await setup();
+    const start = Date.now() - Time.HOUR_MS;
+    for (let i = 0; i < MAX_RECORDED_MOMENTS + 5; i++) {
+      await db.insert("tb_guestbook_moment", {
+        event_id: event.id,
+        cue: i < MAX_RECORDED_MOMENTS + 4 ? "toast" : "reset",
+        record_status: RecordStatus.ACTIVE,
+        created_dt: start + i,
+        reported_dt: start + i,
+      });
+    }
+    const { recent } = await service.wall(event.wallKey);
+    assert.equal(recent.length, MAX_RECORDED_MOMENTS);
+    assert.equal(recent.at(-1)!.cue, "reset");
+    assert.ok(recent[0].ago > recent[1].ago, "oldest first");
   });
 
   test("a screen reports all it kept while offline at once, then a few a minute", () => {
@@ -1562,16 +1641,15 @@ describe("Guestbook room view", () => {
     venue.scene(FULL_SCENE);
     assert.equal(last().size[0], 1280);
 
-    // switched on again, it waits its turn
+    // switched on again by hand, it takes them back
     advance(3000);
     relay.onScene(first, { type: "scene", v: 1, off: false });
-    assert.equal(venue.followed(), true);
-    assert.equal(preview().at(-1)!.lead, false);
+    assert.equal(venue.followed(), false);
+    assert.equal(preview().at(-1)!.lead, true);
 
     // the last one switched off leaves the phones without a picture, said once
     advance(3000);
     venue.scene({ off: true });
-    assert.equal(preview().at(-1)!.lead, true);
     relay.onScene(first, { type: "scene", v: 1, off: true });
     assert.deepEqual(last(), { type: "room_off" });
     const offs = rooms().filter((m) => m.type === "room_off").length;
@@ -1637,6 +1715,87 @@ describe("Guestbook room view", () => {
     } finally {
       mock.timers.reset();
     }
+  });
+
+  test("a screen switched on by hand takes the phones, and has them back whenever it returns", async () => {
+    const context = await watching();
+    const { relay, phoneConn, first, full, wall } = context;
+    const firstFollowed = () => wall.sent.filter((m) => m.type === "report").at(-1)?.lead ?? true;
+    relay.onWatch(phoneConn, true);
+    full();
+    // the one opened first was a look from a laptop; the screen at the venue came after
+    const venue = await addScreen(context, "hall");
+    assert.equal(venue.followed(), false);
+    venue.scene({ off: true });
+    venue.scene({ off: false });
+    assert.equal(venue.followed(), true);
+    assert.equal(firstFollowed(), false);
+
+    // the laptop coming back does not take them again
+    relay.removeWall(first);
+    const laptop = await addScreen(context, "venue");
+    assert.equal(laptop.followed(), false);
+    assert.equal(venue.followed(), true);
+    // and the venue, back from a drop, does
+    relay.removeWall(venue.conn);
+    assert.equal(laptop.followed(), true);
+    const again = await addScreen(context, "hall");
+    assert.equal(again.followed(), true);
+    assert.equal(laptop.followed(), false);
+  });
+
+  test("a screen that keeps phones out is still the one believed, with a copy opened after it", async () => {
+    const context = await watching();
+    const { relay, admin, event, phoneConn, first, full } = context;
+    relay.onWatch(phoneConn, true);
+    full();
+    // the venue has no use for the room on phones; then somebody opens its link to have a look
+    relay.onScene(first, { type: "scene", v: 1, off: true });
+    const copy = await addScreen(context, "copy");
+    assert.equal(copy.followed(), true);
+    relay.onStage(first, "here");
+    relay.onStage(copy.conn, "away");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 2 });
+    assert.equal(relay.onPlayed(copy.conn, "farewell", 0), false);
+    assert.equal(relay.onPlayed(first, "farewell", 0), true);
+    // until the couple's phones are switched on at another by hand
+    copy.scene({ off: true });
+    copy.scene({ off: false });
+    assert.equal(relay.onPlayed(first, "reset", 0), false);
+    assert.equal(relay.onPlayed(copy.conn, "reset", 0), true);
+  });
+
+  test("a screen back but not yet told the day has no say; the one with the phones meanwhile does", async () => {
+    const context = await watching();
+    const { relay, admin, event, first } = context;
+    const copy = await addScreen(context, "copy");
+    // the venue screen back after a drop, its day still being fetched
+    relay.removeWall(first);
+    relay.addWall(fakeSocket().socket, event.id, "venue");
+    relay.onStage(copy.conn, "here");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 1 });
+    relay.onStage(copy.conn, "away");
+    assert.deepEqual(await admin.cue(OWNER, event.id, "cake"), { screens: 0, refused: true });
+  });
+
+  test("a screen passed over for its silence has the phones back as soon as it says something", async () => {
+    const context = await watching();
+    const { relay, phoneConn, first, full, advance, wall } = context;
+    const firstFollowed = () => wall.sent.filter((m) => m.type === "report").at(-1)?.lead ?? true;
+    const second = await addScreen(context, "second");
+    relay.onWatch(phoneConn, true);
+    full();
+    advance(12_001);
+    relay.onAction(phoneConn, "left");
+    assert.equal(second.followed(), true);
+    relay.onStage(second.conn, "here");
+    assert.equal(second.followed(), true);
+    relay.onStage(first, "here");
+    assert.equal(firstFollowed(), true);
+    assert.equal(second.followed(), false);
+    // nor does the one passed to take them back by speaking
+    relay.onStage(second.conn, "away");
+    assert.equal(second.followed(), false);
   });
 
   test("a silent leader is passed over, and takes the lead back when it reconnects", async () => {
@@ -2003,7 +2162,7 @@ describe("Guestbook HTTP + WebSockets", () => {
       }
       throw new Error(`no ${type} message`);
     };
-    return { ws, next, closed };
+    return { ws, next, closed, received };
   }
 
   test("a phone's action reaches the wall; bad credentials are closed", async () => {
@@ -2094,6 +2253,82 @@ describe("Guestbook HTTP + WebSockets", () => {
     );
     assert.equal(walls[0].ws.readyState, WebSocket.OPEN);
     for (const wall of walls) wall.ws.terminate();
+  });
+
+  test("only the screen phones follow is written down, also what it kept while it was away", async () => {
+    const event = await new GuestbookAdminService(context.db, context.relay).create(31, {
+      title: "Followed",
+      tableCount: 2,
+    });
+    const screen = async (id: string) => {
+      const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: id });
+      await wall.next("snapshot");
+      return wall;
+    };
+    const say = (wall: Awaited<ReturnType<typeof screen>>, cue: string) =>
+      wall.ws.send(JSON.stringify({ type: "played", cue, ago: 0 }));
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const kept = async () => {
+      await wait(40);
+      const rows = await context.db.find<{ cue: string }>("tb_guestbook_moment", { event_id: event.id });
+      return rows.map((r) => r.cue);
+    };
+    const venue = await screen("venue-4");
+    const copy = await screen("copy-4");
+    // a look taken later, and the end of the day pressed on it: not the day's
+    say(copy, "farewell");
+    assert.deepEqual(await kept(), []);
+    say(venue, "rings");
+    assert.deepEqual(await kept(), ["rings"]);
+
+    // the venue drops; what it kept meanwhile is sent as soon as it has the picture again
+    venue.ws.terminate();
+    await wait(40);
+    const back = await screen("venue-4");
+    say(back, "toast");
+    assert.deepEqual(await kept(), ["rings", "toast"]);
+    back.ws.terminate();
+    copy.ws.terminate();
+  });
+
+  test("each report is acknowledged once it is dealt with, and one sent again is not kept twice", async () => {
+    const event = await new GuestbookAdminService(context.db, context.relay).create(32, {
+      title: "Acks",
+      tableCount: 2,
+    });
+    const screen = async (id: string) => {
+      const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey, screen: id });
+      assert.equal((await wall.next("snapshot")).acks, true);
+      return wall;
+    };
+    type Screen = Awaited<ReturnType<typeof screen>>;
+    const say = (wall: Screen, id: number | undefined, more: object = {}) =>
+      wall.ws.send(JSON.stringify({ type: "played", cue: "rings", id, ago: 0, ...more }));
+    const acked = (wall: Screen) => wall.received.filter((m) => m.type === "ack").map((m) => m.id);
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const kept = async () => (await context.db.find("tb_guestbook_moment", { event_id: event.id })).length;
+
+    const venue = await screen("venue-5");
+    const copy = await screen("copy-5");
+    say(venue, 1);
+    // the same moment again is a report of its own
+    say(venue, 2);
+    // not the day's, but dealt with: it is not to be sent again
+    say(copy, 1);
+    // one without a number is from an earlier screen, which expects nothing back
+    say(venue, undefined);
+    await wait(60);
+    assert.deepEqual([acked(venue), acked(copy), await kept()], [[1, 2], [1], 3]);
+
+    venue.ws.terminate();
+    await wait(40);
+    const back = await screen("venue-5");
+    // the acknowledgement never arrived, say: whenever it says it was
+    say(back, 1, { ago: 60_000 });
+    await wait(60);
+    assert.deepEqual([acked(back), await kept()], [[1], 3]);
+    back.ws.terminate();
+    copy.ws.terminate();
   });
 
   test("a screen that floods its reports is cut short, and another screen's still count", async () => {

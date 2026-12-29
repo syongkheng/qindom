@@ -51,6 +51,8 @@ export interface PlayedReport {
   catcherId: number | null;
   /** How long ago it was played: 0 unless the screen was offline then. */
   agoMs: number;
+  /** The screen's number for it, its own on that page; an earlier screen gives none. */
+  id?: number;
 }
 
 /** Where the couple are on a screen: yet to march in, on the stage, or gone home after everyone. */

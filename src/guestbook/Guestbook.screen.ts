@@ -106,8 +106,12 @@ export class GuestbookScreen {
   private picture: Picture | null = null;
   private readonly walls = new Map<ScreenWall, WallState>();
   private leader: ScreenWall | null = null;
-  /** The screen id of the first wall to report. */
-  private firstId: string | null = null;
+  /**
+   * The screens that have had the phones, best claim first: as they came by them, and before the rest one whose
+   * switch was last turned on by hand. One back after a drop or a silence takes the phones from a lesser one.
+   * The best claim also says whose word is the day's: see `counts`.
+   */
+  private claims: string[] = [];
   private readonly watchers = new Map<ScreenSocket, Watcher>();
   private readonly fullSentAt = new WeakMap<ScreenSocket, number>();
   private pending: Delta | null = null;
@@ -134,7 +138,9 @@ export class GuestbookScreen {
     const off = wall.off === true;
     this.walls.set(wall, { asked: false, owed: false, told, sentAt: [], heardAt: 0, off });
     if (first) for (const message of since) this.apply(message);
-    const reclaims = !!wall.screenId && wall.screenId === this.firstId && this.leader !== wall;
+    // its own claim counts as the better too: the old socket of a screen that is back may still be open
+    const claim = this.claimOf(wall);
+    const reclaims = claim < Infinity && claim <= this.claimOf(this.leader);
     if (!off && (reclaims || !this.leader)) this.lead(wall);
     else this.check();
     this.settle();
@@ -146,7 +152,7 @@ export class GuestbookScreen {
     if (!this.walls.size) {
       // nothing keeps the cache current without a screen: the next one seeds it again
       this.leader = null;
-      this.firstId = null;
+      this.claims = [];
       this.guests.clear();
       this.messages.clear();
       this.forgetPicture();
@@ -156,7 +162,7 @@ export class GuestbookScreen {
     if (this.leader !== wall) return;
     this.leader = null;
     this.forgetPicture();
-    this.handOver(this.switchedOn()[0]);
+    this.handOver(this.successor());
   }
 
   /** A change published to the walls. */
@@ -231,7 +237,6 @@ export class GuestbookScreen {
     if (frame.off !== undefined) return this.switched(wall, state, frame.off);
     if (wall !== this.leader || !state.asked) return this.check();
     state.heardAt = this.now();
-    this.firstId ??= wall.screenId;
 
     if (frame.full) return this.replace(frame);
     // nothing to add to: the full frame that was asked for has not come yet
@@ -255,21 +260,53 @@ export class GuestbookScreen {
     return [...this.walls].filter(([, state]) => !state.off).map(([wall]) => wall);
   }
 
-  /** A screen switched off gives up the lead, so that another can take it. */
+  /** A screen's claim to the phones: the lower the better, and Infinity for none. */
+  private claimOf(wall: ScreenWall | null): number {
+    const claim = wall?.screenId ? this.claims.indexOf(wall.screenId) : -1;
+    return claim < 0 ? Infinity : claim;
+  }
+
+  /** The one of `walls` with the best claim, if any of them has one. */
+  private claimant(walls: ScreenWall[]): ScreenWall | undefined {
+    return this.claims.map((id) => walls.find((wall) => wall.screenId === id)).find(Boolean);
+  }
+
+  /** Who takes over from one that has gone: the best claim among those switched on, else the first of them. */
+  private successor(): ScreenWall | undefined {
+    const walls = this.switchedOn();
+    return this.claimant(walls) ?? walls[0];
+  }
+
+  /**
+   * A screen saying what it has done or where its couple are. One with the better claim, passed over for its
+   * silence, has the phones back.
+   */
+  spoke(wall: ScreenWall): void {
+    const state = this.walls.get(wall);
+    if (state && !state.off && this.claimOf(wall) < this.claimOf(this.leader)) this.lead(wall);
+  }
+
+  /**
+   * A screen switched off gives up the lead, so that another can take it. Switched on by hand it takes it: it
+   * is the one somebody wants on the phones, whichever was opened first.
+   */
   private switched(wall: ScreenWall, state: WallState, off: boolean): void {
     if (state.off === off) return;
     state.off = off;
+    const others = this.claims.filter((id) => id !== wall.screenId);
     if (!off) {
-      if (!this.leader) this.lead(wall);
+      this.claims = wall.screenId ? [wall.screenId, ...others] : others;
+      if (this.leader !== wall) this.lead(wall);
       return;
     }
+    // with another screen here it gives up the claim too. The only one open keeps it: a screen that keeps
+    // the phones out is still the day's, whatever copy is opened after it
+    if (this.walls.size > 1) this.claims = others;
     if (this.leader !== wall) return;
-    // nor does it take the lead back when it reconnects
-    this.firstId = null;
     state.asked = false;
     this.leader = null;
     this.forgetPicture();
-    this.handOver(this.switchedOn()[0]);
+    this.handOver(this.successor());
   }
 
   /** The lead has been left: to `next`, or to nobody, and the phones are told. */
@@ -283,15 +320,22 @@ export class GuestbookScreen {
     this.settle();
   }
 
-  /** Whether phones follow a screen other than this one. */
-  followsAnother(wall: ScreenWall): boolean {
-    return !!this.leader && this.leader !== wall;
+  /**
+   * Whether this screen's word is the day's: what it played is kept and said to phones, and where its couple
+   * are holds moments back. That is the screen phones follow, unless one with the better claim keeps them out
+   * by its switch; with neither, every screen's counts. A second copy, opened to look, has no say.
+   */
+  counts(wall: ScreenWall): boolean {
+    const claimant = this.claimant([...this.walls.keys()]);
+    const keeper = claimant && this.walls.get(claimant)!.off ? claimant : this.leader;
+    return !keeper || keeper === wall;
   }
 
   private lead(wall: ScreenWall): void {
     const old = this.leader && this.walls.get(this.leader);
     if (old) old.asked = false;
     this.leader = wall;
+    if (wall.screenId && !this.claims.includes(wall.screenId)) this.claims.push(wall.screenId);
     this.forgetPicture();
     if (this.watchers.size) this.ask(wall, true);
     this.settle();
