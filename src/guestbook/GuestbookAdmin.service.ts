@@ -107,12 +107,9 @@ export class GuestbookAdminService {
     const email = await this.verifiedEmail(userId);
     const find = (where: Partial<ITB_GUESTBOOK_EVENT>) =>
       this.db.find<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, { ...where, record_status: RecordStatus.ACTIVE });
-    const events = new Map(
-      [...(await find({ user_id: userId })), ...(email ? await find({ couple_email: email }) : [])].map((event) => [
-        event.id!,
-        event,
-      ]),
-    );
+    // the column's collation also matches accents and the like: keep only what `access` will open
+    const named = email ? (await find({ couple_email: email })).filter((event) => event.couple_email === email) : [];
+    const events = new Map([...(await find({ user_id: userId })), ...named].map((event) => [event.id!, event]));
     const sorted = [...events.values()].sort((a, b) => a.id! - b.id!);
     return {
       guestbooks: await Promise.all(sorted.map((event) => this.toSummaryDto(event, userId))),

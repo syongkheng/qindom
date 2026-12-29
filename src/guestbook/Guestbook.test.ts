@@ -2196,6 +2196,20 @@ describe("Guestbook secret notes", () => {
     }
   });
 
+  test("the list holds only what would open, however loosely the database matches emails", async () => {
+    const { db, admin, book } = await theirBook();
+    const find = db.find.bind(db);
+    // as an accent-insensitive collation would: the row's email only looks like the account's
+    mock.method(db, "find", async (table: string, where: Record<string, unknown>) => {
+      if (!("couple_email" in where)) return find(table, where);
+      const rows = await find<Record<string, unknown>>(table, { record_status: "A" });
+      return rows.map((row) => ({ ...row, couple_email: `\u00e9${String(row.couple_email).slice(1)}` }));
+    });
+    assert.deepEqual((await admin.list(STRANGER)).guestbooks, []);
+    assert.ok((await admin.list(OWNER)).guestbooks.some((one) => one.id === book.id));
+    mock.restoreAll();
+  });
+
   test("the migration refuses to delete anything without the key", async () => {
     const ran: string[] = [];
     const knex = { raw: async (sql: string) => void ran.push(sql.trim().split("\n")[0]) } as never;
