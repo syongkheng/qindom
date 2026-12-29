@@ -8,8 +8,8 @@ export const GUESTBOOK_ACTIONS = ["up", "down", "left", "right", "say_hi", "say_
 export type GuestbookAction = (typeof GUESTBOOK_ACTIONS)[number];
 
 /**
- * Wedding moments the owner plays on the screen, plus the evening lights and stop. Keep in sync with
- * fndom and docs/guestbook-protocol.md.
+ * Wedding moments the owner plays on the screen, plus the evening lights, stop, and reset (the couple off
+ * the stage again). Keep in sync with fndom and docs/guestbook-protocol.md.
  */
 export const GUESTBOOK_CUES = [
   "march",
@@ -21,13 +21,43 @@ export const GUESTBOOK_CUES = [
   "bouquet",
   "photo",
   "finale",
+  "farewell",
   "lights",
   "stop",
+  "reset",
 ] as const;
 export type GuestbookCue = (typeof GUESTBOOK_CUES)[number];
 
-/** The cues that play out as a moment with the couple: all but the lights and stop. */
-export type GuestbookMoment = Exclude<GuestbookCue, "lights" | "stop">;
+const CONTROLS = ["lights", "stop", "reset"] as const;
+/** The cues that play out as a moment with the couple: all but the screen's controls. */
+export type GuestbookMoment = Exclude<GuestbookCue, (typeof CONTROLS)[number]>;
+export const isGuestbookMoment = (cue: unknown): cue is GuestbookMoment =>
+  GUESTBOOK_CUES.includes(cue as GuestbookCue) && !(CONTROLS as readonly unknown[]).includes(cue);
+
+/** What a screen reports having played. The lights are told by how they were left, not by the switch. */
+export const GUESTBOOK_PLAYED = [
+  ...GUESTBOOK_CUES.filter(isGuestbookMoment),
+  "lights_on",
+  "lights_off",
+  "stop",
+  "reset",
+] as const;
+export type GuestbookPlayed = (typeof GUESTBOOK_PLAYED)[number];
+
+/** A wall's `played` message, once validated. */
+export interface PlayedReport {
+  cue: GuestbookPlayed;
+  /** Who caught the bouquet; null when nobody did. */
+  catcherId: number | null;
+  /** How long ago it was played: 0 unless the screen was offline then. */
+  agoMs: number;
+  /** The screen's number for it, its own on that page; an earlier screen gives none. */
+  id?: number;
+}
+
+/** Where the couple are on a screen: yet to march in, on the stage, or gone home after everyone. */
+export const GUESTBOOK_STAGES = ["away", "here", "gone"] as const;
+export type GuestbookStage = (typeof GUESTBOOK_STAGES)[number];
 
 // ── Room view (see docs/guestbook-protocol.md) ──
 
@@ -38,6 +68,8 @@ export type SceneMoment = [name: GuestbookMoment | "", elapsedMs: number, catche
 export type SceneNote = [messageId: number, greeting: 0 | 1, remainingMs: number];
 /** A note as a phone gets it: the server adds who said it and the words. */
 export type RoomNote = [messageId: number, guestId: number, text: string, greeting: 0 | 1, remainingMs: number];
+/** `back` are the guests who have walked in again since everyone went home. */
+export type SceneStage = [stage: GuestbookStage, back: number[]];
 
 /** What a wall reports, once validated. */
 export interface SceneFrame {
@@ -50,7 +82,14 @@ export interface SceneFrame {
   moment?: SceneMoment;
   evening?: boolean;
   notes?: SceneNote[];
+  stage?: SceneStage;
 }
+
+/**
+ * A message choice on the guests' phones: a ready-made one by its id (fndom holds its words), or the
+ * owner's own words, in English, Chinese or both, with one of fndom's icons.
+ */
+export type GuestbookWish = { id: string } | { icon: string; en?: string; zh?: string };
 
 // ── Request bodies ──
 
@@ -85,6 +124,24 @@ export interface GuestbookEventBody {
   tableCount?: number;
   isOpen?: boolean;
   isPaused?: boolean;
+  /** 1 to 6 choices; null goes back to the standard ones. */
+  wishes?: GuestbookWish[] | null;
+}
+
+/** A new guestbook: its settings, the creator's consent, and whose email reads the secret notes. */
+export interface GuestbookCreateBody extends GuestbookEventBody {
+  consentVersion?: unknown;
+  /** The creator is one of the couple: their account's email is used, and `coupleEmail` ignored. */
+  isCouple: boolean;
+  coupleEmail?: string;
+}
+
+export interface GuestbookCoupleEmailBody {
+  coupleEmail: string;
+}
+
+export interface GuestbookUnlockBody {
+  code: string;
 }
 
 // ── Public responses (no privateText, no secrets) ──
@@ -94,6 +151,8 @@ export interface GuestbookStateDto {
   tableCount: number;
   isOpen: boolean;
   isPaused: boolean;
+  /** The owner's message choices; null = the standard ones. */
+  wishes: GuestbookWish[] | null;
 }
 
 export interface GuestbookPublicEventDto extends GuestbookStateDto {
@@ -115,21 +174,25 @@ export interface GuestbookOwnMessageDto {
   createdAt: number;
 }
 
-export interface GuestbookMeDto {
+/** What a guest may still send: messages for the screen, and notes for the couple alone, apart. */
+export interface GuestbookAllowanceDto {
+  messagesRemaining: number;
+  secretNotesRemaining: number;
+}
+
+export interface GuestbookMeDto extends GuestbookAllowanceDto {
   guestbookId: number;
   guest: GuestbookGuestDto;
   event: GuestbookStateDto;
   messages: GuestbookOwnMessageDto[];
-  messagesRemaining: number;
 }
 
 export interface GuestbookJoinedDto extends GuestbookMeDto {
   guestToken: string;
 }
 
-export interface GuestbookPostedDto {
+export interface GuestbookPostedDto extends GuestbookAllowanceDto {
   message: GuestbookOwnMessageDto;
-  messagesRemaining: number;
 }
 
 export interface GuestbookWallMessageDto {
@@ -142,6 +205,18 @@ export interface GuestbookWallMessageDto {
 export interface GuestbookWallDto extends GuestbookStateDto {
   guests: GuestbookGuestDto[];
   messages: GuestbookWallMessageDto[];
+  /** What screens have played in the last day, oldest first, for one that is opened again to go on from. */
+  recent: GuestbookRecentDto[];
+  /** Ids of those who have joined since the last farewell in `recent` began: they are still in the room. */
+  newcomers?: number[];
+  /** The server's clock as this was made, to tell from a message's time how long ago it was written. */
+  now?: number;
+}
+
+export interface GuestbookRecentDto {
+  cue: GuestbookPlayed;
+  /** How many ms ago. */
+  ago: number;
 }
 
 // ── Owner responses ──
@@ -154,11 +229,21 @@ export interface GuestbookAdminSummaryDto extends GuestbookStateDto {
   extraCount: number;
   messageCount: number;
   createdAt: number;
+  /** False where the signed-in user is the couple and someone else made it. */
+  isCreator: boolean;
 }
 
 export interface GuestbookAdminEventDto extends GuestbookAdminSummaryDto {
   joinToken: string;
   wallKey: string;
+  /** The signed-in user's verified email is the couple's: they may unlock the secret notes. */
+  isCouple: boolean;
+  /** Whole for the couple, masked for anyone else. */
+  coupleEmail: string;
+  /** False once a secret note has arrived, for all but the couple. */
+  canChangeCoupleEmail: boolean;
+  /** A secret note has arrived at some time: changing the email then takes an unlock. */
+  hasHadSecretNote: boolean;
 }
 
 export interface GuestbookAdminListDto {
@@ -176,9 +261,51 @@ export interface GuestbookAdminMessageDto {
   guestId: number;
   nickname: string;
   publicText: string | null;
+  /** Only with a verified unlock; null otherwise. */
   privateText: string | null;
+  hasPrivateText: boolean;
+  /** Unlocked, but this note cannot be decrypted. */
+  noteUnreadable?: true;
   isHidden: boolean;
   createdAt: number;
+}
+
+// ── Replay (owner only; the day itself never carries a private note, those are asked for apart) ──
+
+export interface GuestbookReplayGuestDto extends GuestbookGuestDto {
+  createdAt: number;
+}
+
+export interface GuestbookReplayMomentDto {
+  cue: GuestbookPlayed;
+  catcherId: number | null;
+  createdAt: number;
+}
+
+/** What is still on show of a guestbook, with when each thing happened. */
+export interface GuestbookReplayDto {
+  title: string;
+  tableCount: number;
+  guests: GuestbookReplayGuestDto[];
+  messages: GuestbookWallMessageDto[];
+  moments: GuestbookReplayMomentDto[];
+  /** The signed-in user may unlock the secret notes to show beside it. */
+  isCouple: boolean;
+}
+
+/** A private note that may be shown when the day is played back, with who wrote it. */
+export interface GuestbookReplayNoteDto {
+  id: number;
+  guestId: number;
+  nickname: string;
+  text: string;
+  /** It cannot be decrypted: `text` is "". */
+  unreadable?: true;
+  createdAt: number;
+}
+
+export interface GuestbookReplayNoteListDto {
+  notes: GuestbookReplayNoteDto[];
 }
 
 export interface GuestbookAdminGuestListDto {
@@ -187,11 +314,25 @@ export interface GuestbookAdminGuestListDto {
 
 export interface GuestbookAdminMessageListDto {
   messages: GuestbookAdminMessageDto[];
+  /** The request came with an unlock that still holds. */
+  notesUnlocked: boolean;
+}
+
+export interface GuestbookNotesCodeSentDto {
+  sent: true;
+  resendInSeconds: number;
+}
+
+export interface GuestbookUnlockDto {
+  token: string;
+  expiresInSeconds: number;
 }
 
 export interface GuestbookCueDto {
   /** Open screens the moment was sent to; 0 = nobody is watching. */
   screens: number;
+  /** Set when it was not sent: the screens say the couple are not on stage, so it waits for the march-in. */
+  refused?: true;
 }
 
 export interface GuestbookUpdatedDto {

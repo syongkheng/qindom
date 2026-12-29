@@ -9,6 +9,7 @@ import { HttpStatus, registerUpgradeRoutes, rejectUpgrade, toBuffer } from "../u
 import { SCREEN_ID_PATTERN, WALL_MAX_PAYLOAD_BYTES } from "./Guestbook.constants.js";
 import { GUESTBOOK_CLOSE_UNAUTHORISED, GuestbookRelay } from "./Guestbook.relay.js";
 import type { GuestbookService } from "./Guestbook.service.js";
+import { parsePlayedReport } from "./Guestbook.validator.js";
 
 export const GUESTBOOK_WS_PHONE_PATH = "/guestbook/ws/phone";
 export const GUESTBOOK_WS_WALL_PATH = "/guestbook/ws/wall";
@@ -24,7 +25,7 @@ export const GUESTBOOK_UPGRADE_LIMIT = 1200;
 const CLOSE_INTERNAL_ERROR = 1011;
 
 export interface GuestbookWebSocketDeps {
-  service: Pick<GuestbookService, "authenticateGuest" | "authenticateWall" | "wallSnapshot">;
+  service: Pick<GuestbookService, "authenticateGuest" | "authenticateWall" | "wallSnapshot" | "recordPlayed">;
   relay: GuestbookRelay;
   allowedOrigins: readonly string[];
   authTimeoutMs?: number;
@@ -151,6 +152,19 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
       relay.sendSnapshot(conn, await service.wallSnapshot(event));
       return (message) => {
         if (message.type === "scene") relay.onScene(conn, message);
+        else if (message.type === "stage") relay.onStage(conn, message.stage);
+        else if (message.type === "hush") relay.onHush(conn);
+        // the allowance comes first: a report over it is neither read nor queued
+        else if (message.type === "played" && relay.allowPlayed(conn)) {
+          const played = parsePlayedReport(message);
+          // by its screen id a screen is still itself after reconnecting
+          if (played) {
+            relay.onPlayed(conn, played.cue, played.agoMs);
+            // a screen keeps a numbered report until it hears back, and sends it again if it has not
+            const done = () => void (played.id && relay.ackPlayed(conn, played.id));
+            service.recordPlayed(event.id!, screenId ?? conn, played).then(done, (err) => logError("moment", err));
+          }
+        }
       };
     });
 

@@ -34,6 +34,7 @@ PM2 on EC2 runs with `NODE_ENV=prd`, which loads `.env`. **`npm run migrate` alw
 | `DB_NAME`         | MySQL database name                                                       |
 | `JWT_SECRET`      | Secret used to sign/verify JWT cookies (required; boot fails without it)  |
 | `ALLOWED_ORIGINS` | Comma-separated list of allowed CORS origins                              |
+| `GUESTBOOK_NOTE_KEY` | 64 hex characters that encrypt secret guestbook notes (`openssl rand -hex 32`). Without it notes are refused and `migrate` stops |
 | `PORT`            | Optional, default 3000                                                    |
 | `RUN_MIGRATIONS`  | Optional; `true` applies pending migrations at boot                       |
 

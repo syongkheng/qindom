@@ -4,14 +4,33 @@ import {
   GUESTBOOK_ACTIONS,
   GuestbookAction,
   GuestbookCue,
+  GuestbookStage,
   GuestbookStateDto,
   GuestbookWallDto,
+  isGuestbookMoment,
 } from "./Guestbook.types.js";
+import { parseStage } from "./Guestbook.validator.js";
 
 export const GUESTBOOK_CLOSE_REPLACED = 4000;
 export const GUESTBOOK_CLOSE_UNAUTHORISED = 4401;
 /** Actions per guest per second; the rest are dropped. */
 export const MAX_ACTIONS_PER_SECOND = 5;
+/**
+ * A screen's `played` reports: this many at once, all it kept while offline (fndom keeps as many), then one
+ * this often, which "play all" and a hand at the buttons stay under. The rest are dropped unread.
+ */
+export const PLAYED_BURST = 60;
+export const PLAYED_REFILL_MS = 5 * Time.SECOND_MS;
+/** A screen's `hush` is passed to every phone, so it is heeded this often at most. */
+export const MIN_HUSH_MS = 200;
+/** A march-in or goodbye a screen began longer ago than this is no news to phones. */
+export const MAX_NEWS_AGO_MS = 5 * Time.SECOND_MS;
+/** How long after being asked for either a screen may begin it: a goodbye waits for a march-in to end. */
+export const ASKED_MS = 25 * Time.SECOND_MS;
+/** Phones are told of these even when begun at the screen: what they say next, and their arrows, depend on them. */
+const PHONE_NEWS = ["march", "farewell"] as const;
+type PhoneNews = (typeof PHONE_NEWS)[number];
+const isPhoneNews = (cue: string): cue is PhoneNews => (PHONE_NEWS as readonly string[]).includes(cue);
 /** A wall whose socket buffer exceeds this gets no actions until it drains. */
 const MAX_WALL_BUFFER = 1024 * 1024;
 /** Sockets held in memory: screens per guestbook, then screens and phones across all of them. */
@@ -30,6 +49,14 @@ export interface WallConnection extends ScreenWall {
   eventId: number;
   /** Messages held back until the snapshot has been sent; null once it has. */
   queue: string[] | null;
+  /** Its allowance of `played` reports, as time saved up towards them. */
+  played?: { saved: number; at: number };
+  /** Where it says its couple are. An older page never says, and turns nothing down. */
+  stage?: GuestbookStage;
+  /** When its last `hush` was passed on. */
+  hushedAt?: number;
+  /** When it was asked for a march-in or a goodbye it has not yet said it began. */
+  askedAt?: Partial<Record<PhoneNews, number>>;
 }
 
 export interface PhoneConnection {
@@ -94,7 +121,8 @@ export class GuestbookRelay {
   sendSnapshot(conn: WallConnection, snapshot: GuestbookWallDto): void {
     const room = this.rooms.get(conn.eventId);
     if (!room?.walls.has(conn)) return;
-    this.send(conn.socket, JSON.stringify({ type: "snapshot", ...snapshot }));
+    // `acks`: reports of what it plays are acknowledged here, so it can keep them until they are
+    this.send(conn.socket, JSON.stringify({ type: "snapshot", ...snapshot, acks: true }));
     const queued = conn.queue ?? [];
     for (const text of queued) this.send(conn.socket, text);
     conn.queue = null;
@@ -210,25 +238,61 @@ export class GuestbookRelay {
     for (const phone of this.rooms.get(eventId)?.phones.values() ?? []) this.send(phone.socket, text);
   }
 
+  /** A wall's `stage` message. */
+  onStage(conn: WallConnection, stage: unknown): void {
+    conn.stage = parseStage(stage) ?? conn.stage;
+  }
+
+  /** A wall's `hush`: it has dropped a moment still to come, or cut a goodbye short. */
+  onHush(conn: WallConnection): void {
+    // whatever it was asked for and had not begun is gone
+    if (conn.askedAt) conn.askedAt.farewell = undefined;
+    const time = this.now();
+    if (time - (conn.hushedAt ?? -Infinity) < MIN_HUSH_MS) return;
+    if (this.tellPhones(conn, { type: "hush" })) conn.hushedAt = time;
+  }
+
+  /** A march-in or goodbye begun at the screen itself: phones, which hear only of what the couple pick, are told too. */
+  onPlayed(conn: WallConnection, cue: string, agoMs: number): void {
+    if (!isPhoneNews(cue)) return;
+    // one the couple picked the phones had from them, and perhaps a stop since: not to be said again
+    const asked = this.now() - (conn.askedAt?.[cue] ?? -Infinity) < ASKED_MS;
+    if (conn.askedAt) conn.askedAt[cue] = undefined;
+    if (!asked && agoMs < MAX_NEWS_AGO_MS) this.tellPhones(conn, { type: "cue", cue });
+  }
+
+  /** A screen's numbered report has been dealt with: it need not keep it to send again. */
+  ackPlayed(conn: WallConnection, id: number): void {
+    this.send(conn.socket, JSON.stringify({ type: "ack", id }));
+  }
+
   /**
    * A moment the owner plays. Live only, so a screen still loading or far behind misses it rather than
    * playing it late. Returns how many screens got it. Phones hear it too, to say what is on the screen,
-   * so only when a screen did; a stop always reaches them, to clear that line.
+   * so only when a screen did; a stop or a reset always reaches them, to clear that line.
+   *
+   * Null for a moment that needs the couple when every screen that would get it says they are not on its
+   * stage: nothing is sent, and it waits for the march-in.
    */
-  cue(eventId: number, cue: GuestbookCue): number {
+  cue(eventId: number, cue: GuestbookCue): number | null {
     const room = this.rooms.get(eventId);
     if (!room) return 0;
+    const walls = [...room.walls].filter((wall) => !wall.queue && wall.socket.bufferedAmount <= MAX_WALL_BUFFER);
+    // the screen's own rule: fndom `needsCouple` (apps/wedding/src/constants/Guestbook.ts); change both
+    const needsCouple = cue !== "march" && isGuestbookMoment(cue);
+    if (needsCouple && walls.length && walls.every((wall) => wall.stage && wall.stage !== "here")) return null;
     const text = JSON.stringify({ type: "cue", cue });
-    let screens = 0;
-    for (const wall of room.walls) {
-      if (wall.queue || wall.socket.bufferedAmount > MAX_WALL_BUFFER) continue;
+    for (const wall of walls) {
       this.send(wall.socket, text);
-      screens++;
+      // known before the screen says so, for whatever is pressed at once after
+      if (wall.stage && cue === "march") wall.stage = "here";
+      if (wall.stage && cue === "reset") wall.stage = "away";
+      if (isPhoneNews(cue)) wall.askedAt = { ...wall.askedAt, [cue]: this.now() };
     }
-    if (screens || cue === "stop") {
+    if (walls.length || cue === "stop" || cue === "reset") {
       for (const phone of room.phones.values()) this.send(phone.socket, text);
     }
-    return screens;
+    return walls.length;
   }
 
   /** The guestbook was deleted. */
@@ -245,6 +309,15 @@ export class GuestbookRelay {
   }
 
   // ---- internals ----
+
+  /** Phones say what is on the screen they follow, whatever is done at another. False where nothing went. */
+  private tellPhones(wall: WallConnection, message: { type: string; [key: string]: unknown }): boolean {
+    const room = this.rooms.get(wall.eventId);
+    if (!room?.walls.has(wall) || wall.queue || room.screen.followsAnother(wall)) return false;
+    const text = JSON.stringify(message);
+    for (const phone of room.phones.values()) this.send(phone.socket, text);
+    return true;
+  }
 
   private room(eventId: number): Room {
     let room = this.rooms.get(eventId);
@@ -272,6 +345,17 @@ export class GuestbookRelay {
     room.screen.unwatch(phone.socket);
     room.phones.delete(guestId);
     this.phoneCount--;
+  }
+
+  /** Whether this screen may report one more moment it has played. */
+  allowPlayed(conn: WallConnection): boolean {
+    const time = this.now();
+    const full = PLAYED_BURST * PLAYED_REFILL_MS;
+    const { saved, at } = conn.played ?? { saved: full, at: time };
+    const has = Math.min(full, saved + time - at);
+    const allowed = has >= PLAYED_REFILL_MS;
+    conn.played = { saved: allowed ? has - PLAYED_REFILL_MS : has, at: time };
+    return allowed;
   }
 
   private allow(guestId: number): boolean {

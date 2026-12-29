@@ -1,10 +1,26 @@
 import { Request, Router } from "express";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { getUser, route } from "../utils/RequestUtilities.js";
-import { guestbookCreateLimiter } from "../middlewares/RateLimiter.js";
+import {
+  guestbookCreateLimiter,
+  notesCodeRequestLimiter,
+  notesCodeVerifyLimiter,
+  resetNotesCodeRequestCount,
+} from "../middlewares/RateLimiter.js";
+import { JWT_COOKIE } from "../utils/AuthCookieUtilities.js";
+import { UNLOCK_HEADER } from "./Guestbook.constants.js";
+import type { NoteCodes } from "./Guestbook.codes.js";
 import { GuestbookAdminService } from "./GuestbookAdmin.service.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
-import { validateCueBody, validateEventBody, validateExtrasBody, validateIdParam } from "./Guestbook.validator.js";
+import {
+  validateCoupleEmailBody,
+  validateCreateBody,
+  validateCueBody,
+  validateEventBody,
+  validateExtrasBody,
+  validateIdParam,
+  validateUnlockBody,
+} from "./Guestbook.validator.js";
 import {
   GuestbookAdminEventDto,
   GuestbookAdminGuestListDto,
@@ -12,19 +28,36 @@ import {
   GuestbookAdminMessageListDto,
   GuestbookCueDto,
   GuestbookDeletedDto,
+  GuestbookNotesCodeSentDto,
+  GuestbookUnlockDto,
+  GuestbookReplayDto,
+  GuestbookReplayNoteListDto,
   GuestbookUpdatedDto,
 } from "./Guestbook.types.js";
 
 const CSV_CONTENT_TYPE = "text/csv; charset=utf-8";
 const CSV_DISPOSITION = 'attachment; filename="guestbook.csv"';
 
-/** The signed-in user and the guestbook they name; the service checks that it is theirs. */
+/** What an unlock of the secret notes is checked against: this session, and the token it sent. */
+const proof = (req: Request) => {
+  const unlock = req.headers[UNLOCK_HEADER];
+  return {
+    sessionToken: String(req.cookies?.[JWT_COOKIE] ?? ""),
+    unlockToken: typeof unlock === "string" ? unlock : undefined,
+  };
+};
+
+/** The signed-in user and the guestbook they name; the service checks that they may reach it. */
 const ids = (req: Request) => [getUser(req).id, validateIdParam(req.params.id)] as const;
 
-/** Owners: any signed-in user, their own guestbooks only. Mounted at `/guestbook/admin` (JWT + CSRF). */
-export default function createGuestbookAdminController(db: KnexSqlUtilities, relay: GuestbookRelay): Router {
+/** Owners: the creator and the couple of a guestbook. Mounted at `/guestbook/admin` (JWT + CSRF). */
+export default function createGuestbookAdminController(
+  db: KnexSqlUtilities,
+  relay: GuestbookRelay,
+  codes?: NoteCodes,
+): Router {
   const router = Router();
-  const svc = new GuestbookAdminService(db, relay);
+  const svc = new GuestbookAdminService(db, relay, codes);
 
   router.get(
     "/events",
@@ -37,7 +70,7 @@ export default function createGuestbookAdminController(db: KnexSqlUtilities, rel
     "/events",
     guestbookCreateLimiter,
     route("GuestbookAdminController.POST /events", "Failed to create the guestbook", async (req, cr) => {
-      const body = validateEventBody(req.body);
+      const body = validateCreateBody(req.body);
       return cr.ok<GuestbookAdminEventDto>(await svc.create(getUser(req).id, body));
     }),
   );
@@ -62,6 +95,33 @@ export default function createGuestbookAdminController(db: KnexSqlUtilities, rel
     route("GuestbookAdminController.POST /events/:id/delete", "Failed to delete the guestbook", async (req, cr) =>
       cr.ok<GuestbookDeletedDto>(await svc.remove(...ids(req))),
     ),
+  );
+
+  router.post(
+    "/events/:id/couple-email",
+    route("GuestbookAdminController.POST /events/:id/couple-email", "Failed to save the email", async (req, cr) => {
+      const body = validateCoupleEmailBody(req.body);
+      return cr.ok<GuestbookUpdatedDto>(await svc.setCoupleEmail(...ids(req), body, proof(req)));
+    }),
+  );
+
+  router.post(
+    "/events/:id/notes/code",
+    notesCodeRequestLimiter,
+    route("GuestbookAdminController.POST /events/:id/notes/code", "Failed to send the code", async (req, cr) =>
+      cr.ok<GuestbookNotesCodeSentDto>(await svc.sendNotesCode(...ids(req), proof(req))),
+    ),
+  );
+
+  router.post(
+    "/events/:id/notes/unlock",
+    notesCodeVerifyLimiter,
+    route("GuestbookAdminController.POST /events/:id/notes/unlock", "Failed to check the code", async (req, cr) => {
+      const { code } = validateUnlockBody(req.body);
+      const unlocked = await svc.unlockNotes(...ids(req), code, proof(req));
+      resetNotesCodeRequestCount(getUser(req).id);
+      return cr.ok<GuestbookUnlockDto>(unlocked);
+    }),
   );
 
   router.post(
@@ -117,7 +177,7 @@ export default function createGuestbookAdminController(db: KnexSqlUtilities, rel
   router.get(
     "/events/:id/messages",
     route("GuestbookAdminController.GET /events/:id/messages", "Failed to load messages", async (req, cr) =>
-      cr.ok<GuestbookAdminMessageListDto>(await svc.listMessages(...ids(req))),
+      cr.ok<GuestbookAdminMessageListDto>(await svc.listMessages(...ids(req), proof(req))),
     ),
   );
 
@@ -147,9 +207,23 @@ export default function createGuestbookAdminController(db: KnexSqlUtilities, rel
   );
 
   router.get(
+    "/events/:id/replay",
+    route("GuestbookAdminController.GET /events/:id/replay", "Failed to load the day", async (req, cr) =>
+      cr.ok<GuestbookReplayDto>(await svc.replay(...ids(req))),
+    ),
+  );
+
+  router.get(
+    "/events/:id/replay/notes",
+    route("GuestbookAdminController.GET /events/:id/replay/notes", "Failed to load the notes", async (req, cr) =>
+      cr.ok<GuestbookReplayNoteListDto>(await svc.replayNotes(...ids(req), proof(req))),
+    ),
+  );
+
+  router.get(
     "/events/:id/export",
     route("GuestbookAdminController.GET /events/:id/export", "Failed to export messages", async (req, _cr, res) => {
-      const csv = await svc.exportCsv(...ids(req));
+      const csv = await svc.exportCsv(...ids(req), proof(req));
       res.setHeader("Content-Type", CSV_CONTENT_TYPE);
       res.setHeader("Content-Disposition", CSV_DISPOSITION);
       res.setHeader("Cache-Control", "no-store");

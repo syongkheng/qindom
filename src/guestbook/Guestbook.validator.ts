@@ -4,9 +4,12 @@ import {
   AVATAR_COLOURS,
   AVATAR_PARTS,
   COLOUR_PATTERN,
+  COUPLE_EMAIL_MAX_LENGTH,
   MAX_EXTRAS,
   MAX_GUESTS_TOTAL,
+  MAX_PLAYED_AGO_MS,
   MAX_TABLE_COUNT,
+  MAX_WISHES,
   NICKNAME_MAX_LENGTH,
   PRIVATE_TEXT_MAX_LENGTH,
   PUBLIC_TEXT_MAX_LENGTH,
@@ -18,10 +21,16 @@ import {
   SCENE_MAX_VERSION,
   SCENE_MIN_SIZE,
   TITLE_MAX_LENGTH,
+  WISH_EN_MAX_LENGTH,
+  WISH_ID_PATTERN,
+  WISH_ZH_MAX_LENGTH,
 } from "./Guestbook.constants.js";
 import {
   GuestbookAvatar,
   GuestbookAvatarBody,
+  GuestbookCoupleEmailBody,
+  GuestbookCreateBody,
+  GuestbookUnlockBody,
   GuestbookCueBody,
   GUESTBOOK_CUES,
   GuestbookCue,
@@ -30,7 +39,15 @@ import {
   GuestbookJoinBody,
   GuestbookMessageBody,
   GuestbookMoment,
+  GuestbookStage,
+  GUESTBOOK_PLAYED,
+  GUESTBOOK_STAGES,
+  isGuestbookMoment,
+  GuestbookPlayed,
+  GuestbookWish,
+  PlayedReport,
   SceneFrame,
+  SceneStage,
   SceneMoment,
   SceneNote,
   ScenePosition,
@@ -114,6 +131,28 @@ export function validateMessageBody(body: Record<string, unknown> = {}): Guestbo
   return { publicText, privateText };
 }
 
+/** A ready-made choice is its id alone; the owner's own needs words in at least one language. */
+function validateWish(value: unknown): GuestbookWish {
+  if (!value || typeof value !== "object") throw new Exceptions.InvalidRequest("wishes", "format");
+  const { id, icon, en, zh } = value as Record<string, unknown>;
+  if (id !== undefined) {
+    V.regex(id, WISH_ID_PATTERN, "wishes");
+    return { id: id as string };
+  }
+  V.regex(icon, WISH_ID_PATTERN, "wishes");
+  const english = textField(en, "wishes", WISH_EN_MAX_LENGTH);
+  const chinese = textField(zh, "wishes", WISH_ZH_MAX_LENGTH);
+  if (!english && !chinese) throw new Exceptions.InvalidRequest("wishes", "mandatory");
+  return { icon: icon as string, ...(english && { en: english }), ...(chinese && { zh: chinese }) };
+}
+
+function validateWishes(value: unknown): GuestbookWish[] | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || !value.length) throw new Exceptions.InvalidRequest("wishes", "format");
+  if (value.length > MAX_WISHES) throw new Exceptions.InvalidRequest("wishes", "limit");
+  return value.map(validateWish);
+}
+
 export function validateEventBody(body: Record<string, unknown> = {}): GuestbookEventBody {
   const event: GuestbookEventBody = {};
   if (body.title !== undefined) event.title = requiredField(body.title, "title", TITLE_MAX_LENGTH);
@@ -125,7 +164,35 @@ export function validateEventBody(body: Record<string, unknown> = {}): Guestbook
     V.boolean(body[key], key);
     event[key] = body[key] as boolean;
   }
+  if (body.wishes !== undefined) event.wishes = validateWishes(body.wishes);
   return event;
+}
+
+/** Lower case, as accounts keep theirs, so the two compare. */
+function coupleEmail(value: unknown): string {
+  const email = typeof value === "string" ? value.trim() : value;
+  V.requiredEmail(email, "coupleEmail");
+  return V.requiredText(email, "coupleEmail", COUPLE_EMAIL_MAX_LENGTH).toLowerCase();
+}
+
+export function validateCreateBody(body: Record<string, unknown> = {}): GuestbookCreateBody {
+  const isCouple = body.isCouple ?? false;
+  V.boolean(isCouple, "isCouple");
+  return {
+    ...validateEventBody(body),
+    consentVersion: body.consentVersion,
+    isCouple: isCouple as boolean,
+    ...(!isCouple && { coupleEmail: coupleEmail(body.coupleEmail) }),
+  };
+}
+
+export function validateCoupleEmailBody(body: Record<string, unknown> = {}): GuestbookCoupleEmailBody {
+  return { coupleEmail: coupleEmail(body.coupleEmail) };
+}
+
+export function validateUnlockBody(body: Record<string, unknown> = {}): GuestbookUnlockBody {
+  V.regex(body.code, /^\d{6}$/, "code");
+  return { code: body.code as string };
 }
 
 export function validateCueBody(body: Record<string, unknown> = {}): GuestbookCueBody {
@@ -169,8 +236,7 @@ const isPosition = (value: unknown): boolean =>
   isInteger(value[2], 0, SCENE_MAX_COORDINATE) &&
   value.slice(3).every((ms) => isNumber(ms, 0, SCENE_MAX_REMAINING_MS));
 
-const isMomentName = (value: unknown): value is GuestbookMoment | "" =>
-  value === "" || (value !== "lights" && value !== "stop" && GUESTBOOK_CUES.includes(value as GuestbookCue));
+const isMomentName = (value: unknown): value is GuestbookMoment | "" => value === "" || isGuestbookMoment(value);
 
 const isMoment = (value: unknown): value is SceneMoment =>
   isTuple(value, 3) &&
@@ -181,6 +247,13 @@ const isMoment = (value: unknown): value is SceneMoment =>
 const isNote = (value: unknown): boolean =>
   isTuple(value, 3) && isId(value[0]) && isFlag(value[1]) && isNumber(value[2], 0, SCENE_MAX_REMAINING_MS);
 
+/** A wall's word on where its couple are; null when it is no such thing. */
+export const parseStage = (value: unknown): GuestbookStage | null =>
+  GUESTBOOK_STAGES.includes(value as GuestbookStage) ? (value as GuestbookStage) : null;
+
+const isSceneStage = (value: unknown): value is SceneStage =>
+  isTuple(value, 2) && !!parseStage(value[0]) && isListOf<number>(value[1], MAX_GUESTS_TOTAL + MAX_EXTRAS, isId);
+
 const isSize = (value: unknown): value is [number, number] =>
   isTuple(value, 2) && value.every((side) => isNumber(side, SCENE_MIN_SIZE, SCENE_MAX_SIZE));
 
@@ -189,7 +262,7 @@ const isSize = (value: unknown): value is [number, number] =>
  * ids are of this guestbook is checked against the cache (Guestbook.screen.ts).
  */
 export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | null {
-  const { v, full, off, size, p, moment, evening, notes } = message;
+  const { v, full, off, size, p, moment, evening, notes, stage } = message;
   if (!isInteger(v, 1, SCENE_MAX_VERSION)) return null;
   for (const flag of [full, off, evening]) if (flag !== undefined && typeof flag !== "boolean") return null;
   const frame: SceneFrame = { v: v as number, full: full === true };
@@ -208,10 +281,25 @@ export function parseSceneFrame(message: Record<string, unknown>): SceneFrame | 
     frame.moment = moment;
   }
   if (evening !== undefined) frame.evening = evening as boolean;
+  if (stage !== undefined) {
+    if (!isSceneStage(stage)) return null;
+    frame.stage = stage;
+  }
   if (notes !== undefined) {
     if (!isListOf<SceneNote>(notes, SCENE_MAX_NOTES, isNote)) return null;
     frame.notes = notes;
   }
   // a full picture cannot be drawn without knowing the screen it was laid out on
   return frame.full && !frame.size ? null : frame;
+}
+
+/** A wall's `played` message; null when anything in it is wrong, as with `scene`. */
+export function parsePlayedReport(message: Record<string, unknown>): PlayedReport | null {
+  const { cue, catcher = 0, ago = 0, id } = message;
+  if (!GUESTBOOK_PLAYED.includes(cue as GuestbookPlayed)) return null;
+  if (catcher !== 0 && !isId(catcher)) return null;
+  if (!isNumber(ago, 0, MAX_PLAYED_AGO_MS)) return null;
+  if (id !== undefined && !isId(id)) return null;
+  const played = { cue: cue as GuestbookPlayed, catcherId: (catcher as number) || null, agoMs: ago as number };
+  return id === undefined ? played : { ...played, id: id as number };
 }

@@ -20,6 +20,9 @@ throw new Exceptions.NotFound("No log entries found for that Request ID");
 | `InvalidStepUpCode` / `StepUpNoEmail`                        | 400       | `invalid_step_up_code` / `step_up_no_email`           | yes                |
 | `StepUpCooldown` / `StepUpSendFailed`                        | 429 / 502 | `step_up_cooldown` / `step_up_send_failed`            | yes                |
 | `GuestbookClosed`                                            | 403       | `guestbook_closed`                                    |                    |
+| `NoVerifiedEmail`                                            | 400       | `no_verified_email`                                   |                    |
+| `NotesLocked`                                                | 403       | `notes_locked`                                        |                    |
+| `NotesUnavailable`                                           | 503       | `notes_unavailable`                                   |                    |
 | `EmailNotVerified`                                           | 403       | `email_not_verified`                                  |                    |
 | `NotFound(message?)`                                         | 404       | `entity_not_found`                                    | yes                |
 | `EmailAlreadyRegistered`                                     | 409       | `email_already_registered`                            |                    |

@@ -322,8 +322,35 @@ export const guestbookAdminUserLimiter = limiter({
 export const guestbookCreateLimiter = limiter({
   windowMs: Time.HOUR_MS,
   limit: 10,
+  // a form sent back to be corrected makes no row
+  skipFailedRequests: true,
   keyGenerator: (req: Request) => `guestbook-create-user:${req.user?.id ?? "none"}`,
   message: "Too many new guestbooks. Please try again later.",
+});
+
+const notesCodeKey = (userId: number | undefined) => `guestbook-notes-code-user:${userId ?? "none"}`;
+
+/** Codes for a guestbook's secret notes, per account: only codes that were sent and never used count. */
+export const notesCodeRequestLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 3,
+  skipFailedRequests: true,
+  keyGenerator: (req: Request) => notesCodeKey(req.user?.id),
+  message: "Too many codes requested. Please try again in 15 minutes.",
+});
+
+/** A code was used, so nobody is guessing or flooding the inbox: start the count again. */
+export function resetNotesCodeRequestCount(userId: number): void {
+  notesCodeRequestLimiter.resetKey(notesCodeKey(userId));
+}
+
+/** …and checking them: only failures count. */
+export const notesCodeVerifyLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req: Request) => `guestbook-notes-verify-user:${req.user?.id ?? "none"}`,
+  message: "Too many incorrect codes. Please try again in 15 minutes.",
 });
 
 // ── Raw WebSocket upgrades ───────────────────────────────────────────────────
