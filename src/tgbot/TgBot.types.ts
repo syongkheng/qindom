@@ -8,8 +8,8 @@ export type WhitelistRemovedStatus = typeof WHITELIST_REMOVED_STATUS;
 
 // ── /img/admin/* (tb_telegram_admin) ──
 
+/** Named by the Telegram user id: the table's auto-increment id is never sent out. */
 export interface TgAdminDto {
-  id: number;
   telegramUserId: number;
   addedAt: number;
   /** Gets crash alerts, contact-form messages and wedding visit notices (once they have sent /start). */

@@ -6,7 +6,7 @@ import { Time } from "../constants/Time.js";
 import { TgAdminDto, WHITELIST_REMOVED_STATUS } from "./TgBot.types.js";
 
 const TELEGRAM_ADMIN_TABLE = "tb_telegram_admin";
-const ADMIN_COLUMNS = ["id", "telegram_user_id", "added_dt", "receives_alerts"] as const;
+const ADMIN_COLUMNS = ["telegram_user_id", "added_dt", "receives_alerts"] as const;
 const ADMIN_NOT_FOUND = "Admin not found";
 /** `tb_telegram_admin.receives_alerts`. */
 const TICKED = 1;
@@ -17,7 +17,6 @@ type TgAdminRow = Pick<ITB_TELEGRAM_ADMIN, (typeof ADMIN_COLUMNS)[number]>;
 
 export function toTgAdminDto(row: TgAdminRow): TgAdminDto {
   return {
-    id: row.id!,
     telegramUserId: row.telegram_user_id,
     addedAt: row.added_dt,
     receivesAlerts: !!row.receives_alerts,
