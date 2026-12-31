@@ -434,6 +434,34 @@ describe("POST /auth/account/delete: success", () => {
     assert.equal(JSON.stringify([theirs, user(other.id)]), theirsBefore);
   });
 
+  test("a lapsed sign-up under a mistyped email is found by its username, exactly", async () => {
+    const owner = await seedUser({ username: "typo" });
+    const lapsed = { username: "typo", email_verified: 0, record_status: "D" };
+    const mistyped = await seedUser({ ...lapsed, email: "tpyo@example.com" });
+    // matches both ways: written once
+    const both = await seedUser({ ...lapsed, email: "typo@example.com", external_id: null });
+    const otherCase = await seedUser({ ...lapsed, username: "Typo", email: "other@example.com" });
+    const accented = await seedUser({ ...lapsed, username: "typó", email: "accent@example.com" });
+    const elsewhere = await seedUser({ ...lapsed, system: "xyz", email: "else@example.com" });
+    const former = await seedUser({ ...lapsed, email_verified: 1, email: "former@example.com" });
+    const kept = JSON.stringify([otherCase, accented, elsewhere, former]);
+    let made = 0;
+    await new AccountDeletionService(db as never, {}, { generateId: () => `Made000${++made}` }).delete(owner.id, {
+      password: PASSWORD,
+    });
+
+    const now = user(owner.id).username.split("_")[1];
+    for (const row of [mistyped, both]) {
+      const placeholder = `!deleted_${now}_${user(row.id).external_id}`;
+      assert.deepEqual(
+        [user(row.id).username, user(row.id).email, user(row.id).username_system, user(row.id).password],
+        [placeholder, placeholder, `${placeholder}_fnd`, DELETED_PASSWORD],
+      );
+    }
+    assert.equal(made, 1);
+    assert.equal(JSON.stringify([otherCase, accented, elsewhere, former]), kept);
+  });
+
   test("lapsed sign-ups with the same email are anonymised too, each under its own external id", async () => {
     const owner = await seedUser({ username: "lapsed" });
     const stale = await seedUser({ username: "older", email: "lapsed@example.com", record_status: "D" });
@@ -786,6 +814,7 @@ describe("the statements, through the real query builder", () => {
       system: SYSTEM,
       roles: "[]",
       created_dt: 1000,
+      username_system: "Real_fnd",
     };
     const answer = (sql: string): unknown[] => {
       if (sql.includes("for update")) return [account];

@@ -9,8 +9,8 @@ export function deletedPlaceholder(now: number, externalId: string): string {
 }
 
 /**
- * Whether the database could read `value` as a placeholder: its collation ignores case, accents and
- * invisible characters, and NFKD folds the full-width look-alikes.
+ * Whether `value` reads like a placeholder, ignoring case, accents, invisible characters and full-width
+ * forms: an approximation of what the column collation treats as equal, not the same rules.
  */
 export function isReservedForDeleted(value: string): boolean {
   return value

@@ -36,6 +36,7 @@ const DELETION_COLUMNS = [
   "system",
   "roles",
   "created_dt",
+  "username_system",
 ] as const;
 
 type DeletionUser = Pick<ITB_AA_AUTH_USER, (typeof DELETION_COLUMNS)[number]>;
@@ -170,18 +171,24 @@ export class AccountDeletionService {
   }
 
   /**
-   * Sign-ups for the same email that lapsed unverified are soft-deleted rows still holding it. The one
-   * place a soft-deleted user row is written (CODING_STYLE §7): each keeps its own external id.
+   * Sign-ups that lapsed unverified are soft-deleted rows still holding what was typed: found by the same
+   * email, or by the same username (a mistyped email). The one place a soft-deleted user row is written
+   * (CODING_STYLE §7): each keeps its own external id.
    */
   private async anonymiseLapsedSignUps(tx: KnexSqlUtilities, user: DeletionUser, now: number): Promise<void> {
-    if (!user.email) return;
-    const email = user.email.toLowerCase();
-    const rows = await tx.find<ITB_AA_AUTH_USER>(
-      AA_AUTH_USER_TABLE,
-      { email: user.email, system: user.system, record_status: RecordStatus.DELETED },
-      { columns: ["id", "external_id", "email", "system"] },
+    const columns = ["id", "external_id", "email", "system", "username_system"];
+    const lapsed = (where: Partial<ITB_AA_AUTH_USER>) =>
+      tx.find<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, { ...where, record_status: RecordStatus.DELETED }, { columns });
+    // the collation also matches accents and the like: both are compared again here
+    const email = user.email?.toLowerCase();
+    const sameEmail = email
+      ? (await lapsed({ email: user.email, system: user.system })).filter((row) => row.email?.toLowerCase() === email)
+      : [];
+    const sameName = (await lapsed({ username_system: user.username_system, email_verified: 0 })).filter(
+      (row) => row.username_system === user.username_system,
     );
-    for (const row of rows.filter((r) => r.email?.toLowerCase() === email)) {
+    const rows = new Map([...sameEmail, ...sameName].map((row) => [row.id, row]));
+    for (const row of rows.values()) {
       await this.anonymiseUser(tx, row, row.external_id ?? this.generateId(), now);
     }
   }
