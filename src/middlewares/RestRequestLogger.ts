@@ -74,8 +74,9 @@ export const RestRequestLogger = function (req: Request, res: Response, next: Ne
     }
   };
   res.on("finish", () => log(false));
+  // Also after every `finish`, where `log` does nothing. Never skip on `writableFinished`: a response ended
+  // on an already dead socket (a client that left mid-upload) reads as finished, yet gets no `finish`.
   res.on("close", () => {
-    if (res.writableFinished) return; // `finish` has it
     if (res.writableEnded) return log(true);
     whenAnswered(res, () => log(true));
   });

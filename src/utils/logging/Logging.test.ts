@@ -7,6 +7,7 @@ import { hideLibraryFrames } from "./StackFrames.js";
 import { ABORT_ANSWER_WAIT_MS, RestRequestLogger } from "../../middlewares/RestRequestLogger.js";
 import { ControllerResponse } from "../../models/responses/ControllerResponse.js";
 import express from "express";
+import { setTimeout as sleep } from "node:timers/promises";
 import { describeError } from "./ErrorDetail.js";
 import { requestSource } from "./RequestSource.js";
 import { REDACTED } from "./LogSanitizer.js";
@@ -375,6 +376,63 @@ describe("request lines through the app", () => {
     const known = await send("/connectivity", { headers });
     assert.equal(known.res.status, 429);
     assert.equal(known.records.length, 1);
+  });
+
+  // body-parser and ErrorHandler answer on the dead socket before it closes, and no `finish` follows
+  test("a client that leaves mid-upload is logged once", async () => {
+    const json = "application/json";
+    const cases: [name: string, type: string, headers: Record<string, string>, sent: string][] = [
+      ["a declared length", json, { "Content-Length": "100" }, '{"username":"'],
+      ["chunked", json, { "Transfer-Encoding": "chunked" }, '{"username":"'],
+      ["a form", "application/x-www-form-urlencoded", { "Content-Length": "100" }, "username="],
+      ["no body at all", json, { "Content-Length": "100" }, ""],
+    ];
+    for (const [name, type, headers, sent] of cases) {
+      records.length = 0;
+      const printed = await capture(async () => {
+        const arrived = new Promise((resolve) => server.once("request", resolve));
+        const req = http.request(`${base}/auth/login`, {
+          method: "POST",
+          agent: false,
+          headers: { "User-Agent": "t", "X-Real-IP": "7.7.7.7", "Content-Type": type, ...headers },
+        });
+        req.on("error", () => {});
+        req.flushHeaders();
+        if (sent) req.write(sent);
+        await arrived;
+        await sleep(30); // the body parser is now waiting for the rest
+        req.destroy();
+        await sleep(100);
+      });
+      const lines = [...printed.out, ...printed.err];
+      assert.equal(lines.length, 1, `${name}: ${lines.join("\n")}`);
+      assert.match(lines[0], /^ WARN 400 POST \/auth\/login .* \| client_aborted: request\.aborted/, name);
+      assert.equal(records.length, 1, name);
+      assert.deepEqual([records[0].status, records[0].errorCode], [400, "request.aborted"], name);
+    }
+  });
+
+  // `finish` and `close` both fire for these
+  test("a request that is answered is logged exactly once, after its connection closes too", async () => {
+    const headers = { "User-Agent": "t", "X-Real-IP": "7.7.7.8", Connection: "close" };
+    for (const [method, path, body] of [
+      ["GET", "/nope"],
+      ["HEAD", "/nope"],
+      ["POST", "/auth/login", "{"],
+    ]) {
+      const printed = await capture(async () => {
+        const res = await fetch(`${base}${path}`, {
+          method,
+          body,
+          headers: { ...headers, "Content-Type": "application/json" },
+        });
+        await res.arrayBuffer();
+        await sleep(50);
+      });
+      const lines = [...printed.out, ...printed.err];
+      assert.equal(lines.length, 1, `${method} ${path}: ${lines.join("\n")}`);
+      assert.doesNotMatch(lines[0], /client_aborted/);
+    }
   });
 
   test("a successful preflight leaves nothing", async () => {
