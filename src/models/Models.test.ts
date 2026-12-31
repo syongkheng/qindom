@@ -18,6 +18,9 @@ import * as tgImageOwnerMigration from "../migrations/20261126000200_add_created
 import * as stripPphsMigration from "../migrations/20261126000300_strip_pphs_roles.js";
 import * as analyticsReadKeyMigration from "../migrations/20261125000000_add_analytics_read_key.js";
 import * as dropUserActivityMigration from "../migrations/20261202000000_drop_analytic_user_activity.js";
+import * as createLogSubscriptionMigration from "../migrations/20260922000000_create_telegram_log_subscription.js";
+import * as dropLogSubscriptionMigration from "../migrations/20261231000000_drop_telegram_log_subscription.js";
+import * as receivesAlertsMigration from "../migrations/20261231000100_add_telegram_admin_receives_alerts.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DATABASES_DIR = join(HERE, "databases");
@@ -187,6 +190,31 @@ describe("migration 20261126000100_drop_hdb_pphs_tables", () => {
   });
 });
 
+describe("migration 20261231000000_drop_telegram_log_subscription", () => {
+  test("up drops the table; down recreates it as the original create migration did", async () => {
+    const up = recordingKnex();
+    await dropLogSubscriptionMigration.up(up.knex);
+    assert.deepEqual(up.sql(), ["DROP TABLE IF EXISTS tb_telegram_log_subscription"]);
+    const down = recordingKnex();
+    await dropLogSubscriptionMigration.down(down.knex);
+    const create = recordingKnex();
+    await createLogSubscriptionMigration.up(create.knex);
+    assert.deepEqual(down.sql(), create.sql());
+  });
+});
+
+describe("migration 20261231000100_add_telegram_admin_receives_alerts", () => {
+  test("adds the column unticked, then ticks the admins who are active today", async () => {
+    const up = recordingKnex();
+    await receivesAlertsMigration.up(up.knex);
+    assert.deepEqual(up.sql(), [
+      "ALTER TABLE tb_telegram_admin ADD COLUMN receives_alerts BOOLEAN NOT NULL DEFAULT FALSE",
+      "UPDATE tb_telegram_admin SET receives_alerts = TRUE WHERE record_status = ?",
+    ]);
+    assert.deepEqual(up.raw[1].bindings, ["A"]);
+  });
+});
+
 describe("migration 20261126000200_add_created_by_id_to_tg_image", () => {
   test("up adds a nullable created_by_id with an index; down removes both", async () => {
     const up = recordingKnex();
@@ -335,6 +363,10 @@ describe("ControllerResponse via route()", () => {
     });
 
     const app = express();
+    app.use((_req, res, next) => {
+      res.on("finish", () => errors.push(res.locals.errorDetail ?? ""));
+      next();
+    });
     app.use((req, _res, next) => {
       const roles = req.headers["x-test-roles"];
       if (typeof roles === "string") {
@@ -374,7 +406,7 @@ describe("ControllerResponse via route()", () => {
     assert.equal(json.data.message, "Nothing here");
   });
 
-  test("untyped error → 500 Ko with the fallback (non-prd) and the cause in the error log", async () => {
+  test("untyped error → 500 Ko with the fallback (non-prd) and the cause kept for the request log", async () => {
     const { status, json } = await get("/boom");
     assert.equal(status, 500);
     assert.deepEqual(json, { code: 500, status: ResponseStatus.KO, data: "Failed to boom" });

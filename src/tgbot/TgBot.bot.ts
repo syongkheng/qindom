@@ -13,7 +13,7 @@ type CommandHandler = (msg: Message) => Promise<void>;
 
 /**
  * The admin bot (polling). A whitelisted admin's (`tb_telegram_admin`) `/start` in a private chat
- * stores the chat id that log alerts and contact-form messages go to. Not started without a token.
+ * stores the chat id the server's messages are sent to, once that admin is ticked. Not started without a token.
  */
 export async function initTgBot(db: KnexSqlUtilities): Promise<void> {
   const token = getTelegramBotToken();
@@ -40,7 +40,7 @@ export async function initTgBot(db: KnexSqlUtilities): Promise<void> {
       await bot.sendMessage(
         chatId,
         "⛔ You don't have access to this bot.\n\n" +
-          `If you should have access (e.g. to receive Telegram log alerts), contact ${CONTACT_EMAIL} ` +
+          `If you should have access (e.g. to receive server alerts), contact ${CONTACT_EMAIL} ` +
           `and include your Telegram user ID: ${fromId}`,
       );
       return;
@@ -50,8 +50,8 @@ export async function initTgBot(db: KnexSqlUtilities): Promise<void> {
     }
     await bot.sendMessage(
       chatId,
-      "👋 Welcome, admin! You're now set up to receive Telegram log alerts for all backend " +
-        `modules by default — contact ${CONTACT_EMAIL} to fine-tune which modules alert you.\n\n${ADMIN_MENU}`,
+      "👋 Welcome, admin! Your chat is connected.\n\nCrash alerts, contact-form messages and wedding page " +
+        `visits are sent to admins ticked on the admin page.\n\n${ADMIN_MENU}`,
     );
   });
 

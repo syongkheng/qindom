@@ -110,7 +110,7 @@ export class AdminStepUpService {
       await MailerUtilities.sendMail(adminStepUpCodeMail(user.email, code, STEP_UP_CODE_TTL_MINUTES));
     } catch (error) {
       logger.error("AdminStepUpService.requestCode", `Failed to send the code to user ${userId}: ${toMessage(error)}`);
-      throw new Exceptions.StepUpSendFailed();
+      throw Object.assign(new Exceptions.StepUpSendFailed(), { cause: error });
     }
   }
 }

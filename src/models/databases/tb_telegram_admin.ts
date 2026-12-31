@@ -6,5 +6,7 @@ export interface ITB_TELEGRAM_ADMIN {
   telegram_user_id: number;
   telegram_chat_id?: number | null;
   added_dt: number;
+  /** 1 = gets the server's Telegram messages. New admins don't. */
+  receives_alerts?: number;
   record_status: RecordStatus | WhitelistRemovedStatus; // "I" = removed admin (legacy value)
 }

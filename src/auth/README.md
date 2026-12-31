@@ -67,22 +67,21 @@ Every route: `MandatoryTokenFilter` → `adminLimiter` (the request-log reads: `
 | POST   | `/admin/step-up/verify`                                | `{ code }` (6 digits)                                 | `{ token, expiresAt }`, never cached                                                                                | 400 `invalid_step_up_code` / `code_expired` / `invalid_request_code`; 429 `max_verify_attempts` / `too_many_requests`                                            |
 | GET    | `/admin/users`                                         |                                                       | `[{ id, username, email, system, roles, state, lastLoggedInDt, createdDt }]` (oldest first; never passwords/tokens) |                                                                                                                                                                  |
 | POST   | `/admin/users/:id/roles`                               | `{ roles: string[] }` (each `MODULE_R1-5` or `admin`) | `{ updated: true }`                                                                                                 | 400 `invalid_request_id` / `invalid_request_roles`; 403 `forbidden_access` (removing your own `SYSTEM_R5`); 404 `entity_not_found` (no active user with that id) |
-| GET    | `/admin/telegram-log-subscriptions`                    |                                                       | `{ modules, chats }` matrix                                                                                         |                                                                                                                                                                  |
-| POST   | `/admin/telegram-log-subscriptions/:chatId/:moduleKey` | `{ enabled: boolean }`                                | refreshed matrix                                                                                                    | 400 `invalid_request_moduleKey` / `invalid_request_chatId` / `invalid_request_enabled`                                                                           |
 | GET    | `/admin/request-logs`                                  | query, see below                                      | `{ items, nextCursor }` (newest first)                                                                              | 400 `invalid_request_<param>`; 429 (`requestLogLimiter`)                                                                                                         |
 | GET    | `/admin/request-logs/summary`                          |                                                       | `{ days: [{ date, total, clientErrors, serverErrors }] }` (newest first)                                            | 429                                                                                                                                                              |
 
 ### Request-log search
 
-`utils/logging/RequestLogStore.ts` keeps one line per finished request for 7 days: `{ t, id, method, path, status, errorCode, ms, ip, userId?, error? }`. `error` is the sanitised 4xx message or 500 stack; bodies, query strings and headers are never kept. It starts empty: there is nothing from before it was deployed.
+`utils/logging/RequestLogStore.ts` keeps one line per finished request for 7 days: `{ t, id, method, path, status, errorCode, ms, ip, source?, userId?, error? }`. `error` is the sanitised 4xx message or 5xx stack and causes; bodies, query strings and headers are never kept. It starts empty: there is nothing from before it was deployed.
 
-Both reads answer with `Cache-Control: no-store`, don't alert Telegram when they succeed and are not written into the log.
+Both reads answer with `Cache-Control: no-store` and are not written into the log. Unknown paths aren't stored either.
 
 | Query    | Meaning                                                                           |
 | -------- | --------------------------------------------------------------------------------- |
-| `q`      | case-insensitive part of the id, path, error code, error or IP (≤ 200 characters) |
+| `q`      | case-insensitive part of the id, path, source, error code, error or IP (≤ 200)    |
 | `path`   | case-insensitive part of the path                                                 |
 | `method` | `GET`, `POST`, …                                                                  |
+| `source` | the whole source label, case-insensitive (`main`, `budget`, `shortcut`, …)        |
 | `status` | `errors` (default, 4xx + 5xx), `4xx`, `5xx`, `all`                                |
 | `date`   | `YYYY-MM-DD` in Singapore time; absent = every day kept                           |
 | `cursor` | `nextCursor` of the previous page                                                 |
@@ -92,4 +91,4 @@ Both reads answer with `Cache-Control: no-store`, don't alert Telegram when they
 
 `AdminStepUp.test.ts`: the real app over a fake user table: every OWNER route refuses a request without the step-up token, which tokens are refused, and the code flow with its limits.
 
-`Auth.test.ts`: in-process HTTP for every route (real controller, limiters and `MandatoryTokenFilter`; fake DB, stubbed mail and Telegram service) pinning the security behaviour above, plus validator, helper, mapper, mail-builder and service unit tests (dev bypass on/off via the injected `devOtpBypass`), and the pure `stripRoles` of migration `20261126000300_strip_pphs_roles` (P1).
+`Auth.test.ts`: in-process HTTP for every route (real controller, limiters and `MandatoryTokenFilter`; fake DB, stubbed mail and log search) pinning the security behaviour above, plus validator, helper, mapper, mail-builder and service unit tests (dev bypass on/off via the injected `devOtpBypass`), and the pure `stripRoles` of migration `20261126000300_strip_pphs_roles` (P1).

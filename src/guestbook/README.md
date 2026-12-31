@@ -33,4 +33,4 @@ Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = creator, `coupl
 - Ownership: never read or write an event, guest or message by id alone; reach the event through `access` (creator or couple), then scope by that event.
 - Room state and the join/message/creation locks are in memory: keep the API a single PM2 process.
 - No `/guestbook` path is under the global rate limiter: guests have venue-sized limits, owners have `mw.guestbookAdmin`, so other traffic on the venue's Wi-Fi can't block pause or hide.
-- Public paths (`isGuestbookPublicPath`) are only alerted to Telegram on 5xx, and every guestbook path takes bodies up to `GUESTBOOK_BODY_LIMIT`.
+- Every guestbook path takes bodies up to `GUESTBOOK_BODY_LIMIT`.

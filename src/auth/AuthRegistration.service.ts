@@ -9,7 +9,6 @@ import { IS_DEV } from "../config/env.js";
 import { MailerUtilities } from "../utils/MailerUtilities.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
-import { maskEmail } from "../utils/logging/LogSanitizer.js";
 import { AA_AUTH_USER_TABLE, AuthSessionService, BCRYPT_SALT_ROUNDS, SESSION_COLUMNS } from "./AuthSession.service.js";
 import { verificationCodeMail } from "./Auth.emailTemplate.js";
 import {
@@ -150,11 +149,8 @@ export class AuthRegistrationService {
       });
       await MailerUtilities.sendMail(verificationCodeMail(email, username, code, OTP_TTL_MINUTES));
     } catch (error) {
-      logger.error(
-        "AuthRegistrationService.register",
-        `Registration failed for ${maskEmail(email)}: ${toMessage(error)}`,
-      );
-      throw new Exceptions.Registration();
+      logger.error("AuthRegistrationService.register", `Registration failed: ${toMessage(error)}`);
+      throw Object.assign(new Exceptions.Registration(), { cause: error });
     }
 
     return { requiresVerification: true, email };
@@ -181,7 +177,7 @@ export class AuthRegistrationService {
 
     const attempts = user.verify_attempts ?? 0;
     if (attempts >= MAX_VERIFY_ATTEMPTS) {
-      logger.warn("AuthRegistrationService.verifyEmail", `Max attempts exceeded for ${maskEmail(email)}`);
+      logger.warn("AuthRegistrationService.verifyEmail", `Max attempts exceeded for user ${user.id}`);
       throw new Exceptions.MaxVerifyAttempts();
     }
 

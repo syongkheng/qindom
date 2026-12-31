@@ -45,11 +45,10 @@ const db = new KnexSqlUtilities(knexInstance);
 export async function initializeDatabase(): Promise<KnexSqlUtilities> {
   try {
     // The same function knex uses for the first connection, so the log shows the values actually used.
-    const { host, database, user } = readDbConnection();
+    const { host, database } = readDbConnection();
     logger.info(LOG_TAG, "Attempting to connect to database...");
     logger.info(LOG_TAG, `   Host: ${host}`);
     logger.info(LOG_TAG, `   Database: ${database}`);
-    logger.info(LOG_TAG, `   User: ${user}`);
 
     await db.raw(CONNECTION_TEST_SQL);
     logger.info(LOG_TAG, "Database connection established");

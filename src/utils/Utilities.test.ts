@@ -30,7 +30,7 @@ describe("toDecimalNumber", () => {
   });
 
   test("garbage → null with one PM2 warning naming the field (never NaN, never a string)", (t) => {
-    const warn = t.mock.method(console, "warn", () => {});
+    const warn = t.mock.method(console, "log", () => {});
     for (const garbage of ["", " ", "abc", "12,50", "1e3", "0x10", " 12.5", "12.", NaN, Infinity]) {
       assert.equal(toDecimalNumber(garbage, "amount"), null, String(garbage));
     }

@@ -18,8 +18,8 @@ function simulateUnhandledFailure(): never {
 }
 
 /**
- * Test-only endpoint for exercising the response/logging pipeline (log line,
- * Telegram alert). Open in dev; in prd it's mounted behind
+ * Test-only endpoint for exercising the response/logging pipeline (log line and
+ * request log). Open in dev; in prd it's mounted behind
  * MandatoryTokenFilter (see app.ts) and limited to the OWNER with the step-up.
  */
 export default function createDebugController(isPrd = IS_PRD): Router {

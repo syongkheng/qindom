@@ -113,9 +113,9 @@ describe("sanitizePath", () => {
 describe("logger (PM2 lines)", () => {
   test("every line is sanitised; debug is dev-only", (t) => {
     const lines: string[] = [];
-    t.mock.method(console, "warn", (line: string) => lines.push(line));
+    t.mock.method(console, "log", (line: string) => lines.push(line));
     logger.warn("Mailer", "SMTP 550 for alice@example.com, otp=123456");
-    assert.match(lines[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \| WARN  \| Mailer {25}\| /);
+    assert.match(lines[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} WARN  Mailer \| /);
     assert.ok(lines[0].endsWith("SMTP 550 for a****@example.com, otp=[Redacted]"), lines[0]);
   });
 });

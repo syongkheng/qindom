@@ -23,7 +23,7 @@ import {
 } from "./crashAlert.js";
 import type KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { TELEGRAM_BOT_TOKEN_ENV } from "../utils/TelegramUtilities.js";
-import { clearTelegramLogSubscriptionCaches } from "../utils/logging/TelegramLogSubscriptionService.js";
+import { clearAlertChatCache } from "../tgbot/TgBot.service.js";
 import { BaseException, ForbiddenAccessException } from "../exceptions/AppExceptions.js";
 
 const SRC_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -414,12 +414,9 @@ describe("crash alerts (X1)", () => {
     assert.equal(truncateText("😀😀😀", 2), "😀😀…");
   });
 
-  describe("setupCrashAlerts → subscribed chats via sendTelegramHtml (fetch stubbed)", () => {
+  describe("setupCrashAlerts → ticked admins via sendTelegramHtml (fetch stubbed)", () => {
     const fakeDb = {
-      raw: async () => [
-        { telegram_user_id: 1, telegram_chat_id: 111 },
-        { telegram_user_id: 2, telegram_chat_id: 222 },
-      ],
+      find: async () => [{ telegram_chat_id: 111 }, { telegram_chat_id: 222 }],
     } as unknown as KnexSqlUtilities;
 
     async function run(isPrd: boolean, token: string | undefined, fetchImpl: typeof fetch) {
@@ -429,7 +426,7 @@ describe("crash alerts (X1)", () => {
         chatIds.push(JSON.parse(String(init?.body)).chat_id);
         return fetchImpl(input, init);
       }) as typeof fetch;
-      clearTelegramLogSubscriptionCaches();
+      clearAlertChatCache();
       try {
         await withBotToken(token, async () => {
           setupCrashAlerts(fakeDb, { isPrd });
@@ -440,14 +437,14 @@ describe("crash alerts (X1)", () => {
       } finally {
         globalThis.fetch = realFetch;
         resetCrashAlerts();
-        clearTelegramLogSubscriptionCaches();
+        clearAlertChatCache();
       }
       return chatIds;
     }
 
     const ok = (async () => new Response("{}", { status: 200 })) as typeof fetch;
 
-    test("prd + token: every subscribed chat gets the alert", async () => {
+    test("prd + token: every ticked admin gets the alert", async () => {
       assert.deepEqual(await run(true, "123:abc", ok), [111, 222]);
     });
 

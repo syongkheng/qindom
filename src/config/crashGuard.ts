@@ -1,6 +1,7 @@
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { alertCrash, type CrashAlert } from "./crashAlert.js";
 import { logger } from "../utils/logging/Logger.js";
+import { describeError } from "../utils/logging/ErrorDetail.js";
 
 export const CRASH_GUARD_TAG = "crashGuard";
 export const UNCAUGHT_EXCEPTION = "uncaughtException";
@@ -15,11 +16,10 @@ export interface CrashGuardTarget {
   on(event: typeof UNHANDLED_REJECTION, listener: (reason: unknown) => void): unknown;
 }
 
-/** "<message>\n<stack>" for an Error, the stringified value otherwise. */
+/** "<message>\n<stack and causes>" for an Error, the stringified value otherwise. */
 export function describeCrash(error: unknown): string {
   const message = toMessage(error);
-  const stack = error instanceof Error ? error.stack : undefined;
-  return stack ? `${message}\n${stack}` : message;
+  return error instanceof Error && error.stack ? `${message}\n${describeError(error)}` : message;
 }
 
 /**

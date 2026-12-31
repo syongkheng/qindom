@@ -4,9 +4,9 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Time } from "../../constants/Time.js";
-import { logDay, RequestLogStore, requestLogStore, sanitizeError } from "./RequestLogStore.js";
+import { logDay, RequestLogStore, requestLogStore } from "./RequestLogStore.js";
 import { logger } from "./Logger.js";
-import { sanitizePath } from "./LogSanitizer.js";
+import { sanitizeError, sanitizePath } from "./LogSanitizer.js";
 import { RequestLogQuery, RequestLogRecord, RequestLogStatus } from "./RequestLog.types.js";
 
 // Noon in Singapore on 2026-12-20.

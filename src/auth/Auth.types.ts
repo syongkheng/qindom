@@ -1,5 +1,5 @@
 // Request bodies and response DTOs for /auth. Request-log DTOs live in utils/logging/RequestLog.types.ts
-// (owned by RequestLogStore); the Telegram matrix type lives with TelegramLogSubscriptionService.
+// (owned by RequestLogStore).
 
 /** `tb_aa_auth_user.state` values. */
 export const UserState = {
@@ -47,10 +47,6 @@ export interface AuthPasswordUpdateBody {
 
 export interface AuthUserRolesBody {
   roles: string[];
-}
-
-export interface AuthTelegramLogToggleBody {
-  enabled: boolean;
 }
 
 export interface AuthStepUpVerifyBody {

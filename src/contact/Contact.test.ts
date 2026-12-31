@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
 import { ContactService, isSpam, renderContactMessage } from "./Contact.service.js";
 import { CONTACT_MESSAGE_MAX_LENGTH, validateContactBody } from "./Contact.validator.js";
-import { clearTelegramLogSubscriptionCaches } from "../utils/logging/TelegramLogSubscriptionService.js";
+import { clearAlertChatCache } from "../tgbot/TgBot.service.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { logger } from "../utils/logging/Logger.js";
 
@@ -37,7 +37,7 @@ after(() => {
 beforeEach(() => {
   outbound.length = 0;
   failChats = new Set();
-  clearTelegramLogSubscriptionCaches();
+  clearAlertChatCache();
   process.env.AWENSE_CDN_TELEGRAM_BOT_TOKEN = "test-token";
 });
 
@@ -48,7 +48,7 @@ const valid = {
   consentVersion: PRIVACY_POLICY_VERSION,
 };
 const chatsDb = (...chatIds: number[]) =>
-  ({ raw: async () => chatIds.map((id) => ({ telegram_user_id: id, telegram_chat_id: id })) }) as never;
+  ({ find: async () => chatIds.map((id) => ({ telegram_chat_id: id })) }) as never;
 
 const rejectsField = (body: Record<string, unknown>, field: string) =>
   assert.throws(
@@ -99,7 +99,7 @@ test("the Telegram text escapes the visitor's input", () => {
   assert.ok(text.includes("<code>a&lt;b&gt;@example.com</code>"));
 });
 
-test("submit relays to every subscribed chat", async () => {
+test("submit relays to every ticked admin", async () => {
   await new ContactService(chatsDb(11, 22)).submit(validateContactBody(valid));
   assert.deepEqual(
     outbound.map((o) => o.body.chat_id),
@@ -115,7 +115,7 @@ test("honeypot submissions send nothing", async () => {
   assert.equal(outbound.length, 0);
 });
 
-test("missing bot token or no subscribed chat → 500 unknown, nothing sent", async () => {
+test("missing bot token or nobody ticked → 500 unknown, nothing sent", async () => {
   const isUnknown = (e: { code: string }) => e.code === "unknown";
   process.env.AWENSE_CDN_TELEGRAM_BOT_TOKEN = "";
   await assert.rejects(new ContactService(chatsDb(11)).submit(validateContactBody(valid)), isUnknown);
@@ -128,7 +128,7 @@ test("delivered if any chat succeeds; 502 only when every send fails", async () 
   failChats = new Set([11]);
   await assert.doesNotReject(new ContactService(chatsDb(11, 22)).submit(validateContactBody(valid)));
   failChats = new Set([11, 22]);
-  clearTelegramLogSubscriptionCaches();
+  clearAlertChatCache();
   await assert.rejects(
     new ContactService(chatsDb(11, 22)).submit(validateContactBody(valid)),
     (e: { code: string }) => e.code === "external_request_exception",
@@ -183,11 +183,8 @@ describe("HTTP POST /contact/message", () => {
   });
 
   const fakeDb = {
-    async find() {
-      return systemRows;
-    },
-    async raw() {
-      return chatIds.map((id) => ({ telegram_user_id: id, telegram_chat_id: id }));
+    async find(table: string) {
+      return table === "tb_telegram_admin" ? chatIds.map((id) => ({ telegram_chat_id: id })) : systemRows;
     },
   } as never;
 
@@ -280,13 +277,13 @@ describe("HTTP POST /contact/message", () => {
     assert.equal(outbound.length, 0);
   });
 
-  test("no subscribed chat → 500 unknown; every send failing → 502", async () => {
+  test("nobody ticked → 500 unknown; every send failing → 502", async () => {
     chatIds = [];
     const none = await post(valid);
     assert.equal(none.status, 500);
     assert.equal(none.json.data.code, "unknown");
 
-    clearTelegramLogSubscriptionCaches();
+    clearAlertChatCache();
     chatIds = [11];
     failChats = new Set([11]);
     const failed = await post(valid);

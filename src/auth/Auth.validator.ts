@@ -1,7 +1,6 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
 import { requireConsent } from "../utils/ConsentUtilities.js";
-import { TELEGRAM_LOG_MODULE_KEYS } from "../utils/logging/TelegramLogModules.js";
 import { isValidRole } from "./Permission.js";
 import {
   AuthConsentBody,
@@ -11,7 +10,6 @@ import {
   AuthPasswordValidateBody,
   AuthRegisterBody,
   AuthStepUpVerifyBody,
-  AuthTelegramLogToggleBody,
   AuthUserRolesBody,
   AuthVerifyEmailBody,
 } from "./Auth.types.js";
@@ -144,15 +142,6 @@ export function validateUserIdParam(raw: string): number {
   return positiveIntParam(raw, "id");
 }
 
-export function validateTelegramChatIdParam(raw: string): number {
-  return positiveIntParam(raw, "chatId");
-}
-
-export function validateTelegramModuleKeyParam(raw: string): string {
-  if (!TELEGRAM_LOG_MODULE_KEYS.some((m) => m.key === raw)) throw new Exceptions.InvalidRequest("moduleKey", "format");
-  return raw;
-}
-
 export function validateUserRolesBody(body: Record<string, unknown>): AuthUserRolesBody {
   const { roles } = body;
   const isValid = Array.isArray(roles) && roles.every(isValidRole);
@@ -165,11 +154,6 @@ export function validateStepUpVerifyBody(body: Record<string, unknown>): AuthSte
   V.required(body.code, "code");
   V.regex(body.code, OTP_REGEX, "code");
   return { code: body.code as string };
-}
-
-export function validateTelegramLogToggleBody(body: Record<string, unknown>): AuthTelegramLogToggleBody {
-  V.requiredBoolean(body.enabled, "enabled");
-  return { enabled: body.enabled as boolean };
 }
 
 // ── Request-log search (query string) ──────────────────────────
@@ -202,6 +186,8 @@ export function validateRequestLogQuery(query: Record<string, unknown>): Request
   const date = queryText(query.date, "date");
   if (date && !LOG_DATE.test(date)) throw new Exceptions.InvalidRequest("date", "format");
 
+  const source = queryText(query.source, "source");
+
   const rawCursor = queryText(query.cursor, "cursor");
   const cursor = rawCursor ? LOG_CURSOR.exec(rawCursor) : null;
   if (rawCursor && !cursor) throw new Exceptions.InvalidRequest("cursor", "format");
@@ -215,6 +201,7 @@ export function validateRequestLogQuery(query: Record<string, unknown>): Request
     q,
     path,
     method,
+    source,
     status: status as RequestLogStatus,
     date,
     cursor: cursor ? { date: cursor[1], line: Number(cursor[2]) } : undefined,

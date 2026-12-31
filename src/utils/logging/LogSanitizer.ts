@@ -1,4 +1,4 @@
-// Everything that reaches the logs (console/PM2, Telegram alerts) goes through here. Request and
+// Everything that reaches the logs (console/PM2, request log, crash alerts) goes through here. Request and
 // response bodies are never logged, so this only has to clean free text, error messages and paths.
 // Secrets become "[Redacted]"; emails, phone numbers and NRICs are masked. IP addresses are kept.
 
@@ -72,6 +72,15 @@ export function sanitizeText(text: string): string {
     .replace(NRIC, maskNric)
     .replace(INTL_PHONE, maskTail)
     .replace(SG_PHONE, maskTail);
+}
+
+const MAX_ERROR_LENGTH = 4000;
+/** Query strings inside an error message (a failed fetch names its URL). */
+const URL_QUERY = /(https?:\/\/[^\s?"'<>]*)\?[^\s"'<>]*/gi;
+
+/** An error message or stack made safe to keep: secrets and personal data masked, query strings dropped. */
+export function sanitizeError(error: string): string {
+  return sanitizeText(error.replace(URL_QUERY, "$1")).slice(0, MAX_ERROR_LENGTH);
 }
 
 // Case-insensitive: Express routes paths case-insensitively. These segments grant access, so they are secrets.

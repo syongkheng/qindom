@@ -89,7 +89,7 @@ export class LtaService {
       services = data.Services ?? [];
     } catch (error) {
       logger.error("LtaService.getBusArrivals", `${DATAMALL_SERVICE_NAME} failed: ${toMessage(error)}`);
-      throw new Exceptions.ExternalRequest(DATAMALL_SERVICE_NAME);
+      throw Object.assign(new Exceptions.ExternalRequest(DATAMALL_SERVICE_NAME), { cause: error });
     }
 
     return { records: services };

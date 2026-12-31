@@ -32,7 +32,7 @@ export function signToken(payload: IDecodedTokenUser): string {
     });
   } catch (error) {
     logger.error("TokenService.signToken", `Failed to sign token: ${toMessage(error)}`);
-    throw new Exceptions.Unknown();
+    throw Object.assign(new Exceptions.Unknown(), { cause: error });
   }
 }
 

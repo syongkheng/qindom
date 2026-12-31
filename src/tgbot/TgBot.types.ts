@@ -12,10 +12,20 @@ export interface TgAdminDto {
   id: number;
   telegramUserId: number;
   addedAt: number;
+  /** Gets crash alerts, contact-form messages and wedding visit notices (once they have sent /start). */
+  receivesAlerts: boolean;
 }
 
 export interface TgAdminBody {
   telegramUserId: number;
+}
+
+export interface TgAdminAlertsBody extends TgAdminBody {
+  receivesAlerts: boolean;
+}
+
+export interface TgAdminUpdatedDto {
+  updated: true;
 }
 
 export interface TgAdminAddedDto {

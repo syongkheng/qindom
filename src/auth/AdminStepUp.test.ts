@@ -13,7 +13,6 @@ import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { logger } from "../utils/logging/Logger.js";
 import { requestLogStore } from "../utils/logging/RequestLogStore.js";
-import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { signStepUpToken, STEP_UP_TTL_MS } from "./AdminStepUp.js";
 import { AdminStepUpService, STEP_UP_CODE_TTL_MS, STEP_UP_COOLDOWN_MS } from "./AdminStepUp.service.js";
 import { Roles } from "./Permission.js";
@@ -83,7 +82,7 @@ before(async () => {
     users.find((u) => `${u.username}_${u.system}` === where.username_system),
   );
   mock.method(requestLogStore, "append", async () => {});
-  mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => []);
+  mock.method(logger, "request", () => {});
   for (const level of ["info", "warn", "error"] as const) {
     mock.method(logger, level, (_tag: string, message: string) => logs.push(message));
   }
@@ -131,8 +130,8 @@ const PROTECTED: ["GET" | "POST", string, unknown?][] = [
   ["POST", "/auth/admin/users/1/roles", { roles: [] }],
   ["GET", "/auth/admin/request-logs"],
   ["GET", "/auth/admin/request-logs/summary"],
-  ["GET", "/auth/admin/telegram-log-subscriptions"],
-  ["POST", "/auth/admin/telegram-log-subscriptions/5/auth", { enabled: true }],
+  ["GET", "/img/admin/list"],
+  ["POST", "/img/admin/receives-alerts", { telegramUserId: 1, receivesAlerts: true }],
   ["GET", "/analytics/systems"],
   ["GET", "/analytics/systems/fndom/summary"],
   ["POST", "/analytics/admin/systems/fndom/read-key"],

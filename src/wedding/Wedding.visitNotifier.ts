@@ -1,6 +1,6 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MailerUtilities } from "../utils/MailerUtilities.js";
-import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
+import { TgBotService } from "../tgbot/TgBot.service.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import { WeddingVisit } from "./Wedding.types.js";
@@ -67,12 +67,12 @@ export function renderVisitMessage(visit: WeddingVisit): string {
   return lines.filter((line, i) => line !== "" || (i > 0 && lines[i - 1] !== "")).join("\n");
 }
 
-/** POST /wedding/visit: relays a page-view alert to every subscribed Telegram chat. Nothing is stored. */
+/** POST /wedding/visit: relays a page-view alert to the admins ticked to receive alerts. Nothing is stored. */
 export class WeddingVisitNotifier {
-  private readonly subscriptions: TelegramLogSubscriptionService;
+  private readonly admins: TgBotService;
 
   constructor(db: KnexSqlUtilities) {
-    this.subscriptions = new TelegramLogSubscriptionService(db);
+    this.admins = new TgBotService(db);
   }
 
   /** Fire-and-forget: never throws (failures are logged), so it can't affect the visitor's page or the process. */
@@ -81,7 +81,7 @@ export class WeddingVisitNotifier {
       if (!getTelegramBotToken()) return;
 
       const text = renderVisitMessage(visit);
-      const chatIds = await this.subscriptions.listSubscribedChatIdsCached();
+      const chatIds = await this.admins.listAlertChatIdsCached();
       await Promise.all(chatIds.map((chatId) => sendTelegramHtml(chatId, text)));
     } catch (err) {
       logger.warn(LOG_LABEL, `Visit alert not sent: ${toMessage(err)}`);

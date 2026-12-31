@@ -198,32 +198,30 @@ export function attachCameraWebSockets(server: Server, deps: CameraWebSocketDeps
   async function handlePhone(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const token = readBearerToken(req);
     const device = token ? await service.authenticateDevice(token) : null;
-    if (!device) return rejectUpgrade(socket, HttpStatus.UNAUTHORIZED);
+    if (!device) return rejectUpgrade(req, socket, HttpStatus.UNAUTHORIZED);
     upgrade(req, socket, head, "phone", (ws) => onPhoneSocket(ws, device, req));
   }
 
   async function handleDashboard(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const origin = req.headers.origin;
-    if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(socket, HttpStatus.FORBIDDEN);
+    if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(req, socket, HttpStatus.FORBIDDEN);
     const user = await resolveUser(readCookie(req, JWT_COOKIE));
-    if (!user) return rejectUpgrade(socket, HttpStatus.UNAUTHORIZED);
+    if (!user) return rejectUpgrade(req, socket, HttpStatus.UNAUTHORIZED);
     upgrade(req, socket, head, "dashboard", (ws) => onDashboardSocket(ws, user.id));
   }
 
   /** Runs an async upgrade handler; any failure (DB down, …) becomes a 500 on the raw socket. */
-  const run = (label: string, handler: Promise<void>, socket: Duplex) => {
-    handler.catch((err) => {
-      logError(`${label} upgrade`, err);
-      guard(`${label} reject`, () => rejectUpgrade(socket, HttpStatus.INTERNAL));
-    });
+  const run = (label: string, handler: Promise<void>, req: IncomingMessage, socket: Duplex) => {
+    handler.catch((err) => guard(`${label} reject`, () => rejectUpgrade(req, socket, HttpStatus.INTERNAL, err)));
   };
 
   const unregister = registerUpgradeRoutes(server, {
     [CAMERA_WS_PHONE_PATH]: (req, socket, head) => {
-      if (!phoneUpgradeLimiter.allow(req)) return rejectUpgrade(socket, HttpStatus.TOO_MANY_REQUESTS);
-      run("phone", handlePhone(req, socket, head), socket);
+      if (!phoneUpgradeLimiter.allow(req)) return rejectUpgrade(req, socket, HttpStatus.TOO_MANY_REQUESTS);
+      run("phone", handlePhone(req, socket, head), req, socket);
     },
-    [CAMERA_WS_DASHBOARD_PATH]: (req, socket, head) => run("dashboard", handleDashboard(req, socket, head), socket),
+    [CAMERA_WS_DASHBOARD_PATH]: (req, socket, head) =>
+      run("dashboard", handleDashboard(req, socket, head), req, socket),
   });
 
   return {

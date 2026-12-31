@@ -1,8 +1,7 @@
 /**
- * Shared Telegram Bot API plumbing for the one CDN bot (`AWENSE_CDN_TELEGRAM_BOT_TOKEN`): the
- * request-log alerts (`logging/TelegramLogSender.ts`), the crash alert (`config/crashAlert.ts`), the
- * wedding visit notifier and the admin bot (`tgbot`) all use it. Callers decide what a missing
- * token means (skip vs 500).
+ * Shared Telegram Bot API plumbing for the one CDN bot (`AWENSE_CDN_TELEGRAM_BOT_TOKEN`): the crash
+ * alert (`config/crashAlert.ts`), the contact form, the wedding visit notifier and the admin bot
+ * (`tgbot`) all use it. Callers decide what a missing token means (skip vs 500).
  */
 
 export const TELEGRAM_API_URL = "https://api.telegram.org";

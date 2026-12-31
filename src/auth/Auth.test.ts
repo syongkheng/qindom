@@ -13,7 +13,6 @@ import bcrypt from "bcrypt";
 import { IS_DEV } from "../config/env.js";
 import tokenFilterDb from "../config/db/mysql.js";
 import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
-import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { Time } from "../constants/Time.js";
 import { PRIVACY_POLICY_VERSION } from "../constants/Privacy.js";
@@ -45,9 +44,6 @@ import {
   validatePasswordUpdateBody,
   validatePasswordValidateBody,
   validateRegisterBody,
-  validateTelegramChatIdParam,
-  validateTelegramLogToggleBody,
-  validateTelegramModuleKeyParam,
   validateUserIdParam,
   validateUserRolesBody,
   validateUsername,
@@ -55,7 +51,7 @@ import {
 } from "./Auth.validator.js";
 
 // In-process HTTP checks for /auth: the real controller, limiters and MandatoryTokenFilter
-// on a throwaway server, with an in-memory fake DB and stubbed mail / log search / Telegram.
+// on a throwaway server, with an in-memory fake DB and stubbed mail / log search.
 // Nothing leaves the machine.
 
 type Row = Record<string, any>;
@@ -607,17 +603,17 @@ describe("POST /auth/login", () => {
     assert.equal(res.json.data.code, "invalid_request_password");
   });
 
-  test("the unverified-login PM2 line masks the email (A8)", async (t) => {
-    await seedUser({ username: "maskme", email_verified: 0 });
+  test("the unverified-login PM2 line names the user by id: no email, not even masked", async (t) => {
+    const user = await seedUser({ username: "maskme", email_verified: 0 });
     const lines: string[] = [];
-    t.mock.method(console, "warn", (line: string) => lines.push(line));
+    t.mock.method(console, "log", (line: string) => lines.push(line));
     assert.equal(
       (await post("/login", { email: "maskme@example.com", password: PASSWORD, system: SYSTEM })).status,
       403,
     );
     const line = lines.find((l) => l.includes("Unverified login attempt"));
-    assert.ok(line?.includes("m*****@example.com"), line);
-    assert.ok(!line?.includes("maskme@"), line);
+    assert.ok(line?.includes(`user ${user.id}`), line);
+    assert.doesNotMatch(lines.join("\n"), /@example\.com|maskme/);
   });
 });
 
@@ -803,8 +799,6 @@ describe("/auth/admin (OWNER only)", () => {
   const routes: ["GET" | "POST", string, unknown?][] = [
     ["GET", "/admin/users"],
     ["POST", "/admin/users/1/roles", { roles: [] }],
-    ["GET", "/admin/telegram-log-subscriptions"],
-    ["POST", "/admin/telegram-log-subscriptions/5/auth", { enabled: true }],
     ["GET", "/admin/request-logs"],
     ["GET", "/admin/request-logs/summary"],
   ];
@@ -940,40 +934,6 @@ describe("/auth/admin (OWNER only)", () => {
       assert.equal(res.status, 400, query);
       assert.equal(res.json.data.code, code, query);
     }
-  });
-
-  test("telegram log subscriptions: list, and toggle with module / chat / enabled checks", async (t) => {
-    const matrix = { modules: [{ key: "auth", label: "Auth" }], chats: [] };
-    const toggles: unknown[][] = [];
-    t.mock.method(TelegramLogSubscriptionService.prototype, "listMatrix", async () => matrix);
-    t.mock.method(TelegramLogSubscriptionService.prototype, "setEnabled", async (...args: unknown[]) => {
-      toggles.push(args);
-    });
-    const list = await get("/admin/telegram-log-subscriptions", ownerToken);
-    assert.equal(list.status, 200);
-    assert.deepEqual(list.json.data, matrix);
-
-    for (const [path, code] of [
-      ["5/nope", "invalid_request_moduleKey"],
-      ["x/auth", "invalid_request_chatId"],
-      ["-1/auth", "invalid_request_chatId"],
-    ]) {
-      const res = await post(`/admin/telegram-log-subscriptions/${path}`, { enabled: true }, ownerToken);
-      assert.equal(res.status, 400, path);
-      assert.equal(res.json.data.code, code, path);
-    }
-    const notBool = await post("/admin/telegram-log-subscriptions/5/auth", { enabled: "yes" }, ownerToken);
-    assert.equal(notBool.status, 400);
-    assert.equal(notBool.json.data.code, "invalid_request_enabled");
-    assert.equal(toggles.length, 0);
-
-    const ok = await post("/admin/telegram-log-subscriptions/5/auth", { enabled: false }, ownerToken);
-    assert.equal(ok.status, 200);
-    assert.deepEqual(ok.json.data, matrix);
-    assert.deepEqual(
-      toggles.map((args) => args.slice(0, 3)),
-      [[5, "auth", false]],
-    );
   });
 });
 
@@ -1119,15 +1079,11 @@ describe("Auth validators", () => {
 
   test("admin params", () => {
     assert.equal(validateUserIdParam("12"), 12);
-    assert.equal(validateTelegramChatIdParam("99"), 99);
-    assert.equal(validateTelegramModuleKeyParam("auth"), "auth");
-    assert.throws(() => validateTelegramModuleKeyParam("__proto__"), { code: "invalid_request_moduleKey" });
     assert.deepEqual(validateUserRolesBody({ roles: ["SYSTEM_R5", "admin"] }), { roles: ["SYSTEM_R5", "admin"] });
     assert.deepEqual(validateUserRolesBody({ roles: [] }), { roles: [] });
     for (const roles of [["SYSTEM_R6"], ["Admin"], [1], "admin", undefined]) {
       assert.throws(() => validateUserRolesBody({ roles }), { code: "invalid_request_roles" });
     }
-    assert.throws(() => validateTelegramLogToggleBody({ enabled: 1 }), { code: "invalid_request_enabled" });
   });
 });
 

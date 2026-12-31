@@ -6,7 +6,7 @@ import { Time } from "../../constants/Time.js";
 import { toMessage } from "../ErrorUtilities.js";
 import { logTimestamp } from "./LogTime.js";
 import { logger } from "./Logger.js";
-import { sanitizeText } from "./LogSanitizer.js";
+import { sanitizeError } from "./LogSanitizer.js";
 import {
   RequestLogCursor,
   RequestLogDayDto,
@@ -30,14 +30,11 @@ export const RETENTION_DAYS = 7;
 export const MAX_DAY_BYTES = 20 * 1024 * 1024;
 /** …and errors, which are what gets searched for, a quarter later. */
 const ERROR_HEADROOM = 1.25;
-const MAX_ERROR_LENGTH = 4000;
 const MAX_PATH_LENGTH = 500;
 const MIN_CLIENT_ERROR = 400;
 const MIN_SERVER_ERROR = 500;
 /** A search gives other requests a turn after this many lines. */
 const LINES_PER_TURN = 2000;
-/** Query strings inside an error message (a failed fetch names its URL). */
-const URL_QUERY = /(https?:\/\/[^\s?"'<>]*)\?[^\s"'<>]*/gi;
 
 /** Where the files go: nowhere outside dev and prd, so tests never write unless they give a `dir`. */
 function defaultDir(): string | null {
@@ -51,11 +48,6 @@ export const logDay = (ms: number): string => logTimestamp(ms).slice(0, 10);
 const fileName = (date: string) => `requests-${date}.jsonl`;
 
 const isMissing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
-
-/** An error message or stack made safe to keep: secrets and personal data masked, query strings dropped. */
-export function sanitizeError(error: string): string {
-  return sanitizeText(error.replace(URL_QUERY, "$1")).slice(0, MAX_ERROR_LENGTH);
-}
 
 function parseLine(line: string): RequestLogRecord | null {
   if (!line) return null;
@@ -76,10 +68,12 @@ const STATUS_MATCHES: Record<RequestLogStatus, (status: number) => boolean> = {
 function matches(record: RequestLogRecord, query: RequestLogQuery): boolean {
   if (!STATUS_MATCHES[query.status](record.status)) return false;
   if (query.method && record.method !== query.method) return false;
+  // lines from before sources were recorded have none
+  if (query.source && record.source?.toLowerCase() !== query.source.toLowerCase()) return false;
   if (query.path && !record.path.toLowerCase().includes(query.path.toLowerCase())) return false;
   if (!query.q) return true;
   const needle = query.q.toLowerCase();
-  return [record.id, record.path, record.errorCode, record.error, record.ip].some((value) =>
+  return [record.id, record.path, record.source, record.errorCode, record.error, record.ip].some((value) =>
     value?.toLowerCase().includes(needle),
   );
 }

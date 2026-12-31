@@ -1,6 +1,6 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V } from "../utils/StructuralValidationUtilities.js";
-import { TgAdminBody } from "./TgBot.types.js";
+import { TgAdminAlertsBody, TgAdminBody } from "./TgBot.types.js";
 
 /** `{ telegramUserId }`: a positive integer, as a number or a numeric string. */
 export function validateAdminBody(body: Record<string, unknown> | undefined): TgAdminBody {
@@ -11,4 +11,11 @@ export function validateAdminBody(body: Record<string, unknown> | undefined): Tg
     throw new Exceptions.InvalidRequest("telegramUserId", "format");
   }
   return { telegramUserId };
+}
+
+/** `{ telegramUserId, receivesAlerts }`. */
+export function validateAdminAlertsBody(body: Record<string, unknown> | undefined): TgAdminAlertsBody {
+  const { telegramUserId } = validateAdminBody(body);
+  V.requiredBoolean(body?.receivesAlerts, "receivesAlerts");
+  return { telegramUserId, receivesAlerts: body!.receivesAlerts as boolean };
 }

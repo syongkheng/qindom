@@ -76,7 +76,7 @@ export class NoteCodes {
         else this.pending.delete(key);
       }
       logger.error("Guestbook.NoteCodes", `Failed to send the code to user ${binding.userId}: ${toMessage(error)}`);
-      throw new Exceptions.StepUpSendFailed();
+      throw Object.assign(new Exceptions.StepUpSendFailed(), { cause: error });
     }
     return { resendInSeconds: NOTES_CODE_COOLDOWN_MS / Time.SECOND_MS };
   }
