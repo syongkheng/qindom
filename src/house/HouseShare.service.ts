@@ -10,13 +10,27 @@ import {
   HouseShareSummaryDto,
   HouseShareViewDto,
 } from "./House.types.js";
+import type { AccountAnonymisation } from "../auth/Auth.types.js";
 
 const HOUSE_SHARE_TABLE = "tb_house_share";
 const MAX_SHARES_PER_USER = 20;
+const EMPTY_LAYOUT = "{}";
 const SUMMARY_COLUMNS = ["token", "name", "item_count", "created_dt"] as const;
 
 function toSummaryDto(row: Pick<ITB_HOUSE_SHARE, (typeof SUMMARY_COLUMNS)[number]>): HouseShareSummaryDto {
   return { token: row.token, name: row.name, itemCount: row.item_count, createdAt: Number(row.created_dt) };
+}
+
+/** Account deletion: every share link stops working, and its snapshot is emptied. */
+export async function anonymiseHouseShares(
+  tx: KnexSqlUtilities,
+  { userId, placeholder }: AccountAnonymisation,
+): Promise<void> {
+  await tx.updateMany<ITB_HOUSE_SHARE>(
+    HOUSE_SHARE_TABLE,
+    { created_by_id: userId },
+    { name: placeholder, data: EMPTY_LAYOUT, record_status: RecordStatus.DELETED },
+  );
 }
 
 /** Read-only snapshot links of a layout. Created/listed/revoked by the owner; viewed publicly by token. */

@@ -6,6 +6,7 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { DEFAULT_CURRENCY } from "../constants/Locale.js";
 import { toDecimalNumber } from "../utils/NumberUtilities.js";
+import type { AccountAnonymisation } from "../auth/Auth.types.js";
 import {
   ApplePayCardLabelDto,
   ApplePayDeletedDto,
@@ -42,6 +43,27 @@ function toTransactionDto(row: ITB_APPLEPAY_TRANSACTION, cardLabels: CardLabels 
     occurredDt: row.occurred_dt,
     createdDt: row.created_dt!,
   };
+}
+
+/**
+ * Account deletion: amounts, currencies and dates stay; what was bought where, and the card, don't. A card
+ * nickname is replaced and keeps its last four digits (they are the row's key).
+ */
+export async function anonymiseApplePay(
+  tx: KnexSqlUtilities,
+  { userId, placeholder, now }: AccountAnonymisation,
+): Promise<void> {
+  const owned = { created_by_id: userId };
+  const stamp = { updated_dt: now, updated_by_id: userId };
+  await tx.updateMany<ITB_APPLEPAY_TRANSACTION>(APPLEPAY_TRANSACTION_TABLE, owned, {
+    merchant: placeholder,
+    name: placeholder,
+    category: placeholder,
+    card_last4: null,
+    record_status: RecordStatus.DELETED,
+    ...stamp,
+  });
+  await tx.updateMany<ITB_APPLEPAY_CARD_LABEL>(APPLEPAY_CARD_LABEL_TABLE, owned, { label: placeholder, ...stamp });
 }
 
 /**

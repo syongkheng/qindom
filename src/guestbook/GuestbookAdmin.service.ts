@@ -34,6 +34,7 @@ import {
   toWallMessageDto,
 } from "./Guestbook.service.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
+import type { AccountAnonymisation } from "../auth/Auth.types.js";
 import { NoteCodes } from "./Guestbook.codes.js";
 import { NoteUnlock, openNote, signUnlock, UNLOCK_TTL_MS, UnlockBinding, verifyUnlock } from "./Guestbook.notes.js";
 import {
@@ -72,6 +73,50 @@ export function toCsvCell(value: string | number): string {
   const text = String(value);
   const safe = CSV_FORMULA_START.test(text) ? `'${text}` : text;
   return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export interface GuestbookAccountDeletion extends AccountAnonymisation {
+  /** The account's verified email, lower case; null when it has none, so it is nobody's couple. */
+  email: string | null;
+  /** Another active account has verified the same email: it is still theirs, so it isn't rewritten. */
+  emailStillInUse: boolean;
+}
+
+/**
+ * Account deletion, for the guestbooks whose couple the account is. Ones it also created are deleted and
+ * lose title and wishes; ones someone else created stay as they are but for the couple's email. One it
+ * created for another couple is left alone, and so are guests' nicknames, messages and moments.
+ * Returns the deleted guestbooks, whose live rooms are to be closed after the commit.
+ */
+export async function anonymiseGuestbooks(
+  tx: KnexSqlUtilities,
+  { userId, placeholder, now, email, emailStillInUse }: GuestbookAccountDeletion,
+): Promise<number[]> {
+  if (!email) return [];
+  const found = await tx.find<ITB_GUESTBOOK_EVENT>(
+    GUESTBOOK_EVENT_TABLE,
+    { couple_email: email },
+    { columns: ["id", "user_id", "couple_email"] },
+  );
+  // the column's collation also matches accents and the like: only their own address, exactly
+  const theirs = found.filter((event) => event.couple_email === email);
+  const coupleEmail = emailStillInUse ? {} : { couple_email: placeholder };
+  const deleted: number[] = [];
+  for (const { id, user_id } of theirs) {
+    const isCreator = user_id === userId;
+    if (isCreator) deleted.push(id!);
+    else if (emailStillInUse) continue;
+    await tx.updateMany<ITB_GUESTBOOK_EVENT>(
+      GUESTBOOK_EVENT_TABLE,
+      { id },
+      {
+        ...(isCreator ? { title: placeholder, wishes: null, record_status: RecordStatus.DELETED } : {}),
+        ...coupleEmail,
+        updated_dt: now,
+      },
+    );
+  }
+  return deleted;
 }
 
 /** The session a request came with, and the unlock of the secret notes it sent, if any. */

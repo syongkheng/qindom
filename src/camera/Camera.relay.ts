@@ -176,6 +176,21 @@ export class CameraRelay {
     this.close(phone.socket, CAMERA_CLOSE_UNAUTHORISED, "device removed");
   }
 
+  /**
+   * The account was deleted: closes its phones, and the dashboards already open (their sockets were only
+   * checked at the upgrade).
+   */
+  disconnectUser(userId: number): void {
+    for (const dashboard of [...(this.dashboards.get(userId) ?? [])]) {
+      this.removeDashboard(dashboard);
+      this.close(dashboard.socket, CAMERA_CLOSE_UNAUTHORISED, "account deleted");
+    }
+    for (const phone of this.phonesOf(userId)) {
+      this.phones.delete(phone.deviceId);
+      this.close(phone.socket, CAMERA_CLOSE_UNAUTHORISED, "account deleted");
+    }
+  }
+
   isOnline(deviceId: string): boolean {
     return this.phones.has(deviceId);
   }

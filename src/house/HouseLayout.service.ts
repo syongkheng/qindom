@@ -11,9 +11,11 @@ import {
   HouseLayoutSummaryDto,
   HouseLayoutUpdateBody,
 } from "./House.types.js";
+import type { AccountAnonymisation } from "../auth/Auth.types.js";
 
 const HOUSE_LAYOUT_TABLE = "tb_house_layout";
 const MAX_LAYOUTS_PER_USER = 30;
+const EMPTY_LAYOUT = "{}";
 const SUMMARY_COLUMNS = ["uuid", "name", "item_count", "created_dt", "updated_dt"] as const;
 
 function toSummaryDto(row: Pick<ITB_HOUSE_LAYOUT, (typeof SUMMARY_COLUMNS)[number]>): HouseLayoutSummaryDto {
@@ -25,6 +27,24 @@ function toSummaryDto(row: Pick<ITB_HOUSE_LAYOUT, (typeof SUMMARY_COLUMNS)[numbe
     createdAt: Number(row.created_dt),
     updatedAt: Number(row.updated_dt ?? row.created_dt),
   };
+}
+
+/** Account deletion: names and floor plans are emptied, and the layouts stop existing. */
+export async function anonymiseHouseLayouts(
+  tx: KnexSqlUtilities,
+  { userId, placeholder, now }: AccountAnonymisation,
+): Promise<void> {
+  await tx.updateMany<ITB_HOUSE_LAYOUT>(
+    HOUSE_LAYOUT_TABLE,
+    { created_by_id: userId },
+    {
+      name: placeholder,
+      data: EMPTY_LAYOUT,
+      record_status: RecordStatus.DELETED,
+      updated_dt: now,
+      updated_by_id: userId,
+    },
+  );
 }
 
 /** Saved house-planner layouts (the planner itself works logged out via localStorage). Owner-scoped; uuid is the public id. */

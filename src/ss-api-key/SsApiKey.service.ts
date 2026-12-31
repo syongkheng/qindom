@@ -4,6 +4,7 @@ import { sha256Hex } from "../utils/HashUtilities.js";
 import { ITB_SIRI_API_KEY } from "../models/databases/tb_siri_api_key.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
+import type { AccountAnonymisation } from "../auth/Auth.types.js";
 import { SsApiKeyGeneratedDto, SsApiKeyRevokedDto, SsApiKeyStatusDto } from "./SsApiKey.types.js";
 
 /** Prefix stored in `api_key_prefix` and shown as `ss_<hex>`; `RequestApiKeyFilter("ss")` accepts it. */
@@ -15,6 +16,18 @@ const KEY_HINT_LENGTH = 5;
 const DEFAULT_KEY_NAME = "Siri Shortcuts";
 
 const NO_KEY: SsApiKeyStatusDto = { hasKey: false, name: null, createdDt: null, keyHint: null };
+
+/** Account deletion: every key the user ever had loses its label and hint, and stops working. */
+export async function anonymiseSsApiKeys(
+  tx: KnexSqlUtilities,
+  { userId, placeholder, now }: AccountAnonymisation,
+): Promise<void> {
+  await tx.updateMany<ITB_SIRI_API_KEY>(
+    SIRI_API_KEY_TABLE,
+    { user_id: userId },
+    { name: placeholder, key_hint: null, record_status: RecordStatus.DELETED, updated_dt: now, updated_by_id: userId },
+  );
+}
 
 /**
  * The "ss_" API key used by every Siri Shortcuts / Scriptable integration

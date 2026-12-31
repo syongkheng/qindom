@@ -40,6 +40,14 @@ function wrapDbError(method: string, operation: string, error: unknown): Error {
 class KnexSqlUtilities {
   constructor(private knex: Knex) {}
 
+  /**
+   * Runs `work` in one transaction: committed when it resolves, rolled back when it throws (the error is
+   * passed on unchanged). Only statements made through `tx` are part of it.
+   */
+  async transaction<T>(work: (tx: KnexSqlUtilities) => Promise<T>): Promise<T> {
+    return this.knex.transaction((trx) => work(new KnexSqlUtilities(trx)));
+  }
+
   // CREATE
   async insert<T = any, R = T>(table: string, data: Partial<T>): Promise<R> {
     try {
@@ -63,6 +71,20 @@ class KnexSqlUtilities {
       return result as T | undefined;
     } catch (error) {
       throw wrapDbError("findOne", "Find one", error);
+    }
+  }
+
+  // READ - one record, locked until the transaction ends (call it on a `transaction`'s `tx`)
+  async findOneForUpdate<T = any>(
+    table: string,
+    whereClause: Partial<T>,
+    columns: readonly string[],
+  ): Promise<T | undefined> {
+    try {
+      const result = await this.knex(table).select(columns).where(whereClause).forUpdate().first();
+      return result as T | undefined;
+    } catch (error) {
+      throw wrapDbError("findOneForUpdate", "Find one for update", error);
     }
   }
 
@@ -92,6 +114,26 @@ class KnexSqlUtilities {
       return rows as R[];
     } catch (error) {
       throw wrapDbError("update", "Update", error);
+    }
+  }
+
+  /**
+   * UPDATE for many rows: nothing is re-read, and the number matched is returned. Refuses to run with
+   * neither a `whereClause` column nor `extraWhere`, which would write the whole table.
+   */
+  async updateMany<T = any>(
+    table: string,
+    whereClause: Partial<T>,
+    data: Partial<T>,
+    extraWhere?: FindOptions["extraWhere"],
+  ): Promise<number> {
+    if (Object.keys(whereClause).length === 0 && !extraWhere) throw new Error(`Unfiltered update of ${table}`);
+    try {
+      const query = this.knex(table).where(whereClause);
+      if (extraWhere) extraWhere(query);
+      return await query.update(data);
+    } catch (error) {
+      throw wrapDbError("updateMany", "Update many", error);
     }
   }
 

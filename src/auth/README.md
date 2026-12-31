@@ -2,19 +2,21 @@
 
 Accounts, sessions and the OWNER admin pages. Mounted at `/auth` with `mw.std` (no token filter on the mount; routes that need a session add `MandatoryTokenFilter` themselves).
 
-| File                          | Role                                                                      |
-| ----------------------------- | ------------------------------------------------------------------------- |
-| `Auth.controller.ts`          | Public + session routes; mounts the admin router at `/admin`              |
-| `AuthAdmin.controller.ts`     | `/auth/admin/*` (OWNER only)                                              |
-| `AuthRegistration.service.ts` | preflight, register, verify-email (OTP), resend                           |
-| `AuthSession.service.ts`      | login, `issueSession`, logout revocation, password validate/update        |
-| `AdminStepUp.ts`              | `requireOwner` (role + step-up token), used by every OWNER route app-wide |
-| `AdminStepUp.service.ts`      | The emailed code behind the step-up (kept in memory)                      |
-| `AuthAdmin.service.ts`        | user list, role updates (each change is logged: actor, target, old → new) |
-| `Auth.validator.ts`           | Body/param validators; `validateUsername` is shared with `profile`        |
-| `Auth.emailTemplate.ts`       | Pure builders for the OTP, admin code and password-changed emails         |
-| `Auth.types.ts`               | `Auth*Body` / `Auth*Dto`, `UserState`                                     |
-| `Permission.ts`               | `Roles`, `parseRoles`, `isValidRole`, `isOwner`, used app-wide            |
+| File                             | Role                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------- |
+| `Auth.controller.ts`             | Public + session routes; mounts the admin router at `/admin`              |
+| `AuthAdmin.controller.ts`        | `/auth/admin/*` (OWNER only)                                              |
+| `AuthRegistration.service.ts`    | preflight, register, verify-email (OTP), resend                           |
+| `AuthSession.service.ts`         | login, `issueSession`, logout revocation, password validate/update        |
+| `AccountDeletion.service.ts`     | "Delete my account": one transaction over each module's anonymiser        |
+| `AccountDeletion.placeholder.ts` | The `!deleted_…` placeholder and its reserved prefix                      |
+| `AdminStepUp.ts`                 | `requireOwner` (role + step-up token), used by every OWNER route app-wide |
+| `AdminStepUp.service.ts`         | The emailed code behind the step-up (kept in memory)                      |
+| `AuthAdmin.service.ts`           | user list, role updates (each change is logged: actor, target, old → new) |
+| `Auth.validator.ts`              | Body/param validators; `validateUsername` is shared with `profile`        |
+| `Auth.emailTemplate.ts`          | Pure builders for the OTP, admin code and password-changed emails         |
+| `Auth.types.ts`                  | `Auth*Body` / `Auth*Dto`, `UserState`                                     |
+| `Permission.ts`                  | `Roles`, `parseRoles`, `isValidRole`, `isOwner`, used app-wide            |
 
 DB: `tb_aa_auth_user` (unique `username_system_active` among active rows).
 
@@ -24,10 +26,12 @@ DB: `tb_aa_auth_user` (unique `username_system_active` among active rows).
 - **Admin step-up:** every OWNER route app-wide calls `requireOwner(req)` (`AdminStepUp.ts`), never `requireRole(OWNER)` on its own (test-enforced): the role (403 `forbidden_access`), then `X-Admin-Step-Up` (403 `admin_step_up_required`, never 401). The token is an HS256 JWT signed with a key derived by HMAC from `JWT_SECRET`, holding the user's external id and the SHA-256 of the session cookie, valid 12 h, so a new session needs a new code. The only OWNER routes without it are the two that earn it. There is no bypass in production: if mail is down, the admin routes stay shut.
 - **Admin code:** 6 digits, kept in memory only (hash, session hash, 10 min expiry, 5 tries), used once; a restart drops it. A request needs 60 s since the last code, and at most 3 unused codes are sent per user per 15 min (`stepUpRequestLimiter`; a successful check resets the count and the cooldown); 10 failed checks per user per 15 min (`stepUpVerifyLimiter`). A failed send or an account without an email drops the new code (an earlier one keeps working) and costs no cooldown or quota. When `IS_DEV`, nothing is sent and `111111` is accepted.
 - **Soft-deleted = gone:** every user read and write is scoped to `record_status = 'A'`. `issueSession` stores the token by `{ id, record_status: 'A' }` (never by `username_system`, which a soft-deleted twin row can share), password writes and role updates likewise; a role update for a missing or soft-deleted user is 404.
+- **Account deletion** anonymises, see [below](#account-deletion). The `!deleted` prefix is reserved: register (`username`, `email`) and rename answer 400 `invalid_request_<field>` for anything that reads like it (compared after NFKD, without marks or invisible characters, lowercased, as the column collation would).
+- **Logout** only revokes the stored token when the cookie holds it, so an old cookie can't sign out a later session, or whoever has taken a deleted account's username since.
 - **CSRF:** every non-GET route behind `MandatoryTokenFilter` needs `X-CSRF-Token` = `csrf_token` cookie.
 - **Passwords:** bcrypt, 10 rounds (`BCRYPT_SALT_ROUNDS`). Strength: ≥ 8 chars with lower, upper, digit and symbol (mirrored in fndom `PasswordUtils.ts`). At most 72 UTF-8 bytes (`PASSWORD_MAX_BYTES`, bcrypt ignores the rest) everywhere a password is sent: a new password over it (register, update `newPassword`) → 400 `weak_password`; an existing one (login, verify-email, validate, update `currentPassword`) → 400 `invalid_request_<field>`.
 - **Field caps** (tb_aa_auth_user column widths): `email` 255 chars, `system` 256 (trimmed), `username` 3–64 (trimmed). Over the cap → 400 `invalid_request_<field>` (an oversized email used to reach the insert and answer 500 `registration_failed`).
-- **Password re-checks:** `/password/validate` and `/password/update` share `passwordCheckLimiter`: 10 failed attempts per user per 15 min (keyed on the session user id, so rotating IPs doesn't help), then 429. A wrong password on validate still answers 200 `{ isValid: false }` but counts (`countAsFailedAttempt`); update's 401 (and any 400) counts by status.
+- **Password re-checks:** `/password/validate`, `/password/update` and `/account/delete` share `passwordCheckLimiter`: 10 failed attempts per user per 15 min (keyed on the session user id, so rotating IPs doesn't help), then 429. A wrong password on validate still answers 200 `{ isValid: false }` but counts (`countAsFailedAttempt`); update's 401 (and any 400) counts by status.
 - **Owner lock-out:** an OWNER can't remove their own `SYSTEM_R5` via `POST /admin/users/:id/roles` (403 `forbidden_access` "You can't remove your own owner role"). Other users' roles, including other owners', can be changed freely.
 - **Two ids:** `tb_aa_auth_user.id` (auto-increment) is for queries only; clients, logs, the session JWT, the step-up token and the admin routes use `external_id`. Registration sets it; `issueSession` gives one to a row that has none. A session token whose `id` is a number (from before) is refused: 401 `token_invalid`, so fndom signs the user out once.
 - **Logs:** nothing auth logs can identify a user: users are named by external id, emails are masked (`maskEmail`, "a****@example.com"), usernames reduced to their first letter, and passwords, OTPs, tokens and cookies are `[Redacted]` by the central sanitiser (`utils/logging/LogSanitizer.ts`), which also runs over every PM2 line (SMTP / driver errors). The log routes below answer with log data and don't re-log it.
@@ -55,21 +59,39 @@ Envelope: `{ code, status, data }`. Errors: `data = { code, message, fieldName, 
 | POST   | `/logout`            | none (reads the cookie if present) | `{}`                                                                    | `{ loggedOut: true }`; clears both cookies, revokes the stored token if the JWT is valid     | none                                                                                                                                                                                                              |
 | POST   | `/password/validate` | cookie + CSRF                      | `{ password }`                                                          | `{ isValid }`                                                                                | 400 `invalid_request_password` (missing or > 72 bytes); 429 after 10 wrong passwords (shared with update)                                                                                                         |
 | POST   | `/password/update`   | cookie + CSRF                      | `{ currentPassword, newPassword }`                                      | `{ updated: true }` + new Set-Cookie (other sessions drop); notification email (best-effort) | 400 `weak_password` / `invalid_request_*`; 401 `invalid_login_credentials` (wrong current password); 429 (`passwordCheckLimiter`)                                                                                 |
+| POST   | `/account/delete`    | cookie + CSRF                      | `{ password }`                                                          | `{ deleted: true }`; clears both cookies                                                     | 400 `invalid_request_password`; 401 `invalid_login_credentials`; 403 `forbidden_access` (an OWNER); 429 (`passwordCheckLimiter`)                                                                                  |
 
 Emails are lowercased and trimmed after the format check. Usernames are HTML-escaped in emails. The password-changed email carries no timestamp (the backend only deals in epoch ms; display is the client's job).
+
+### Account deletion
+
+`POST /account/delete` keeps the rows and overwrites what names the person with `P` = `!deleted_<ms>_<externalId>` (31 characters, one time per deletion). One transaction, the user row locked first and written last; a second submit finds nothing and succeeds. Each table is written by a function in the module that owns it. No confirmation email.
+
+| Table                                     | What happens                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tb_aa_auth_user`                         | `username`, `email` = P, `username_system` = `P_<system>`, `password` = `!deleted`; code, token, country, picture, last login cleared; `roles` `[]`; D. Kept: `external_id` (given one if missing), `created_dt`, `system`, `state`, consent. Lapsed D sign-ups with the same email and system likewise |
+| `tb_siri_api_key`                         | `name` = P, hint cleared, D                                                                                                                                                                                                                                                                             |
+| `tb_applepay_transaction` / `_card_label` | merchant, name, category = P, card digits cleared, D (amounts, currencies, dates stay) / `label` = P (last four stay: they key the row)                                                                                                                                                                 |
+| `tb_camera_device`                        | `name` = P, `last_seen_dt` cleared, D                                                                                                                                                                                                                                                                   |
+| `tb_house_layout` / `tb_house_share`      | `name` = P, `data` = `{}`, D (share links stop)                                                                                                                                                                                                                                                         |
+| `tb_guestbook_event`                      | creator and couple: D, `title` and `couple_email` = P, wishes cleared. Couple only: `couple_email` = P, nothing else. Creator for another couple: untouched. `couple_email` stays while another active account has verified the same email. Guests' rows are never touched                              |
+| `tb_analytics_event`                      | their events (and, for `fnd`, ones still holding the username from the external-id rollout) keep the external id only; IP and user agent cleared, also on signed-out events of the same browser sessions                                                                                                |
+| `tb_lta_*`, `tb_aa_auth_user`             | `created_by` = username → P, unless the name is `SYSTEM` or another system's active account has it                                                                                                                                                                                                      |
+
+`tb_wedding_rsvp*` is not tied to accounts. After the commit (a failure is only logged) the user's camera sockets, phones and open dashboards, and the deleted guestbooks' rooms are closed. Request logs name users by external id and expire in 7 days.
 
 ### Admin (`/auth/admin/*`)
 
 Every route: `MandatoryTokenFilter` → `adminLimiter` (the request-log reads: `requestLogLimiter`, 60/min per user) → `requireOwner` (`SYSTEM_R5` read from the DB row, plus `X-Admin-Step-Up`). No cookie → 401 `token_invalid`; other roles → 403 `forbidden_access`; no valid step-up token → 403 `admin_step_up_required`. The `step-up` routes need the role only.
 
-| Method | Path                                                   | Body / query                                          | `data` on 200                                                                                                       | Errors                                                                                                                                                           |
-| ------ | ------------------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| POST   | `/admin/step-up/request`                               | `{}`                                                  | `{ sent: true, resendInSeconds }` + code email                                                                      | 400 `step_up_no_email`; 429 `step_up_cooldown` / `too_many_requests`; 502 `step_up_send_failed`                                                                  |
-| POST   | `/admin/step-up/verify`                                | `{ code }` (6 digits)                                 | `{ token, expiresAt }`, never cached                                                                                | 400 `invalid_step_up_code` / `code_expired` / `invalid_request_code`; 429 `max_verify_attempts` / `too_many_requests`                                            |
-| GET    | `/admin/users`                                         |                                                       | `[{ id, username, email, system, roles, state, lastLoggedInDt, createdDt }]` (`id` = external id; oldest first; never passwords/tokens) |                                                                                                                                                                  |
-| POST   | `/admin/users/:id/roles`                               | `{ roles: string[] }` (each `MODULE_R1-5` or `admin`) | `{ updated: true }`                                                                                                 | 400 `invalid_request_id` (`:id` must be an 8-character external id) / `invalid_request_roles`; 403 `forbidden_access` (removing your own `SYSTEM_R5`); 404 `entity_not_found` (no active user with that id) |
-| GET    | `/admin/request-logs`                                  | query, see below                                      | `{ items, nextCursor }` (newest first)                                                                              | 400 `invalid_request_<param>`; 429 (`requestLogLimiter`)                                                                                                         |
-| GET    | `/admin/request-logs/summary`                          |                                                       | `{ days: [{ date, total, clientErrors, serverErrors }] }` (newest first)                                            | 429                                                                                                                                                              |
+| Method | Path                          | Body / query                                          | `data` on 200                                                                                                                           | Errors                                                                                                                                                                                                      |
+| ------ | ----------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/admin/step-up/request`      | `{}`                                                  | `{ sent: true, resendInSeconds }` + code email                                                                                          | 400 `step_up_no_email`; 429 `step_up_cooldown` / `too_many_requests`; 502 `step_up_send_failed`                                                                                                             |
+| POST   | `/admin/step-up/verify`       | `{ code }` (6 digits)                                 | `{ token, expiresAt }`, never cached                                                                                                    | 400 `invalid_step_up_code` / `code_expired` / `invalid_request_code`; 429 `max_verify_attempts` / `too_many_requests`                                                                                       |
+| GET    | `/admin/users`                |                                                       | `[{ id, username, email, system, roles, state, lastLoggedInDt, createdDt }]` (`id` = external id; oldest first; never passwords/tokens) |                                                                                                                                                                                                             |
+| POST   | `/admin/users/:id/roles`      | `{ roles: string[] }` (each `MODULE_R1-5` or `admin`) | `{ updated: true }`                                                                                                                     | 400 `invalid_request_id` (`:id` must be an 8-character external id) / `invalid_request_roles`; 403 `forbidden_access` (removing your own `SYSTEM_R5`); 404 `entity_not_found` (no active user with that id) |
+| GET    | `/admin/request-logs`         | query, see below                                      | `{ items, nextCursor }` (newest first)                                                                                                  | 400 `invalid_request_<param>`; 429 (`requestLogLimiter`)                                                                                                                                                    |
+| GET    | `/admin/request-logs/summary` |                                                       | `{ days: [{ date, total, clientErrors, serverErrors }] }` (newest first)                                                                | 429                                                                                                                                                                                                         |
 
 ### Request-log search
 
@@ -77,16 +99,16 @@ Every route: `MandatoryTokenFilter` → `adminLimiter` (the request-log reads: `
 
 Both reads answer with `Cache-Control: no-store` and are not written into the log. Unknown paths aren't stored either.
 
-| Query    | Meaning                                                                           |
-| -------- | --------------------------------------------------------------------------------- |
-| `q`      | case-insensitive part of the ref, user id, path, source, code, error or IP (≤ 200)    |
-| `path`   | case-insensitive part of the path                                                 |
-| `method` | `GET`, `POST`, …                                                                  |
-| `source` | the whole source label, case-insensitive (`main`, `budget`, `shortcut`, …)        |
-| `status` | `errors` (default, 4xx + 5xx), `4xx`, `5xx`, `all`                                |
-| `date`   | `YYYY-MM-DD` in Singapore time; absent = every day kept                           |
-| `cursor` | `nextCursor` of the previous page                                                 |
-| `limit`  | 1–200, default 50                                                                 |
+| Query    | Meaning                                                                            |
+| -------- | ---------------------------------------------------------------------------------- |
+| `q`      | case-insensitive part of the ref, user id, path, source, code, error or IP (≤ 200) |
+| `path`   | case-insensitive part of the path                                                  |
+| `method` | `GET`, `POST`, …                                                                   |
+| `source` | the whole source label, case-insensitive (`main`, `budget`, `shortcut`, …)         |
+| `status` | `errors` (default, 4xx + 5xx), `4xx`, `5xx`, `all`                                 |
+| `date`   | `YYYY-MM-DD` in Singapore time; absent = every day kept                            |
+| `cursor` | `nextCursor` of the previous page                                                  |
+| `limit`  | 1–200, default 50                                                                  |
 
 ## Tests
 

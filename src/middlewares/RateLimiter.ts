@@ -141,7 +141,8 @@ export const preflightLimiter = limiter({
 });
 
 /**
- * POST /auth/password/validate and /auth/password/update (one shared bucket, after MandatoryTokenFilter):
+ * POST /auth/password/validate, /auth/password/update and /auth/account/delete (one shared bucket, after
+ * MandatoryTokenFilter):
  * 10 wrong passwords per user per 15 min, so a stolen session can't brute-force the account password.
  * Only failures count (a wrong password on validate is flagged with `countAsFailedAttempt`).
  */

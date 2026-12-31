@@ -45,6 +45,10 @@ export interface AuthPasswordUpdateBody {
   newPassword: string;
 }
 
+export interface AuthAccountDeleteBody {
+  password: string;
+}
+
 export interface AuthUserRolesBody {
   roles: string[];
 }
@@ -101,6 +105,19 @@ export interface AuthPasswordValidityDto {
 
 export interface AuthUpdatedDto {
   updated: true;
+}
+
+export interface AuthAccountDeletedDto {
+  deleted: true;
+}
+
+/** What each module needs to anonymise its rows when an account is deleted. */
+export interface AccountAnonymisation {
+  userId: number;
+  /** Replaces every personal text field (`deletedPlaceholder`). */
+  placeholder: string;
+  /** One time for the whole deletion (ms). */
+  now: number;
 }
 
 /** One row of the admin user list. Never includes the password hash, token or OTP fields. */

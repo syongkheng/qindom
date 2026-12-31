@@ -1,3 +1,4 @@
+import type { Knex } from "knex";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { ITB_LTA_BUS_ROUTE } from "../models/databases/tb_lta_bus_route.js";
@@ -67,6 +68,22 @@ export function toNearbyBusStopDto(row: NearbyBusStopRow): NearbyBusStopDto {
 
 export function toNearestMrtStationDto(row: NearestMrtStationRow): NearestMrtStationDto {
   return { station: row.station, type: row.type, distanceM: Math.round(Number(row.distance_m)) };
+}
+
+/** Account deletion: `created_by` on the rows the user loaded. Compared byte for byte. */
+export async function anonymiseLtaAuthor(tx: KnexSqlUtilities, username: string, placeholder: string): Promise<void> {
+  const exact = (query: Knex.QueryBuilder) => void query.whereRaw("CAST(created_by AS BINARY) = ?", [username]);
+  for (const table of [LTA_BUS_STOP_TABLE, LTA_BUS_ROUTE_TABLE, LTA_MRT_STATION_TABLE]) {
+    // the three row types differ, but not in this column
+    const loaded = await tx.find<ITB_LTA_BUS_ROUTE>(
+      table,
+      { created_by: username },
+      { columns: ["created_by"], limit: 1, extraWhere: exact },
+    );
+    // `created_by` has no index: an UPDATE matching nothing would still lock the whole table
+    if (loaded.length === 0) continue;
+    await tx.updateMany<ITB_LTA_BUS_ROUTE>(table, { created_by: username }, { created_by: placeholder }, exact);
+  }
 }
 
 /** Owns the LTA tables (`tb_lta_bus_stop`, `tb_lta_bus_route`, `tb_lta_mrt_station`) and the DataMall call. */

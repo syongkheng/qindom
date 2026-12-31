@@ -94,3 +94,42 @@ describe("KnexSqlUtilities.raw / findOne", () => {
     });
   });
 });
+
+describe("KnexSqlUtilities.transaction / updateMany", () => {
+  test("commits when the work resolves, and the work's statements run on the transaction", async () => {
+    const calls: Call[] = [];
+    const db = new KnexSqlUtilities(fakeKnex("root", calls));
+    const matched = await db.transaction((tx) =>
+      tx.updateMany<{ id: number; name: string }>("t", { id: 1 }, { name: "x" }),
+    );
+    assert.equal(matched, 2);
+    assert.deepEqual(
+      calls.map((c) => [c.conn, c.op]),
+      [
+        ["root", "begin"],
+        ["trx", "update"],
+        ["root", "commit"],
+      ],
+    );
+  });
+
+  test("rolls back when the work throws, passing the error on unchanged", async () => {
+    const calls: Call[] = [];
+    const db = new KnexSqlUtilities(fakeKnex("root", calls));
+    const refusal = new Exceptions.InvalidLoginCredentials();
+    await assert.rejects(
+      db.transaction(async () => {
+        throw refusal;
+      }),
+      (err) => err === refusal,
+    );
+    assert.equal(calls.at(-1)!.op, "rollback");
+  });
+
+  test("updateMany refuses an unfiltered update", async () => {
+    const calls: Call[] = [];
+    const db = new KnexSqlUtilities(fakeKnex("root", calls));
+    await assert.rejects(db.updateMany<{ name: string }>("t", {}, { name: "x" }), /Unfiltered update of t/);
+    assert.deepEqual(calls, []);
+  });
+});

@@ -9,6 +9,7 @@ import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import { CameraRelay } from "./Camera.relay.js";
 import { PairingCodeStore } from "./Camera.pairing.js";
 import { isWellFormedDeviceToken } from "./Camera.validator.js";
+import type { AccountAnonymisation } from "../auth/Auth.types.js";
 import {
   CameraClaimBody,
   CameraDeviceDto,
@@ -45,6 +46,18 @@ const toIdentity = (row: ITB_CAMERA_DEVICE): CameraDeviceIdentity => ({
   userId: row.user_id ?? null,
   name: row.name,
 });
+
+/** Account deletion: the user's devices, retired ones too, lose their names and stop working. */
+export async function anonymiseCameraDevices(
+  tx: KnexSqlUtilities,
+  { userId, placeholder, now }: AccountAnonymisation,
+): Promise<void> {
+  await tx.updateMany<ITB_CAMERA_DEVICE>(
+    CAMERA_DEVICE_TABLE,
+    { user_id: userId },
+    { name: placeholder, record_status: RecordStatus.DELETED, last_seen_dt: null, updated_dt: now },
+  );
+}
 
 /**
  * Owns `tb_camera_device` (device ↔ user binding). Pairing codes and live sockets are in
@@ -167,6 +180,11 @@ export class CameraService {
     this.pairing.revokeDevice(deviceId);
     this.relay.disconnectDevice(deviceId, userId);
     return { deviceId };
+  }
+
+  /** The account was deleted: drops its phones' and dashboards' live sockets. */
+  disconnectUser(userId: number): void {
+    this.relay.disconnectUser(userId);
   }
 
   private async retireStaleUnclaimed(): Promise<void> {
