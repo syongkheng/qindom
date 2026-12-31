@@ -6,6 +6,7 @@ import { isValidRole } from "./Permission.js";
 import { isReservedForDeleted } from "./AccountDeletion.placeholder.js";
 import {
   AuthAccountDeleteBody,
+  AuthAccountDeleteCodeBody,
   AuthConsentBody,
   AuthEmailBody,
   AuthLoginBody,
@@ -131,8 +132,13 @@ export function validatePasswordValidateBody(body: Record<string, unknown>): Aut
   return { password: validatePassword(body.password, "password") };
 }
 
-export function validateAccountDeleteBody(body: Record<string, unknown>): AuthAccountDeleteBody {
+export function validateAccountDeleteCodeBody(body: Record<string, unknown>): AuthAccountDeleteCodeBody {
   return { password: validatePassword(body.password, "password") };
+}
+
+export function validateAccountDeleteBody(body: Record<string, unknown>): AuthAccountDeleteBody {
+  V.regex(body.code, /^\d{6}$/, "code");
+  return { ...validateAccountDeleteCodeBody(body), code: body.code as string };
 }
 
 export function validatePasswordUpdateBody(body: Record<string, unknown>): AuthPasswordUpdateBody {

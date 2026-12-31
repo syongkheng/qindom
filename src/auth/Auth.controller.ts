@@ -1,9 +1,11 @@
 import { logger } from "../utils/logging/Logger.js";
-import { Router } from "express";
+import { Request, Router } from "express";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MandatoryTokenFilter } from "../middlewares/TokenFilter.js";
 import {
   countAsFailedAttempt,
+  deletionCodeRequestLimiter,
+  deletionCodeVerifyLimiter,
   loginLimiter,
   passwordCheckLimiter,
   preflightLimiter,
@@ -22,6 +24,7 @@ import { AccountDeletionService, AccountLiveConnections } from "./AccountDeletio
 import type { RequestLogStore } from "../utils/logging/RequestLogStore.js";
 import {
   validateAccountDeleteBody,
+  validateAccountDeleteCodeBody,
   validateConsentBody,
   validateEmailBody,
   validateLoginBody,
@@ -32,6 +35,8 @@ import {
 } from "./Auth.validator.js";
 import {
   AuthAccountDeletedDto,
+  AuthAccountDeleteCodeDto,
+  AuthAccountDeletionCheckDto,
   AuthConsentDto,
   AuthLoggedOutDto,
   AuthPasswordValidityDto,
@@ -186,15 +191,37 @@ export default function createAuthController(
     }),
   );
 
-  // Deletes (anonymises) the session user's account. A wrong password is a 401, so it counts toward
-  // passwordCheckLimiter, shared with the password routes.
+  const sessionToken = (req: Request) => String(req.cookies?.[JWT_COOKIE] ?? "");
+
+  // Deleting (anonymising) the session user's account: what it reaches, the emailed code, then the deletion.
+  // A wrong password is a 401, so it counts toward passwordCheckLimiter, shared with the password routes.
+  router.get(
+    "/account/delete/check",
+    MandatoryTokenFilter,
+    route("AuthController.GET /account/delete/check", "Failed to check your account", async (req, cr) =>
+      cr.ok<AuthAccountDeletionCheckDto>(await deletion.check(getUser(req).id)),
+    ),
+  );
+
+  router.post(
+    "/account/delete/code",
+    MandatoryTokenFilter,
+    passwordCheckLimiter,
+    deletionCodeRequestLimiter,
+    route("AuthController.POST /account/delete/code", "Failed to send the code", async (req, cr) => {
+      const body = validateAccountDeleteCodeBody(req.body);
+      return cr.ok<AuthAccountDeleteCodeDto>(await deletion.sendCode(getUser(req).id, body, sessionToken(req)));
+    }),
+  );
+
   router.post(
     "/account/delete",
     MandatoryTokenFilter,
     passwordCheckLimiter,
+    deletionCodeVerifyLimiter,
     route("AuthController.POST /account/delete", "Failed to delete your account", async (req, cr, res) => {
       const body = validateAccountDeleteBody(req.body);
-      await deletion.delete(getUser(req).id, body);
+      await deletion.delete(getUser(req).id, body, sessionToken(req));
       clearAuthCookies(res);
       return cr.ok<AuthAccountDeletedDto>({ deleted: true });
     }),

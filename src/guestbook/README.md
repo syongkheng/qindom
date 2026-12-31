@@ -2,19 +2,19 @@
 
 Wedding digital guestbook: sessions owned by signed-in users, guests without accounts, a 2D wall on an LED screen. **API, socket, limits and deletion behaviour: [docs/guestbook-protocol.md](../../docs/guestbook-protocol.md)** (not repeated here).
 
-| File                           | Role                                                                                     |
-| ------------------------------ | ---------------------------------------------------------------------------------------- |
-| `Guestbook.controller.ts`      | `/guestbook` (`mw.guestbook`): guests and `GET /wall`                                    |
-| `GuestbookAdmin.controller.ts` | `/guestbook/admin` (`mw.auth`, creator and couple)                                       |
-| `Guestbook.service.ts`         | join, session, avatar, messages, wall snapshot, what the screens played                  |
+| File                           | Role                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------ |
+| `Guestbook.controller.ts`      | `/guestbook` (`mw.guestbook`): guests and `GET /wall`                                      |
+| `GuestbookAdmin.controller.ts` | `/guestbook/admin` (`mw.auth`, creator and couple)                                         |
+| `Guestbook.service.ts`         | join, session, avatar, messages, wall snapshot, what the screens played                    |
 | `GuestbookAdmin.service.ts`    | create, list, settings, delete, moderation, CSV, replay (all through `access(userId, id)`) |
-| `Guestbook.notes.ts`           | secret notes: the key, sealing, the unlock token, `openNote` (the only decryption)       |
-| `Guestbook.codes.ts`           | the emailed code behind an unlock (in memory)                                            |
-| `Guestbook.emailTemplate.ts`   | that email                                                                               |
-| `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)    |
-| `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher           |
-| `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure    |
-| `Guestbook.validator.ts`       | text cleaning, avatar allow-list, message choices, the wall's `scene` frames             |
+| `Guestbook.notes.ts`           | secret notes: the key, sealing, the unlock token, `openNote` (the only decryption)         |
+| `Guestbook.codes.ts`           | the emailed code behind an unlock (`auth/EmailedCodes.ts`)                                 |
+| `Guestbook.emailTemplate.ts`   | that email                                                                                 |
+| `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)      |
+| `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher             |
+| `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure      |
+| `Guestbook.validator.ts`       | text cleaning, avatar allow-list, message choices, the wall's `scene` frames               |
 
 Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = creator, `couple_email`), `tb_guestbook_guest`, `tb_guestbook_message`, `tb_guestbook_moment` (what the screens played).
 
@@ -30,7 +30,7 @@ Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = creator, `coupl
 - Extras (the owner's atmosphere characters) are guest rows with `nickname` "" and `table_no` `EXTRA_TABLE_NO`. Anything that counts or lists guests must leave them out.
 - Room view: the wall is the only authority on positions; the cache is seeded from the wall snapshot and kept current by `publish()`, with no queries of its own. Walls and phones have separate socket servers, because a wall's frames are up to 64 KB and a phone's 1 KB.
 - Load test (no database, no env file): `node --import tsx scripts/guestbook-load.ts [seconds] [phones] [moving]`.
-- Ownership: never read or write an event, guest or message by id alone; reach the event through `access` (creator or couple), then scope by that event.
+- Ownership: never read or write an event, guest or message by id alone; reach the event through `access` (creator or couple), then scope by that event. Only the creator deletes it, or the couple once the creator has no account (`canDelete`).
 - Room state and the join/message/creation locks are in memory: keep the API a single PM2 process.
 - No `/guestbook` path is under the global rate limiter: guests have venue-sized limits, owners have `mw.guestbookAdmin`, so other traffic on the venue's Wi-Fi can't block pause or hide.
 - Every guestbook path takes bodies up to `GUESTBOOK_BODY_LIMIT`.

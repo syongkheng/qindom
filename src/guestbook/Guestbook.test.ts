@@ -2012,6 +2012,38 @@ describe("Guestbook secret notes", () => {
     }
   });
 
+  test("once the creator has no account, the couple own the guestbook, deleting included", async () => {
+    const { db, admin, book } = await theirBook();
+    const flags = async (id: number) => {
+      const { isCreator, canDelete } = await admin.get(id, book.id);
+      return [isCreator, canDelete];
+    };
+    assert.deepEqual(await flags(OWNER), [true, true]);
+    assert.deepEqual(await flags(COUPLE), [false, false]);
+    await assert.rejects(admin.remove(COUPLE, book.id), forbidden);
+
+    await db.update<Row>("tb_aa_auth_user", { id: OWNER }, { record_status: RecordStatus.DELETED });
+    assert.deepEqual(await flags(COUPLE), [false, true]);
+    assert.deepEqual(
+      (await admin.list(COUPLE)).guestbooks.map((g) => [g.isCreator, g.canDelete]),
+      [[false, true]],
+    );
+    await assert.rejects(admin.remove(STRANGER, book.id), notFound);
+    // only an address the account has proven to be its own
+    await db.update<Row>("tb_aa_auth_user", { id: COUPLE }, { email_verified: 0 });
+    await assert.rejects(admin.remove(COUPLE, book.id), notFound);
+
+    // a couple who sign up later, with that address
+    const later = await db.insert<Row, Row>("tb_aa_auth_user", {
+      email: EMAILS[COUPLE],
+      email_verified: 1,
+      record_status: RecordStatus.ACTIVE,
+    });
+    assert.deepEqual(await flags(later.id as number), [false, true]);
+    await admin.remove(later.id as number, book.id);
+    await assert.rejects(admin.get(later.id as number, book.id), notFound);
+  });
+
   test("the couple join in by their verified email: all but deleting; strangers get nothing", async () => {
     const { db, admin, book } = await theirBook();
     const listed = (await admin.list(COUPLE)).guestbooks;

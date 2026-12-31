@@ -8,6 +8,11 @@ export function deletedPlaceholder(now: number, externalId: string): string {
   return `${DELETED_PREFIX}_${now}_${externalId}`;
 }
 
+/** Whether a stored value is what a deleted account's field was overwritten with. */
+export function isDeletedPlaceholder(value: string): boolean {
+  return /^!deleted_\d{13}_[A-Za-z0-9]{8}$/.test(value);
+}
+
 /**
  * Whether `value` reads like a placeholder, ignoring case, accents, invisible characters and full-width
  * forms: an approximation of what the column collation treats as equal, not the same rules.

@@ -4,18 +4,27 @@ import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { generateExternalId } from "../utils/ExternalIdUtilities.js";
+import { MailerUtilities } from "../utils/MailerUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { logger } from "../utils/logging/Logger.js";
 import { AA_AUTH_USER_TABLE } from "./AuthSession.service.js";
 import { parseRoles, Roles } from "./Permission.js";
 import { deletedPlaceholder } from "./AccountDeletion.placeholder.js";
-import type { AccountAnonymisation, AuthAccountDeleteBody } from "./Auth.types.js";
+import { CodeSubject, EMAILED_CODE_TTL_MINUTES, EmailedCodes } from "./EmailedCodes.js";
+import { accountDeletionCodeMail } from "./Auth.emailTemplate.js";
+import type {
+  AccountAnonymisation,
+  AuthAccountDeleteBody,
+  AuthAccountDeleteCodeBody,
+  AuthAccountDeleteCodeDto,
+  AuthAccountDeletionCheckDto,
+} from "./Auth.types.js";
 import { anonymiseSsApiKeys } from "../ss-api-key/SsApiKey.service.js";
 import { anonymiseApplePay } from "../applepay/ApplePay.service.js";
 import { anonymiseCameraDevices, CameraService } from "../camera/Camera.service.js";
 import { anonymiseHouseLayouts } from "../house/HouseLayout.service.js";
 import { anonymiseHouseShares } from "../house/HouseShare.service.js";
-import { anonymiseGuestbooks } from "../guestbook/GuestbookAdmin.service.js";
+import { anonymiseGuestbooks, guestbookDeletionImpact } from "../guestbook/GuestbookAdmin.service.js";
 import type { GuestbookRelay } from "../guestbook/Guestbook.relay.js";
 import { anonymiseAnalyticsEvents } from "../analytics/AnalyticsDashboard.service.js";
 import { anonymiseLtaAuthor } from "../lta/Lta.service.js";
@@ -50,7 +59,14 @@ export interface AccountLiveConnections {
 export interface AccountDeletionOptions {
   now?: () => number;
   generateId?: () => string;
+  codes?: EmailedCodes;
 }
+
+/** A code is tied to the session that asked for it and the address it was sent to. */
+const codeFor = (userId: number, sessionToken: string, email: string): CodeSubject => ({
+  key: String(userId),
+  boundTo: [sessionToken, email],
+});
 
 /** What is left to do once the transaction has committed. */
 interface Deletion {
@@ -70,18 +86,56 @@ const verifiedEmailOf = (user: Pick<ITB_AA_AUTH_USER, "email" | "email_verified"
 export class AccountDeletionService {
   private readonly now: () => number;
   private readonly generateId: () => string;
+  private readonly codes: EmailedCodes;
 
   constructor(
     private db: KnexSqlUtilities,
     private live: AccountLiveConnections = {},
-    { now = Date.now, generateId = generateExternalId }: AccountDeletionOptions = {},
+    {
+      now = Date.now,
+      generateId = generateExternalId,
+      codes = new EmailedCodes("AccountDeletion"),
+    }: AccountDeletionOptions = {},
   ) {
     this.now = now;
     this.generateId = generateId;
+    this.codes = codes;
   }
 
-  /** Needs the account password. An OWNER account can't be deleted (403). */
-  async delete(userId: number, { password }: AuthAccountDeleteBody): Promise<void> {
+  /** What the user should know before deleting: the guestbooks it reaches, and their secret notes. */
+  async check(userId: number): Promise<AuthAccountDeletionCheckDto> {
+    const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
+      { id: userId, record_status: RecordStatus.ACTIVE },
+      ["email", "email_verified"],
+    );
+    if (!user) throw new Exceptions.NotFound("Account not found");
+    const email = verifiedEmailOf(user);
+    const emailStillInUse = !!email && (await this.isEmailInUseElsewhere(this.db, userId, email));
+    return { guestbooks: await guestbookDeletionImpact(this.db, { userId, email, emailStillInUse }) };
+  }
+
+  /** The first step: with the right password, emails the code that deleting also needs. */
+  async sendCode(
+    userId: number,
+    { password }: AuthAccountDeleteCodeBody,
+    sessionToken: string,
+  ): Promise<AuthAccountDeleteCodeDto> {
+    const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
+      { id: userId, record_status: RecordStatus.ACTIVE },
+      DELETION_COLUMNS,
+    );
+    if (!user) throw new Exceptions.NotFound("Account not found");
+    const email = await this.requireDeletable(user, password);
+    const sent = await this.codes.send(codeFor(userId, sessionToken, email), user.external_id!, (code) =>
+      MailerUtilities.sendMail(accountDeletionCodeMail(email, user.username, code, EMAILED_CODE_TTL_MINUTES)),
+    );
+    return { sent: true, ...sent };
+  }
+
+  /** Needs the account password and the emailed code. An OWNER account can't be deleted (403). */
+  async delete(userId: number, { password, code }: AuthAccountDeleteBody, sessionToken: string): Promise<void> {
     const deletion = await this.db.transaction(async (tx): Promise<Deletion | null> => {
       // locked first: a second submit waits here, then finds nothing left to delete
       const user = await tx.findOneForUpdate<ITB_AA_AUTH_USER>(
@@ -90,13 +144,26 @@ export class AccountDeletionService {
         DELETION_COLUMNS,
       );
       if (!user) return null;
-      if (parseRoles(user.roles).includes(Roles.OWNER)) {
-        throw new Exceptions.ForbiddenAccess("An owner account can't be deleted");
-      }
-      if (!(await bcrypt.compare(password, user.password))) throw new Exceptions.InvalidLoginCredentials();
+      const email = await this.requireDeletable(user, password);
+      // last, so that nothing else wrong spends a try or the code
+      this.codes.use(codeFor(userId, sessionToken, email), code);
       return this.anonymise(tx, user);
     });
     if (deletion) this.disconnect(deletion);
+  }
+
+  /**
+   * Not an owner, the right password, and an address to send the code to (there is no deleting without
+   * one). Returns that address.
+   */
+  private async requireDeletable(user: DeletionUser, password: string): Promise<string> {
+    if (parseRoles(user.roles).includes(Roles.OWNER)) {
+      throw new Exceptions.ForbiddenAccess("An owner account can't be deleted");
+    }
+    if (!(await bcrypt.compare(password, user.password))) throw new Exceptions.InvalidLoginCredentials();
+    const email = verifiedEmailOf(user);
+    if (!email) throw new Exceptions.NoVerifiedEmail();
+    return email;
   }
 
   private async anonymise(tx: KnexSqlUtilities, user: DeletionUser): Promise<Deletion> {

@@ -21,7 +21,8 @@ import { GuestbookRelay } from "../guestbook/Guestbook.relay.js";
 import { validateUsernameBody } from "../profile/Profile.validator.js";
 import createAuthController from "./Auth.controller.js";
 import { AccountDeletionService, DELETED_PASSWORD } from "./AccountDeletion.service.js";
-import { deletedPlaceholder, isReservedForDeleted } from "./AccountDeletion.placeholder.js";
+import { deletedPlaceholder, isDeletedPlaceholder, isReservedForDeleted } from "./AccountDeletion.placeholder.js";
+import { EMAILED_CODE_COOLDOWN_MS, EMAILED_CODE_TTL_MS, EmailedCodes } from "./EmailedCodes.js";
 import { validateRegisterBody } from "./Auth.validator.js";
 
 // Account deletion: the real auth controller and MandatoryTokenFilter over an in-memory DB, and once over
@@ -64,6 +65,10 @@ function predicates(extraWhere?: FindOptions["extraWhere"]) {
     where(column: string, operator: string, value: number) {
       assert.equal(operator, ">=");
       tests.push((row) => row[column] >= value);
+      return query;
+    },
+    whereNotNull(column: string) {
+      tests.push((row) => row[column] != null);
       return query;
     },
     whereNull(column: string) {
@@ -160,6 +165,8 @@ async function seedUser(over: Row = {}): Promise<Row> {
   const username = over.username ?? `person${seeded}`;
   const system = over.system ?? SYSTEM;
   return store.db.insert(USERS, {
+    // unique across tests: the rate limiters and code cooldowns are keyed on it
+    id: 10_000 + seeded,
     external_id: `seed${String(seeded).padStart(4, "0")}`,
     username,
     email: `${username}@example.com`,
@@ -228,10 +235,18 @@ let base: string;
 let ip = 0;
 const previousSecret = process.env.JWT_SECRET;
 const logged: string[] = [];
+/** The codes "emailed", with who to. */
+const mailed: { to: string; code: string; html: string }[] = [];
+let mailDown = false;
+const lastCode = () => mailed.at(-1)!.code;
 
 before(async () => {
   process.env.JWT_SECRET = "test-secret";
-  mock.method(MailerUtilities, "sendMail", async () => {});
+  mock.method(MailerUtilities, "sendMail", async (mail: { to: string; html: string }) => {
+    if (mailDown) throw new Error("smtp down");
+    const code = /letter-spacing:0.2em;">(\d{6})</.exec(mail.html)?.[1];
+    if (code) mailed.push({ to: mail.to, code, html: mail.html });
+  });
   mock.method(tokenFilterDb, "findOne", (name: string, where: Row, columns?: readonly string[]) =>
     store.db.findOne(name, where, columns),
   );
@@ -276,6 +291,8 @@ beforeEach(() => {
   closedRooms.length = 0;
   logged.length = 0;
   failCleanup = false;
+  mailed.length = 0;
+  mailDown = false;
 });
 
 function sessionFor(row: Row): string {
@@ -290,16 +307,36 @@ function sessionFor(row: Row): string {
   return token;
 }
 
-async function post(path: string, body: unknown, token?: string, csrf = true) {
+async function call(method: "GET" | "POST", path: string, body: unknown, token?: string, csrf = true) {
   const headers: Record<string, string> = { "X-Real-IP": `10.1.0.${ip++ % 250}`, "Content-Type": "application/json" };
   if (token) {
     headers.Cookie = `jwt_token=${token}; csrf_token=csrf123`;
     if (csrf) headers["X-CSRF-Token"] = "csrf123";
   }
-  const res = await fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers,
+    body: method === "POST" ? JSON.stringify(body) : undefined,
+  });
   return { status: res.status, json: (await res.json()) as any, cookies: res.headers.getSetCookie() };
 }
-const deleteAccount = (token?: string, password = PASSWORD) => post("/account/delete", { password }, token);
+const post = (path: string, body: unknown, token?: string, csrf = true) => call("POST", path, body, token, csrf);
+const requestCode = (token?: string, password = PASSWORD) => post("/account/delete/code", { password }, token);
+const confirm = (token: string | undefined, code: string, password = PASSWORD) =>
+  post("/account/delete", { password, code }, token);
+const checkDeletion = (token?: string) => call("GET", "/account/delete/check", undefined, token);
+
+/** Both steps, as the dialog takes them: the code is asked for with the right password. */
+async function deleteAccount(token?: string, password = PASSWORD) {
+  await requestCode(token);
+  return confirm(token, mailed.at(-1)?.code ?? "000000", password);
+}
+
+/** The same without HTTP. */
+async function deleteDirectly(service: AccountDeletionService, userId: number) {
+  await service.sendCode(userId, { password: PASSWORD }, "s");
+  await service.delete(userId, { password: PASSWORD, code: lastCode() }, "s");
+}
 
 /** Every table as text, to show nothing changed. */
 const everything = () => JSON.stringify(Object.entries(store.tables).filter(([, list]) => list.length));
@@ -310,11 +347,21 @@ describe("POST /auth/account/delete: refusals", () => {
     await seedData(owner);
     const token = sessionFor(owner);
     const before = everything();
-    assert.equal((await deleteAccount()).status, 401);
-    assert.equal((await post("/account/delete", { password: PASSWORD }, token, false)).status, 403);
-    const blank = await post("/account/delete", {}, token);
+    const body = { password: PASSWORD, code: "123456" };
+    for (const path of ["/account/delete/code", "/account/delete"]) {
+      assert.equal((await post(path, body)).status, 401);
+      assert.equal((await post(path, body, token, false)).status, 403);
+    }
+    assert.equal((await checkDeletion()).status, 401);
+    const blank = await post("/account/delete/code", {}, token);
     assert.equal(blank.status, 400);
     assert.equal(blank.json.data.code, "invalid_request_password");
+    for (const code of [undefined, "12345", "abcdef", 123456]) {
+      const res = await post("/account/delete", { password: PASSWORD, code }, token);
+      assert.equal(res.status, 400, String(code));
+      assert.equal(res.json.data.code, "invalid_request_code");
+    }
+    assert.equal(mailed.length, 0);
     assert.equal(everything(), before);
   });
 
@@ -334,8 +381,11 @@ describe("POST /auth/account/delete: refusals", () => {
   test("shares the 10-failures-per-user limit of the password checks", async () => {
     const owner = await seedUser({ id: 4242 });
     const token = sessionFor(owner);
-    for (let i = 0; i < 10; i++) assert.equal((await deleteAccount(token, "Wr0ng!pass")).status, 401);
-    assert.equal((await deleteAccount(token)).status, 429);
+    for (let i = 0; i < 5; i++) assert.equal((await requestCode(token, "Wr0ng!pass")).status, 401);
+    for (let i = 0; i < 5; i++) assert.equal((await confirm(token, "000000", "Wr0ng!pass")).status, 401);
+    assert.equal((await requestCode(token)).status, 429);
+    assert.equal((await confirm(token, "000000")).status, 429);
+    assert.equal(mailed.length, 0);
     assert.equal(user(4242).record_status, "A");
   });
 
@@ -348,6 +398,116 @@ describe("POST /auth/account/delete: refusals", () => {
     assert.equal(res.status, 403);
     assert.equal(res.json.data.code, "forbidden_access");
     assert.equal(everything(), before);
+  });
+});
+
+describe("the emailed code", () => {
+  const code = (res: { json: any }) => res.json.data.code;
+
+  test("an owner and a wrong password are refused before anything is mailed", async () => {
+    const owner = await seedUser({ roles: JSON.stringify(["SYSTEM_R5"]) });
+    assert.equal((await requestCode(sessionFor(owner))).status, 403);
+    const other = await seedUser();
+    assert.equal((await requestCode(sessionFor(other), "Wr0ng!pass")).status, 401);
+    assert.equal(mailed.length, 0);
+  });
+
+  test("goes to the account's address; one a minute; nothing is stored in the database", async () => {
+    const owner = await seedUser({ username: "mailme" });
+    const token = sessionFor(owner);
+    const before = everything();
+    const res = await requestCode(token);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json.data, { sent: true, resendInSeconds: 60 });
+    assert.equal(mailed[0].to, "mailme@example.com");
+    assert.equal(everything(), before);
+    const again = await requestCode(token);
+    assert.deepEqual([again.status, code(again)], [429, "step_up_cooldown"]);
+    assert.equal(mailed.length, 1);
+  });
+
+  test("a wrong code changes nothing; five kill it; a wrong password spends none of them", async () => {
+    const owner = await seedUser();
+    await seedData(owner);
+    const token = sessionFor(owner);
+    await requestCode(token);
+    const right = lastCode();
+    const wrong = right === "000000" ? "000001" : "000000";
+    const before = everything();
+    for (let i = 0; i < 4; i++) assert.equal(code(await confirm(token, wrong)), "invalid_step_up_code");
+    for (let i = 0; i < 3; i++) assert.equal((await confirm(token, wrong, "Wr0ng!pass")).status, 401);
+    assert.equal(code(await confirm(token, wrong)), "max_verify_attempts");
+    assert.equal(code(await confirm(token, right)), "max_verify_attempts");
+    assert.equal(everything(), before);
+  });
+
+  test("is tied to the session that asked for it, and none was sent means expired", async () => {
+    const owner = await seedUser();
+    const first = sessionFor(owner);
+    assert.equal(code(await confirm(first, "123456")), "code_expired");
+    await requestCode(first);
+    owner.external_id = "newSess1";
+    const second = sessionFor(owner);
+    assert.equal(code(await confirm(second, lastCode())), "code_expired");
+    assert.equal(user(owner.id).record_status, "A");
+  });
+
+  test("a mail failure is a 502, and the account stays", async () => {
+    const owner = await seedUser();
+    mailDown = true;
+    const res = await requestCode(sessionFor(owner));
+    assert.deepEqual([res.status, code(res)], [502, "step_up_send_failed"]);
+    assert.ok(logged.some((line) => line.includes(owner.external_id)));
+  });
+
+  test("an account with no verified email can't be deleted: the code is never skipped", async () => {
+    const owner = await seedUser({ email_verified: 0 });
+    const token = sessionFor(owner);
+    for (const res of [await requestCode(token), await confirm(token, "111111")]) {
+      assert.deepEqual([res.status, code(res)], [400, "no_verified_email"]);
+    }
+    assert.equal(user(owner.id).record_status, "A");
+  });
+
+  test("the dev code is refused outside dev", async () => {
+    const owner = await seedUser();
+    const token = sessionFor(owner);
+    await requestCode(token);
+    mailed[0].code = lastCode() === "111111" ? "222222" : "111111";
+    assert.equal(code(await confirm(token, mailed[0].code)), "invalid_step_up_code");
+  });
+
+  test("three unused codes per user in 15 minutes", async () => {
+    const owner = await seedUser();
+    const token = sessionFor(owner);
+    mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    try {
+      for (let i = 0; i < 3; i++) {
+        assert.equal((await requestCode(token)).status, 200);
+        mock.timers.tick(EMAILED_CODE_COOLDOWN_MS + 1);
+      }
+      const res = await requestCode(token);
+      assert.deepEqual([res.status, code(res)], [429, "too_many_requests"]);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  test("lasts 10 minutes, is used once, and dev needs no mail", async () => {
+    let time = 0;
+    const sent: string[] = [];
+    const codes = new EmailedCodes("test", { devBypass: false, generateCode: () => "246810", now: () => time });
+    const subject = { key: "1", boundTo: ["s", "a@example.com"] };
+    await codes.send(subject, "Abcd1234", async (c) => void sent.push(c));
+    time = EMAILED_CODE_TTL_MS + 1;
+    assert.throws(() => codes.use(subject, "246810"), { code: "code_expired" });
+    time = 0;
+    codes.use(subject, "246810");
+    assert.throws(() => codes.use(subject, "246810"), { code: "code_expired" });
+    const dev = new EmailedCodes("test", { devBypass: true });
+    await dev.send(subject, "Abcd1234", async (c) => void sent.push(c));
+    dev.use(subject, "111111");
+    assert.deepEqual(sent, ["246810"]);
   });
 });
 
@@ -397,11 +557,8 @@ describe("POST /auth/account/delete: success", () => {
 
   test("a row without an external id is given one", async () => {
     const owner = await seedUser({ external_id: null });
-    await new AccountDeletionService(
-      db as never,
-      {},
-      { generateId: () => "Gener8ed", now: () => 1_700_000_000_000 },
-    ).delete(owner.id, { password: PASSWORD });
+    const options = { generateId: () => "Gener8ed", now: () => 1_700_000_000_000 };
+    await deleteDirectly(new AccountDeletionService(db as never, {}, options), owner.id);
     assert.equal(user(owner.id).external_id, "Gener8ed");
     assert.equal(user(owner.id).username, "!deleted_1700000000000_Gener8ed");
   });
@@ -446,9 +603,10 @@ describe("POST /auth/account/delete: success", () => {
     const former = await seedUser({ ...lapsed, email_verified: 1, email: "former@example.com" });
     const kept = JSON.stringify([otherCase, accented, elsewhere, former]);
     let made = 0;
-    await new AccountDeletionService(db as never, {}, { generateId: () => `Made000${++made}` }).delete(owner.id, {
-      password: PASSWORD,
-    });
+    await deleteDirectly(
+      new AccountDeletionService(db as never, {}, { generateId: () => `Made000${++made}` }),
+      owner.id,
+    );
 
     const now = user(owner.id).username.split("_")[1];
     for (const row of [mistyped, both]) {
@@ -496,29 +654,38 @@ describe("guestbooks", () => {
 
   test("by role: creator and couple, creator only, couple only; guests are never touched", async () => {
     const owner = await seedUser({ username: "wed" });
+    const friend = await seedUser({ username: "friend" });
     const email = "wed@example.com";
+    const gone = "!deleted_1700000000000_Abcd1234";
     const both = await event({ user_id: owner.id, couple_email: email });
     const bothDeleted = await event({ user_id: owner.id, couple_email: email, record_status: "D" });
     const forOthers = await event({ user_id: owner.id, couple_email: "friends@example.com" });
-    const coupleOnly = await event({ user_id: 999, couple_email: email });
-    const coupleOnlyDeleted = await event({ user_id: 999, couple_email: email, record_status: "D" });
-    const lookalike = await event({ user_id: 999, couple_email: "wéd@example.com" });
+    const forTheGone = await event({ user_id: owner.id, couple_email: gone });
+    const coupleOnly = await event({ user_id: friend.id, couple_email: email });
+    const coupleOnlyDeleted = await event({ user_id: friend.id, couple_email: email, record_status: "D" });
+    const orphaned = await event({ user_id: 999, couple_email: email });
+    const lookalike = await event({ user_id: friend.id, couple_email: "wéd@example.com" });
     const guest = await store.db.insert(GUESTS, { event_id: both.id, nickname: "Aunt May", record_status: "A" });
     const message = await store.db.insert(MESSAGES, { event_id: both.id, public_text: "Yay", record_status: "A" });
     const untouched = JSON.stringify([forOthers, lookalike, guest, message]);
     await deleteAccount(sessionFor(owner));
     const p = user(owner.id).username;
 
-    for (const row of [both, bothDeleted]) {
+    for (const row of [both, bothDeleted, orphaned]) {
       assert.deepEqual([row.title, row.couple_email, row.wishes, row.record_status], [p, p, null, "D"]);
     }
+    // nobody is left to manage it; the couple's own placeholder stays
+    assert.deepEqual(
+      [forTheGone.title, forTheGone.couple_email, forTheGone.wishes, forTheGone.record_status],
+      [p, gone, null, "D"],
+    );
     assert.deepEqual(
       [coupleOnly.title, coupleOnly.couple_email, coupleOnly.wishes, coupleOnly.record_status],
       ["Title", p, '["Hi"]', "A"],
     );
     assert.deepEqual([coupleOnlyDeleted.couple_email, coupleOnlyDeleted.record_status], [p, "D"]);
     assert.equal(JSON.stringify([forOthers, lookalike, guest, message]), untouched);
-    assert.deepEqual(closedRooms, [both.id, bothDeleted.id]);
+    assert.deepEqual(closedRooms, [both.id, bothDeleted.id, forTheGone.id, orphaned.id]);
   });
 
   test("an email another active account has verified is not rewritten", async () => {
@@ -533,12 +700,47 @@ describe("guestbooks", () => {
     assert.equal(JSON.stringify(coupleOnly), before);
   });
 
-  test("an account with no verified email is nobody's couple", async () => {
-    const owner = await seedUser({ username: "unver", email_verified: 0 });
-    const made = await event({ user_id: owner.id, couple_email: "unver@example.com" });
-    const before = JSON.stringify(made);
-    await new AccountDeletionService(db as never).delete(owner.id, { password: PASSWORD });
-    assert.equal(JSON.stringify(made), before);
+  test("the check names each guestbook, its notes and what deleting will do, and changes nothing", async () => {
+    const owner = await seedUser({ username: "chk" });
+    const friend = await seedUser({ username: "pal" });
+    const email = "chk@example.com";
+    const both = await event({ user_id: owner.id, couple_email: email, title: "Both" });
+    const forOthers = await event({ user_id: owner.id, couple_email: "pals@example.com", title: "Theirs" });
+    const coupleOnly = await event({ user_id: friend.id, couple_email: email, title: "Made for me" });
+    const orphaned = await event({ user_id: 999, couple_email: email, title: "Left to me" });
+    await event({ user_id: owner.id, couple_email: email, title: "Gone already", record_status: "D" });
+    const note = (eventId: number, over: Row = {}) =>
+      store.db.insert(MESSAGES, { event_id: eventId, private_text: "v1:x", record_status: "A", ...over });
+    await note(both.id);
+    await note(both.id, { is_hidden: 1 });
+    await note(both.id, { record_status: "D" });
+    await note(both.id, { private_text: null });
+    await note(coupleOnly.id);
+    const token = sessionFor(owner);
+    const before = everything();
+    const res = await checkDeletion(token);
+    assert.equal(res.status, 200);
+    const item = (row: Row, secretNoteCount: number, isCouple: boolean, outcome: string) => ({
+      id: row.id,
+      title: row.title,
+      secretNoteCount,
+      isCouple,
+      outcome,
+    });
+    assert.deepEqual(res.json.data.guestbooks, [
+      item(both, 2, true, "deleted"),
+      item(forOthers, 0, false, "to_couple"),
+      item(coupleOnly, 1, true, "couple_email_removed"),
+      item(orphaned, 0, true, "deleted"),
+    ]);
+    assert.equal(everything(), before);
+  });
+
+  test("the check leaves out couple-only guestbooks another account with the email still holds", async () => {
+    const owner = await seedUser({ username: "pair" });
+    await seedUser({ username: "pair-other", email: "pair@example.com", system: "xyz" });
+    await event({ user_id: 999, couple_email: "pair@example.com" });
+    assert.deepEqual((await checkDeletion(sessionFor(owner))).json.data.guestbooks, []);
   });
 });
 
@@ -647,7 +849,9 @@ describe("all or nothing", () => {
     await seedData(owner);
     let time = 1_700_000_000_000;
     const service = new AccountDeletionService(db as never, {}, { now: () => time++ });
-    await Promise.all([1, 2].map(() => service.delete(owner.id, { password: PASSWORD })));
+    await service.sendCode(owner.id, { password: PASSWORD }, "s");
+    const body = { password: PASSWORD, code: lastCode() };
+    await Promise.all([1, 2].map(() => service.delete(owner.id, body, "s")));
     assert.equal(user(owner.id).username.split("_")[1], "1700000000000");
   });
 
@@ -741,8 +945,11 @@ describe("afterwards", () => {
     store.fail.table = undefined;
     failCleanup = true;
     await deleteAccount(token);
+    await confirm(token, "000000");
     const all = logged.join("\n");
     assert.equal(logged.filter((line) => line.includes("/auth/account/delete")).length >= 6, true, all);
+    assert.ok(mailed.length > 0);
+    for (const { code } of mailed) assert.doesNotMatch(all, new RegExp(`\\b${code}\\b`));
     assert.doesNotMatch(all, /quietone|Str0ng!pass|Wr0ng!pass/i);
     assert.ok(all.includes(owner.external_id));
   });
@@ -773,6 +980,13 @@ describe("the placeholder", () => {
     for (const [column, width] of Object.entries(widths)) assert.ok(placeholder.length <= width, column);
     // username_system VARCHAR(512) with a system of up to 256
     assert.ok(`${placeholder}_${"s".repeat(256)}`.length <= 512);
+  });
+
+  test("a stored placeholder is told apart from anything else", () => {
+    assert.ok(isDeletedPlaceholder(placeholder));
+    for (const value of ["!deleted", `${placeholder}@example.com`, "a@example.com"]) {
+      assert.equal(isDeletedPlaceholder(value), false, value);
+    }
   });
 
   test("its prefix can't be signed up or renamed to, in any look-alike", () => {
@@ -836,7 +1050,9 @@ describe("the statements, through the real query builder", () => {
     knex.client.acquireConnection = async () => connection;
     knex.client.releaseConnection = async () => {};
     try {
-      await new AccountDeletionService(new KnexSqlUtilities(knex)).delete(7, { password: PASSWORD });
+      const codes = new EmailedCodes("test", { devBypass: true });
+      const service = new AccountDeletionService(new KnexSqlUtilities(knex), {}, { codes });
+      await service.delete(7, { password: PASSWORD, code: "111111" }, "s");
     } finally {
       await knex.destroy();
     }
