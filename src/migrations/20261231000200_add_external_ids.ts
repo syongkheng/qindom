@@ -10,7 +10,8 @@ import { generateExternalId } from "../utils/ExternalIdUtilities.js";
 // DDL doesn't roll back.
 //
 // `tb_analytics_event.user_id` held the username. It becomes the external id of the account it names,
-// else NULL: IRREVERSIBLE (`down()` removes the columns only).
+// else NULL: IRREVERSIBLE (`down()` removes the columns only). It aborts before changing anything if there
+// are usernames and not one would be converted.
 
 /** No transaction around the whole file: DDL would commit it. The analytics rewrite takes its own. */
 export const config = { transaction: false };
@@ -21,6 +22,9 @@ const TABLES = [
 ] as const;
 /** The only system whose people sign in (and so whose usernames reached analytics). */
 const AUTH_SYSTEM = "fnd";
+const STORED_USER_IDS =
+  "SELECT id, user_id, created_at FROM tb_analytics_event WHERE user_id IS NOT NULL AND user_id <> ''";
+const KNOWN_EXTERNAL_IDS = "SELECT external_id FROM tb_aa_auth_user WHERE external_id IS NOT NULL";
 const UPDATE_CHUNK = 1000;
 
 export interface AnalyticsEventUser {
@@ -47,8 +51,8 @@ export interface AnalyticsUserIdPlan {
  * external id, unless the event is older than the account (the name was someone else's then). Anything
  * else is erased. Compared exactly. Times are Unix ms on both sides.
  *
- * Throws when usernames match but no event passes the date rule: the times can't be what this assumes,
- * and erasing can't be undone.
+ * Throws when there are usernames and not one would be converted, whatever the reason: the data can't be
+ * what this assumes, and erasing can't be undone.
  */
 export function planAnalyticsUserIds(
   events: AnalyticsEventUser[],
@@ -58,10 +62,12 @@ export function planAnalyticsUserIds(
   const byUsername = new Map(accounts.map((account) => [account.username, account]));
   const convert = new Map<string, number[]>();
   const erase: number[] = [];
+  let usernames = 0;
   let named = 0;
 
   for (const event of events) {
     if (externalIds.has(event.user_id)) continue;
+    usernames++;
     const account = byUsername.get(event.user_id);
     if (account) named++;
     if (!account || Number(event.created_at) < Number(account.created_dt)) {
@@ -73,10 +79,13 @@ export function planAnalyticsUserIds(
     else convert.set(account.external_id, [event.id]);
   }
 
-  if (named > 0 && convert.size === 0) {
+  if (usernames > 0 && convert.size === 0) {
     throw new Error(
-      `Analytics user ids: ${named} events name an active account but all are older than it. ` +
-        "Nothing was erased; check the time units of created_at and created_dt.",
+      `Analytics user ids: ${usernames} events hold a username and none can be converted ` +
+        `(${named} name an active account, but are older than it). Nothing was erased. Check that ` +
+        `tb_aa_auth_user has active rows with system '${AUTH_SYSTEM}', that tb_analytics_event.user_id holds ` +
+        "their usernames (exact case), and that created_at and created_dt are both Unix ms. If they really " +
+        "should all be erased, set those user_id values to NULL yourself, then migrate again.",
     );
   }
   return { convert, erase };
@@ -95,33 +104,51 @@ async function setUserId(knex: Knex, value: string | null, ids: number[]): Promi
   }
 }
 
-/** Run inside one transaction: a run that stops part-way must leave every username in place for the next. */
-async function convertAnalyticsUserIds(knex: Knex): Promise<void> {
-  const events = await selectRows<AnalyticsEventUser>(
-    knex,
-    "SELECT id, user_id, created_at FROM tb_analytics_event WHERE user_id IS NOT NULL AND user_id <> ''",
-  );
-  const accounts = await selectRows<AnalyticsAccount>(
-    knex,
-    "SELECT username, external_id, created_dt FROM tb_aa_auth_user WHERE `system` = ? AND record_status = ?",
-    [AUTH_SYSTEM, RecordStatus.ACTIVE],
-  );
-  const known = await selectRows<{ external_id: string }>(
-    knex,
-    "SELECT external_id FROM tb_aa_auth_user WHERE external_id IS NOT NULL",
-  );
+function activeAccounts<T>(knex: Knex, columns: string): Promise<T[]> {
+  return selectRows<T>(knex, `SELECT ${columns} FROM tb_aa_auth_user WHERE \`system\` = ? AND record_status = ?`, [
+    AUTH_SYSTEM,
+    RecordStatus.ACTIVE,
+  ]);
+}
 
-  const { convert, erase } = planAnalyticsUserIds(events, accounts, new Set(known.map((row) => row.external_id)));
+async function knownExternalIds(knex: Knex): Promise<Set<string>> {
+  const rows = await selectRows<{ external_id: string }>(knex, KNOWN_EXTERNAL_IDS);
+  return new Set(rows.map((row) => row.external_id));
+}
+
+/**
+ * The plan's guard, run before anything is changed. The column may not exist yet, so the username stands in
+ * for each account's external id: only whether anything converts matters here.
+ */
+async function assertAnalyticsUserIdsConvertible(knex: Knex): Promise<void> {
+  const hasExternalIds = await knex.schema.hasColumn("tb_aa_auth_user", "external_id");
+  const events = await selectRows<AnalyticsEventUser>(knex, STORED_USER_IDS);
+  const accounts = await activeAccounts<Omit<AnalyticsAccount, "external_id">>(knex, "username, created_dt");
+  planAnalyticsUserIds(
+    events,
+    accounts.map((account) => ({ ...account, external_id: account.username })),
+    hasExternalIds ? await knownExternalIds(knex) : new Set(),
+  );
+}
+
+/** Run inside one transaction: a run that stops part-way must leave every username in place for the next. */
+async function convertAnalyticsUserIds(knex: Knex): Promise<{ converted: number; erased: number }> {
+  const events = await selectRows<AnalyticsEventUser>(knex, STORED_USER_IDS);
+  const accounts = await activeAccounts<AnalyticsAccount>(knex, "username, external_id, created_dt");
+
+  const { convert, erase } = planAnalyticsUserIds(events, accounts, await knownExternalIds(knex));
   let converted = 0;
   for (const [externalId, ids] of convert) {
     await setUserId(knex, externalId, ids);
     converted += ids.length;
   }
   await setUserId(knex, null, erase);
-  console.log(`Analytics user ids: ${converted} converted to external ids, ${erase.length} erased`);
+  return { converted, erased: erase.length };
 }
 
 export async function up(knex: Knex): Promise<void> {
+  await assertAnalyticsUserIdsConvertible(knex);
+
   for (const { table } of TABLES) {
     if (await knex.schema.hasColumn(table, "external_id")) continue;
     await knex.raw(`ALTER TABLE ${table} ADD COLUMN external_id CHAR(8) CHARACTER SET ascii COLLATE ascii_bin NULL`);
@@ -144,9 +171,11 @@ export async function up(knex: Knex): Promise<void> {
     await knex.raw(`ALTER TABLE ${table} ADD UNIQUE KEY ${uniqueKey} (external_id)`);
   }
 
-  await knex.transaction(convertAnalyticsUserIds);
+  const { converted, erased } = await knex.transaction(convertAnalyticsUserIds);
+  console.log(`Analytics user ids: ${converted} converted to external ids, ${erased} erased`);
 }
 
+// Rolling back then migrating again cannot restore attribution: new ids, and analytics' old ones match nobody.
 export async function down(knex: Knex): Promise<void> {
   for (const { table, uniqueKey } of TABLES) {
     await knex.raw(`ALTER TABLE ${table} DROP KEY ${uniqueKey}, DROP COLUMN external_id`);

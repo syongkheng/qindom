@@ -248,14 +248,25 @@ describe("migration 20261231000200_add_external_ids", () => {
     );
   });
 
-  test("analytics plan: throws rather than erase when the date rule would convert nobody", () => {
-    // seconds against milliseconds
-    assert.throws(
-      () => plan([event(1, "amy", 2), event(2, "gone", 2)], [account("amy", "amyExt01", 1_000)], new Set()),
-      /Nothing was erased/,
-    );
-    // no username matches at all: nothing to doubt
-    assert.deepEqual(plan([event(1, "gone")], [account("amy", "amyExt01")], new Set()), { convert: {}, erase: [1] });
+  test("analytics plan: throws rather than erase when not one username would be converted", () => {
+    const amy = account("amy", "amyExt01", 1_000);
+    const cases: [string, Parameters<typeof planAnalyticsUserIds>][] = [
+      ["seconds against milliseconds", [[event(1, "amy", 2), event(2, "gone", 2)], [amy], new Set()]],
+      ["no username matches", [[event(1, "gone"), event(2, "Amy")], [amy], new Set()]],
+      ["no active fnd account", [[event(1, "amy"), event(2, "bob")], [], new Set()]],
+      ["beside ids already converted", [[event(1, "Kn0wnExt"), event(2, "gone")], [amy], new Set(["Kn0wnExt"])]],
+    ];
+    for (const [name, args] of cases) {
+      assert.throws(
+        () => planAnalyticsUserIds(...args),
+        (err: Error) =>
+          /none can be converted.*Nothing was erased\. Check/.test(err.message) && !/gone|bob/i.test(err.message),
+        name,
+      );
+    }
+    // nothing stored, or only external ids: nothing to doubt
+    assert.deepEqual(plan([], [], new Set()), { convert: {}, erase: [] });
+    assert.deepEqual(plan([event(1, "Kn0wnExt")], [], new Set(["Kn0wnExt"])), { convert: {}, erase: [] });
   });
 
   interface Data {
@@ -272,7 +283,7 @@ describe("migration 20261231000200_add_external_ids", () => {
     const rowsOf = (table: string) => (table === "tb_wedding_rsvp" ? data.rsvps : data.users);
     const knex: any = {
       schema: { hasColumn: async (table: string) => columns.has(table) },
-      transaction: async (work: (trx: unknown) => Promise<void>) => work(knex),
+      transaction: async (work: (trx: unknown) => Promise<unknown>) => work(knex),
       async raw(text: string, bindings: any[] = []) {
         const sql = text.replace(/\s+/g, " ").trim();
         ran.push(sql);
@@ -344,11 +355,40 @@ describe("migration 20261231000200_add_external_ids", () => {
     );
   });
 
-  test("up: the guard leaves every stored username in place", async () => {
-    const data = seed();
-    data.events = [{ id: 1, user_id: "amy", created_at: 2 }];
-    await assert.rejects(externalIdMigration.up(fakeKnex(data).knex), /Nothing was erased/);
-    assert.equal(data.events[0].user_id, "amy");
+  test("up: the guard aborts before anything is changed", async () => {
+    const tooEarly = seed();
+    tooEarly.events = [{ id: 1, user_id: "amy", created_at: 2 }];
+    const noAccounts = seed();
+    noAccounts.users = noAccounts.users.filter((row) => row.username !== "amy");
+
+    for (const data of [tooEarly, noAccounts]) {
+      const before = structuredClone(data);
+      const { knex, ran } = fakeKnex(data);
+      await assert.rejects(externalIdMigration.up(knex), /Nothing was erased/);
+      assert.ok(
+        ran.every((sql) => sql.startsWith("SELECT")),
+        ran.join("\n"),
+      );
+      assert.deepEqual(data, before);
+    }
+  });
+
+  test("up: an empty analytics table passes", async (t) => {
+    const printed: string[] = [];
+    t.mock.method(console, "log", (line: string) => void printed.push(line));
+    await externalIdMigration.up(fakeKnex({ users: [], rsvps: [], events: [] }).knex);
+    assert.deepEqual(printed, ["Analytics user ids: 0 converted to external ids, 0 erased"]);
+  });
+
+  test("up: no counts are printed for a rewrite that did not commit", async (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { knex } = fakeKnex(seed());
+    (knex as any).transaction = async (work: (trx: unknown) => Promise<unknown>) => {
+      await work(knex);
+      throw new Error("commit failed");
+    };
+    await assert.rejects(externalIdMigration.up(knex), /commit failed/);
+    assert.equal(log.mock.callCount(), 0);
   });
 });
 
