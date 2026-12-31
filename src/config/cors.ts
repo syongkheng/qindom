@@ -1,5 +1,6 @@
 import type { CorsOptions } from "cors";
 import { Exceptions } from "../exceptions/AppExceptions.js";
+import { REQUEST_ID_HEADER } from "../utils/logging/RequestLog.types.js";
 
 // Reads are GET, mutations POST (user decision G1: DELETE dropped, no route or fndom call uses it).
 const CORS_METHODS = "GET,POST,OPTIONS";
@@ -38,6 +39,8 @@ export function createCorsOptions(allowedOrigins: readonly string[]): CorsOption
     },
     methods: CORS_METHODS,
     credentials: true,
+    // the sites show it on a server error, so a user can quote it to the admin
+    exposedHeaders: [REQUEST_ID_HEADER],
     optionsSuccessStatus: PREFLIGHT_STATUS,
   };
 }

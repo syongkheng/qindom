@@ -14,15 +14,11 @@ import { AdminStepUpService } from "./AdminStepUp.service.js";
 import { RequestLogStore, requestLogStore } from "../utils/logging/RequestLogStore.js";
 import { RequestLogPageDto, RequestLogSummaryDto } from "../utils/logging/RequestLog.types.js";
 import { getUser, requireRole, route } from "../utils/RequestUtilities.js";
-import { TelegramLogMatrix, TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { Roles } from "./Permission.js";
 import { AuthAdminService } from "./AuthAdmin.service.js";
 import {
   validateRequestLogQuery,
   validateStepUpVerifyBody,
-  validateTelegramChatIdParam,
-  validateTelegramLogToggleBody,
-  validateTelegramModuleKeyParam,
   validateUserIdParam,
   validateUserRolesBody,
 } from "./Auth.validator.js";
@@ -50,7 +46,6 @@ export default function createAuthAdminController(
 ): Router {
   const router = Router();
   const svc = new AuthAdminService(db);
-  const telegramLogSubscriptions = new TelegramLogSubscriptionService(db);
 
   // The two steps that earn the token, so they can't ask for it.
   router.post(
@@ -113,38 +108,6 @@ export default function createAuthAdminController(
       requireOwner(req);
       return cr.ok<RequestLogSummaryDto>(await requestLogs.summary());
     }),
-  );
-
-  // Full chat × module matrix (every whitelisted chat with an active telegram_chat_id).
-  router.get(
-    "/telegram-log-subscriptions",
-    ADMIN_MIDDLEWARE,
-    route(
-      "AuthAdminController.GET /admin/telegram-log-subscriptions",
-      "Failed to load Telegram log subscriptions",
-      async (req, cr) => {
-        requireOwner(req);
-        return cr.ok<TelegramLogMatrix>(await telegramLogSubscriptions.listMatrix());
-      },
-    ),
-  );
-
-  // Turns one chat's alerts for one module on/off; answers with the refreshed matrix.
-  router.post(
-    "/telegram-log-subscriptions/:chatId/:moduleKey",
-    ADMIN_MIDDLEWARE,
-    route(
-      "AuthAdminController.POST /admin/telegram-log-subscriptions/:chatId/:moduleKey",
-      "Failed to update Telegram log subscription",
-      async (req, cr) => {
-        requireOwner(req);
-        const moduleKey = validateTelegramModuleKeyParam(req.params.moduleKey);
-        const chatId = validateTelegramChatIdParam(req.params.chatId);
-        const { enabled } = validateTelegramLogToggleBody(req.body);
-        await telegramLogSubscriptions.setEnabled(chatId, moduleKey, enabled);
-        return cr.ok<TelegramLogMatrix>(await telegramLogSubscriptions.listMatrix());
-      },
-    ),
   );
 
   return router;

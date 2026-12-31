@@ -47,7 +47,7 @@ async function startServer() {
   const server = app.listen(port, () => {
     logger.info(LOG_TAG, `Server started on port: ${port}`);
     logger.info(LOG_TAG, `Environment: ${APP_ENV} (env file: ${ENV_FILE})`);
-    // From here on the crash guard also alerts the subscribed chats (prd + bot token only, deduplicated).
+    // From here on the crash guard also alerts the ticked admins (prd + bot token only, deduplicated).
     setupCrashAlerts(db);
     // Telegram bot polling is the only place a new admin's chat_id is captured (/start, for
     // tb_telegram_admin). The CDN upload/serve path doesn't need it. polling_error is caught and

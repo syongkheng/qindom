@@ -4,6 +4,8 @@ import { BaseException, Exceptions } from "../exceptions/AppExceptions.js";
 import { IDecodedTokenUser } from "../token/Token.types.js";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
 
+const MIN_SERVER_ERROR = 500;
+
 /** Shown when neither X-Real-IP nor the socket address is known. */
 export const UNKNOWN_IP = "Unknown";
 
@@ -43,6 +45,7 @@ export function requireRole(req: Request, ...roles: string[]): void {
 
 export function handleException(err: unknown, cr: ControllerResponse, logLabel: string, fallback: string): Response {
   if (err instanceof BaseException) {
+    if (err.httpStatus >= MIN_SERVER_ERROR) cr.noteError(logLabel, err);
     return cr.result(err.httpStatus, err.name, err.toResponseMessage());
   }
   return cr.ko(fallback, { source: logLabel, error: err });

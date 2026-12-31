@@ -31,6 +31,12 @@ const SESSION_CHECK_FAILED_MESSAGE = "Failed to check your session. Please try a
 const MANDATORY_LABEL = "MandatoryTokenFilter";
 const OPTIONAL_LABEL = "OptionalTokenFilter";
 
+/** The frozen 401/403 bodies carry no `data.code`, so the reason is noted for the log. */
+function refuse(res: Response, cr: ControllerResponse, status: number, code: string, message: string): Response {
+  res.locals.errorCode = code;
+  return cr.result(status, code, message);
+}
+
 /**
  * Double-submit check: on non-safe methods the `X-CSRF-Token` header must equal the `csrf_token` cookie
  * (timing-safe). Lengths are compared in UTF-8 bytes (user decision M3), so a header with the cookie's
@@ -130,15 +136,15 @@ export const MandatoryTokenFilter = async (req: Request, res: Response, next: Ne
       req.user = check.user;
       return next();
     case "missing":
-      return cr.result(UNAUTHORIZED, TOKEN_INVALID, AUTH_REQUIRED_MESSAGE);
+      return refuse(res, cr, UNAUTHORIZED, TOKEN_INVALID, AUTH_REQUIRED_MESSAGE);
     case "expired":
-      return cr.result(UNAUTHORIZED, TOKEN_INVALID, SESSION_EXPIRED_MESSAGE);
+      return refuse(res, cr, UNAUTHORIZED, TOKEN_INVALID, SESSION_EXPIRED_MESSAGE);
     case "invalid":
-      return cr.result(UNAUTHORIZED, TOKEN_INVALID, INVALID_TOKEN_MESSAGE);
+      return refuse(res, cr, UNAUTHORIZED, TOKEN_INVALID, INVALID_TOKEN_MESSAGE);
     case "revoked":
-      return cr.result(UNAUTHORIZED, TOKEN_INVALID, SESSION_REVOKED_MESSAGE);
+      return refuse(res, cr, UNAUTHORIZED, TOKEN_INVALID, SESSION_REVOKED_MESSAGE);
     case "csrf":
-      return cr.result(FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
+      return refuse(res, cr, FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
     case "failed":
       return handleException(check.error, cr, MANDATORY_LABEL, SESSION_CHECK_FAILED_MESSAGE);
   }
@@ -157,7 +163,7 @@ export const OptionalTokenFilter = async (req: Request, res: Response, next: Nex
       req.user = check.user;
       return next();
     case "csrf":
-      return new ControllerResponse(req, res).result(FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
+      return refuse(res, new ControllerResponse(req, res), FORBIDDEN, CSRF_INVALID, CSRF_INVALID_MESSAGE);
     case "failed":
       return handleException(
         check.error,

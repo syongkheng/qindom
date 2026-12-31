@@ -87,10 +87,5 @@ export const AVATAR_PARTS = {
 export const AVATAR_COLOURS = ["skinColor", "hairColor", "topColor", "bottomColor"] as const;
 export const COLOUR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
-/**
- * Guest and wall requests: everything under /guestbook except the owner's /guestbook/admin. They aren't pushed to
- * the Telegram request log.
- */
+/** Everything under /guestbook, the owner's /guestbook/admin included: its own limiters and body cap. */
 export const isGuestbookPath = (path: string): boolean => /^\/guestbook(\/|$)/i.test(path);
-
-export const isGuestbookPublicPath = (path: string): boolean => /^\/guestbook(?!\/admin(\/|$))(\/|$)/i.test(path);

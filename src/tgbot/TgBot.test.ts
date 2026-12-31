@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { AddressInfo } from "node:net";
 import express, { RequestHandler } from "express";
 import cookieParser from "cookie-parser";
-import { TgBotService, toTgAdminDto } from "./TgBot.service.js";
+import { clearAlertChatCache, TgBotService, toTgAdminDto } from "./TgBot.service.js";
 import createTgBotController from "./TgBot.controller.js";
-import { validateAdminBody } from "./TgBot.validator.js";
+import { validateAdminAlertsBody, validateAdminBody } from "./TgBot.validator.js";
 import { BaseException } from "../exceptions/AppExceptions.js";
 import { Roles } from "../auth/Permission.js";
 import { signStepUpToken } from "../auth/AdminStepUp.js";
@@ -68,6 +68,7 @@ const admin = (telegramUserId: number, extra: Row = {}): Row => ({
   telegram_user_id: telegramUserId,
   telegram_chat_id: null,
   added_dt: telegramUserId,
+  receives_alerts: 0,
   record_status: "A",
   ...extra,
 });
@@ -81,10 +82,13 @@ const codeOf = (expected: string) => (err: unknown) => {
 // ── Mappers ──
 
 test("toTgAdminDto maps columns to camelCase", () => {
-  assert.deepEqual(toTgAdminDto({ id: 1, telegram_user_id: 42, added_dt: 99 }), {
-    id: 1,
+  const row = { telegram_user_id: 42, added_dt: 99, receives_alerts: 1, telegram_chat_id: null };
+  assert.equal(toTgAdminDto({ ...row, telegram_chat_id: 7 }).hasStarted, true);
+  assert.deepEqual(toTgAdminDto(row), {
     telegramUserId: 42,
     addedAt: 99,
+    hasStarted: false,
+    receivesAlerts: true,
   });
 });
 
@@ -137,6 +141,56 @@ test("storeAdminChatId only updates an active admin", async () => {
   assert.equal(rows[1].telegram_chat_id, null);
 });
 
+// ── Recipients ──
+
+test("alert chats: active, ticked and started the bot only; cached until an admin changes", async () => {
+  clearAlertChatCache();
+  const { db, rows } = fakeDb([
+    admin(1, { telegram_chat_id: 11, receives_alerts: 1 }),
+    admin(2, { telegram_chat_id: 22 }), // not ticked
+    admin(3, { receives_alerts: 1 }), // never sent /start
+    admin(4, { telegram_chat_id: 44, receives_alerts: 1, record_status: "I" }),
+  ]);
+  const svc = new TgBotService(db);
+  assert.deepEqual(await svc.listAlertChatIdsCached(), [11]);
+
+  rows[1].receives_alerts = 1; // behind the service's back: still cached
+  assert.deepEqual(await svc.listAlertChatIdsCached(), [11]);
+
+  await svc.setReceivesAlerts(2, true);
+  assert.deepEqual(await svc.listAlertChatIdsCached(), [11, 22]);
+  await svc.setReceivesAlerts(1, false);
+  assert.deepEqual(await svc.listAlertChatIdsCached(), [22]);
+  await svc.storeAdminChatId(3, 33);
+  assert.deepEqual(await svc.listAlertChatIdsCached(), [22, 33]);
+  await svc.removeFromWhitelist(2);
+  assert.deepEqual(await svc.listAlertChatIdsCached(), [33]);
+});
+
+test("setReceivesAlerts: unknown or removed admin → 404; removing unticks, so re-adding stays unticked", async () => {
+  const { db, rows } = fakeDb([admin(1, { receives_alerts: 1 }), admin(2, { record_status: "I" })]);
+  const svc = new TgBotService(db);
+  await assert.rejects(svc.setReceivesAlerts(2, true), codeOf("entity_not_found"));
+  await assert.rejects(svc.setReceivesAlerts(9, true), codeOf("entity_not_found"));
+  await svc.removeFromWhitelist(1);
+  await svc.addToWhitelist(1);
+  assert.equal(rows[0].record_status, "A");
+  assert.equal(rows[0].receives_alerts, 0);
+});
+
+test("validateAdminAlertsBody: the flag must be a boolean", () => {
+  assert.deepEqual(validateAdminAlertsBody({ telegramUserId: "5", receivesAlerts: false }), {
+    telegramUserId: 5,
+    receivesAlerts: false,
+  });
+  for (const receivesAlerts of [undefined, 1, "true"]) {
+    assert.throws(
+      () => validateAdminAlertsBody({ telegramUserId: 5, receivesAlerts }),
+      codeOf("invalid_request_receivesAlerts"),
+    );
+  }
+});
+
 // ── HTTP ──
 
 async function startApp(roles: string[], rows: Row[] = []) {
@@ -168,6 +222,7 @@ test("HTTP: admin routes without SYSTEM_R5 → 403 forbidden_access", async () =
     await fetch(`${base}/admin/list`),
     await post(`${base}/admin/add`, { telegramUserId: 1 }),
     await post(`${base}/admin/remove`, { telegramUserId: 1 }),
+    await post(`${base}/admin/receives-alerts`, { telegramUserId: 1, receivesAlerts: true }),
   ]) {
     assert.equal(res.status, 403);
     assert.equal((await res.json()).data.code, "forbidden_access");
@@ -182,4 +237,18 @@ test("HTTP: owner add without telegramUserId → 400; list → camelCase array",
   const list = await fetch(`${base}/admin/list`);
   assert.equal(list.status, 200);
   assert.deepEqual((await list.json()).data, []);
+});
+
+test("HTTP: owner ticks an admin; the list shows it; a non-admin → 404", async () => {
+  const base = await startApp([Roles.OWNER], [admin(5)]);
+  const ok = await post(`${base}/admin/receives-alerts`, { telegramUserId: 5, receivesAlerts: true });
+  assert.equal(ok.status, 200);
+  assert.deepEqual((await ok.json()).data, { updated: true });
+  const list = await fetch(`${base}/admin/list`);
+  // the auto-increment id stays on the server
+  assert.deepEqual((await list.json()).data, [
+    { telegramUserId: 5, addedAt: 5, hasStarted: false, receivesAlerts: true },
+  ]);
+  const missing = await post(`${base}/admin/receives-alerts`, { telegramUserId: 6, receivesAlerts: true });
+  assert.equal(missing.status, 404);
 });

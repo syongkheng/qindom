@@ -2,7 +2,9 @@ import type { IncomingMessage, Server } from "http";
 import type { Duplex } from "stream";
 import type { RawData } from "ws";
 import { toMessage } from "./ErrorUtilities.js";
-import { logger } from "./logging/Logger.js";
+import { createLogRef, logger } from "./logging/Logger.js";
+import { recordRequest } from "./logging/RequestRecorder.js";
+import { describeError } from "./logging/ErrorDetail.js";
 
 /** Base for parsing the request path only; the host is never used. */
 const URL_PARSE_BASE = "http://localhost";
@@ -20,11 +22,33 @@ export type HttpStatus = (typeof HttpStatus)[keyof typeof HttpStatus];
 
 export type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
-export function rejectUpgrade(socket: Duplex, status: HttpStatus): void {
+const UPGRADE_REFUSED = "upgrade_refused";
+
+/** `error` is what made it a 500; it goes to the log with its stack, never to the client. */
+export function rejectUpgrade(req: IncomingMessage, socket: Duplex, status: HttpStatus, error?: unknown): void {
   try {
     socket.write(`HTTP/1.1 ${status.code} ${status.reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   } finally {
     socket.destroy();
+    logRefusedUpgrade(req, status, error);
+  }
+}
+
+/** The same line and record as a refused request. Unknown paths (bots) are printed but not kept. */
+function logRefusedUpgrade(req: IncomingMessage, status: HttpStatus, error: unknown): void {
+  try {
+    recordRequest({
+      ref: createLogRef("req"),
+      req,
+      url: req.url ?? "/",
+      status: status.code,
+      ms: 0,
+      errorCode: UPGRADE_REFUSED,
+      error: error === undefined ? status.reason : describeError(error),
+      keep: status !== HttpStatus.NOT_FOUND && status !== HttpStatus.BAD_REQUEST,
+    });
+  } catch (err) {
+    logger.error(LOG_TAG, `Failed to log a refused upgrade: ${toMessage(err)}`);
   }
 }
 
@@ -58,7 +82,7 @@ function createDispatcher(server: Server): Dispatcher {
       const path = upgradePath(req.url);
       const handler = path === null ? undefined : routes.get(path);
       if (handler) handler(req, socket, head);
-      else rejectUpgrade(socket, path === null ? HttpStatus.BAD_REQUEST : HttpStatus.NOT_FOUND);
+      else rejectUpgrade(req, socket, path === null ? HttpStatus.BAD_REQUEST : HttpStatus.NOT_FOUND);
     } catch (err) {
       logger.error(LOG_TAG, `upgrade failed: ${toMessage(err)}`);
       socket.destroy();

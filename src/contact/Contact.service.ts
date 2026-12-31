@@ -1,5 +1,5 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
-import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
+import { TgBotService } from "../tgbot/TgBot.service.js";
 import { escapeTelegramHtml, getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
@@ -34,14 +34,14 @@ export function renderContactMessage(body: ContactMessageBody, receivedAt = new 
 }
 
 export class ContactService {
-  private readonly subscriptions: TelegramLogSubscriptionService;
+  private readonly admins: TgBotService;
 
   constructor(db: KnexSqlUtilities) {
-    this.subscriptions = new TelegramLogSubscriptionService(db);
+    this.admins = new TgBotService(db);
   }
 
   /**
-   * Sends the message to every subscribed Telegram chat (the whitelisted admins who have DM'd the bot).
+   * Sends the message to every admin ticked to receive alerts (who has started the bot).
    * Honeypot hits are dropped silently. No bot token or no chat → 500 (server config); a send that
    * fails for every chat → 502. One chat failing while another succeeds still counts as delivered.
    */
@@ -53,9 +53,9 @@ export class ContactService {
       logger.error(LOG_LABEL, "Telegram bot token is not set");
       throw new Exceptions.Unknown();
     }
-    const chatIds = await this.subscriptions.listSubscribedChatIdsCached();
+    const chatIds = await this.admins.listAlertChatIdsCached();
     if (chatIds.length === 0) {
-      logger.error(LOG_LABEL, "No subscribed Telegram chat to deliver to");
+      logger.error(LOG_LABEL, "No admin is set to receive alerts, so there is nobody to deliver to");
       throw new Exceptions.Unknown();
     }
 

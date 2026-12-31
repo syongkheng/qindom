@@ -13,7 +13,7 @@
 | `POST` | `/wedding/rsvp`                   | `WeddingRsvpBody` (below)                                                       | `WeddingRsvpSubmittedDto` `{ pin, notice }`                                                                           |
 | `POST` | `/wedding/rsvp/preflight`         | `{ email }`                                                                     | `WeddingRsvpPreflightDto` `{ exists, hasEmail }` (registrant or guest; `hasEmail` always equals `exists`)             |
 | `GET`  | `/wedding/rsvp/status?name=&pin=` | both required; `pin` = 4 digits                                                 | `WeddingRsvpStatusDto` `{ matches: WeddingRsvpStatusMatchDto[] }` (0 or 1)                                            |
-| `POST` | `/wedding/visit`                  | `{ language?, timezone?, screen?, referrer?, path? }` (clipped, never rejected) | **204**, no body. Relays a Telegram alert (device/OS/browser, IP, referrer) to every subscribed chat; nothing stored. |
+| `POST` | `/wedding/visit`                  | `{ language?, timezone?, screen?, referrer?, path? }` (clipped, never rejected) | **204**, no body. Relays a Telegram alert (device/OS/browser, IP, referrer) to the admins ticked to receive alerts; nothing stored. |
 
 `WeddingRsvpBody` (strings trimmed; blank optional → `null`; caps = column widths):
 

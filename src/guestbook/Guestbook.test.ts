@@ -15,8 +15,6 @@ import { logger } from "../utils/logging/Logger.js";
 import { sanitizePath } from "../utils/logging/LogSanitizer.js";
 import { signToken } from "../token/Token.service.js";
 import mysqlDb from "../config/db/mysql.js";
-import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
-import { TelegramLogSender } from "../utils/logging/TelegramLogSender.js";
 import { GuestbookService } from "./Guestbook.service.js";
 import { GuestbookAdminService, toCsvCell } from "./GuestbookAdmin.service.js";
 import createGuestbookAdminController from "./GuestbookAdmin.controller.js";
@@ -60,7 +58,6 @@ import {
   MAX_SECRET_NOTES_PER_GUEST,
   REPLAY_NOTES_CONSENT_VERSION,
   SAME_MOMENT_MS,
-  isGuestbookPublicPath,
 } from "./Guestbook.constants.js";
 import { NOTE_KEY_ENV, openNote, sealNote, signUnlock, UNLOCK_TTL_MS, verifyUnlock } from "./Guestbook.notes.js";
 import { NOTES_CODE_COOLDOWN_MS, NOTES_CODE_TTL_MS, NoteCodes } from "./Guestbook.codes.js";
@@ -2233,13 +2230,7 @@ describe("Guestbook secret notes", () => {
 });
 
 describe("Guestbook paths", () => {
-  test("public paths exclude the organiser's", () => {
-    for (const path of ["/guestbook", "/guestbook/me", "/GUESTBOOK/wall", "/guestbook/administer"]) {
-      assert.ok(isGuestbookPublicPath(path), path);
-    }
-    for (const path of ["/guestbook/admin", "/guestbook/admin/event", "/Guestbook/Admin/", "/guestbooks"]) {
-      assert.ok(!isGuestbookPublicPath(path), path);
-    }
+  test("a join token never reaches the log", () => {
     assert.equal(sanitizePath("/guestbook/join/abc123?table=1"), "/guestbook/join/[Redacted]");
   });
 });
@@ -2249,7 +2240,6 @@ describe("Guestbook HTTP + WebSockets", () => {
   let base: string;
   let port: number;
   let context: Awaited<ReturnType<typeof setup>>;
-  const alerts: number[][] = [];
   const closers: (() => void)[] = [];
   const lines: string[] = [];
 
@@ -2257,8 +2247,7 @@ describe("Guestbook HTTP + WebSockets", () => {
     for (const level of ["info", "warn", "error"] as const) {
       mock.method(logger, level, (_tag: string, message: string) => lines.push(message));
     }
-    mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => [1]);
-    mock.method(TelegramLogSender, "send", (chats: number[]) => alerts.push(chats));
+    mock.method(logger, "request", (_level: string, status: number, line: string) => lines.push(`${status} ${line}`));
     context = await setup();
     const app = createApp({
       db: context.db,
@@ -2298,7 +2287,7 @@ describe("Guestbook HTTP + WebSockets", () => {
     ...extra,
   });
 
-  test("join over HTTP: not globally rate limited, not alerted, token and note never logged", async () => {
+  test("join over HTTP: not globally rate limited, token and note never logged", async () => {
     const { event } = context;
     const res = await fetch(`${base}/guestbook/join/${event.joinToken}`, {
       method: "POST",
@@ -2320,7 +2309,6 @@ describe("Guestbook HTTP + WebSockets", () => {
     }
     assert.equal((await fetch(`${base}/guestbook/wall`, { headers: headers() })).status, 401);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(alerts.every((chats) => chats.length === 0));
     const log = lines.join("\n");
     for (const secret of [event.joinToken, event.wallKey, data.guestToken, SECRET_NOTE]) {
       assert.ok(!log.includes(secret));
@@ -2761,7 +2749,6 @@ describe("Guestbook HTTP + WebSockets", () => {
     const wall = await open(GUESTBOOK_WS_WALL_PATH, { type: "auth", key: event.wallKey });
     await wall.next("snapshot");
     wall.ws.send(JSON.stringify({ type: "stage", stage: "away" }));
-    const alerted = alerts.length;
 
     let res = await press("toast");
     for (let i = 0; i < 50 && !((await res.clone().json()) as any).data.refused; i++) {
@@ -2772,8 +2759,6 @@ describe("Guestbook HTTP + WebSockets", () => {
     assert.deepEqual(((await res.json()) as { data: object }).data, { screens: 0, refused: true });
     assert.deepEqual(((await (await press("march")).json()) as { data: object }).data, { screens: 1 });
     assert.deepEqual(await wall.next("cue"), { type: "cue", cue: "march" });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(alerts.slice(alerted).every((chats) => chats.length === 0));
 
     wall.ws.terminate();
     user.mock.restore();

@@ -171,9 +171,9 @@ export function attachGuestbookWebSockets(server: Server, deps: GuestbookWebSock
   const handle =
     (wss: WebSocketServer, onSocket: (ws: WebSocket) => void) =>
     (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-      if (!limiter.allow(req)) return rejectUpgrade(socket, HttpStatus.TOO_MANY_REQUESTS);
+      if (!limiter.allow(req)) return rejectUpgrade(req, socket, HttpStatus.TOO_MANY_REQUESTS);
       const origin = req.headers.origin;
-      if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(socket, HttpStatus.FORBIDDEN);
+      if (!origin || !allowedOrigins.includes(origin)) return rejectUpgrade(req, socket, HttpStatus.FORBIDDEN);
       wss.handleUpgrade(req, socket, head, onSocket);
     };
 

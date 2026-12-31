@@ -65,7 +65,7 @@ Each feature folder `src/<module>/` holds:
 - Binary/raw responses use `route(label, fallback, async (req, _cr, res) => …)`: finish every lookup and upstream call **before** the first `setHeader` so failures still get the JSON error; send with `res.end(buffer)`.
 - Controllers hold no business logic and no SQL. Request-body checks go in the module's validator, not inline `V.required(...)` calls in the handler.
 - When removing an ingestion source, keep its enum value and read-side defaults (with a dated comment) as long as stored rows carry it; remove only the write path.
-- When a module is removed: endpoints another feature still uses move to the module that owns their tables; its drop migration also clears its `tb_telegram_log_subscription` rows, and its `TelegramLogModules` entry goes.
+- When a module is removed: endpoints another feature still uses move to the module that owns their tables.
 - Round-trip update bodies: a field **absent** = unchanged, **sent blank** (`""`/`null`) = NULL. Validators return `undefined` for absent (`OptionalField<T>`); inserts fill defaults explicitly; an update with no columns is skipped. When both spellings are sent, camelCase wins whenever present (never `??` for this).
 - Frontend: clearing a field sends `null` or `""`, never `undefined` (JSON drops it). Text inputs get `maxlength` from a constants file mirroring the backend column widths, with "keep in sync" comments in both repos.
 - Public (unauthenticated) DTOs are separate types that omit internal ids, owner identifiers and secrets.
@@ -79,10 +79,19 @@ Each feature folder `src/<module>/` holds:
 
 ## 4b. Logging
 
-- One line per request, written by `RestRequestLogger`: id, method, path, status, error code, time, IP. Services and validators don't log their steps.
-- The same request is kept for 7 days by `RequestLogStore` (the OWNER's log search), with the user id and the sanitised 4xx message or 500 stack. Never add bodies, query strings or headers to it.
+- One line per request, written by `RestRequestLogger` (the app's first middleware): date and time (SGT), level (`OK` / `WARN` / `ERROR`), status, method, path, source, time, IP. A 4xx adds its code, a short reason and the ref on the same line; a 5xx adds the stack and causes, every line starting with the ref, so one grep returns it all. A success says no more than the line. Services and validators don't log their steps.
+- Only `ERROR` goes to stderr. The level is right-aligned with one space before the status, and colour (dev and prd; off with `NO_COLOR` and in tests) covers both as one span, so `ERROR 500` and `WARN 401` can be searched.
+- Printed stacks hide `node_modules` and Node frames, saying how many; the stored log keeps them.
+- A request is logged exactly once, also when the client leaves first (`client_aborted`; 499 if it was never answered). Requests no route answers are printed, never stored, whatever refused them.
+- Secrets are redacted by name (any `*password`, `*token`, `*secret`, `*api_key`, … followed by `=` or `:`) and in connection URLs (`LogSanitizer.ts`). A new kind of secret gets its word and a test there.
+- The ref is the `X-Request-Id` (`req_…`); everything logged while serving carries it, and an error outside a request gets its own (`err_…`). Users see it on server errors, so the sites show it.
+- A failure whose response body has no `data.code` sets a log-only reason in `res.locals.errorCode`. Never change a response body to improve a log.
+- A typed 5xx that wraps a caught error keeps it: `throw Object.assign(new Exceptions.X(), { cause: error })`.
+- The same request is kept for 7 days by `RequestLogStore` (the OWNER's log search), with the source, the user id and the sanitised 4xx message or 5xx stack. Never add bodies, query strings or headers to it.
+- Request logs are not sent to Telegram.
 - A change to who has access (roles) is logged with actor and target.
-- `logger.*` is for what that line can't say: external calls, caught failures, boot. 500s are logged with their stack by `ControllerResponse.ko`.
+- `logger.*` is for what that line can't say: external calls, caught failures, boot. A 5xx's stack is added to its request entry (`ControllerResponse.noteError`), not logged separately.
+- No emails or usernames in a log line, not even masked: name the user by id.
 - Never log request or response bodies, or query strings. Every `logger` line passes through `LogSanitizer.sanitizeText`; a new secret path segment goes in `LogSanitizer.ts`.
 - DB errors keep the driver code + sanitised message, never the SQL or its values (`compileSqlOnError: false`).
 - Don't mark a method `async` unless it awaits something.
@@ -102,7 +111,7 @@ Each feature folder `src/<module>/` holds:
 - Child aggregates for N parents: one `whereIn` query grouped in JS, not one query per parent.
 - Fixed sets of stored string values get an enum-like constant + type (`TransactionSource.V2`), not bare `"v2"`. It lives in the module's `<Module>.types.ts`; the `ITB_*` row type imports it (`import type`) instead of repeating the union.
 - Text length limits count code points (`charLength` / `V.*`); never compare `.length` against a VARCHAR width.
-- All Telegram Bot API sends go through `sendTelegramHtml` / `getTelegramBotToken` (`utils/TelegramUtilities.ts`). A new Express mount needs a `TelegramLogModules` entry (test-enforced).
+- All Telegram Bot API sends go through `sendTelegramHtml` / `getTelegramBotToken` (`utils/TelegramUtilities.ts`). Recipients of the server's messages come from `TgBotService.listAlertChatIdsCached` (the admins ticked on the admin page), never from your own query.
 - Wrapped errors keep the original on `cause` (`Object.assign(new Error(msg), { cause })`).
 - Use `V.requiredText(value, field, max)` / `V.optionalText(value, field, max)` for strings (trim + length cap + blank→null); don't hand-roll trim/length checks.
 - API JSON is **camelCase** everywhere; snake_case column names never reach the client.
@@ -196,6 +205,7 @@ Each feature folder `src/<module>/` holds:
 
 | Date       | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-31 | User: per-request Telegram logging removed (to be revisited); crash alerts, contact-form messages and wedding visit notices go to the admins ticked on the admin page. Logs: one line per request from an app-wide logger, with the source site and a search ref; stacks only in the logs; no emails or usernames in direct log lines (§4b).                                                                                                                             |
 | 2026-12-26 | User: request log search is back for admin.awense.com: a 7-day JSONL store (`RequestLogStore`) keeping sanitised error messages and 500 stacks, never bodies, query strings or headers (§4b).                                                                                                                                                                                                                                                                            |
 | 2026-12-19 | User: simplify logging to shrink the code. The request trace tree, Log Searcher, request-log files and field-level redaction are gone; one sanitised line per request and error (§4b). Unused `KnexSqlUtilities` helpers (transactions, batch writes) were deleted: restore from git if needed.                                                                                                                                                                          |
 | 2026-12-02 | User: fndom session heartbeat removed (`POST /analytics/heartbeat`, `tb_analytic_user_activity` dropped by migration; nothing read it).                                                                                                                                                                                                                                                                                                                                  |

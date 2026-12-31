@@ -63,6 +63,67 @@ describe("sanitizeText (value patterns on any string)", () => {
     test(name, () => assert.equal(sanitizeText(input), expected));
   }
 
+  test("secrets under any prefix, casing or separator, quoted or not", () => {
+    for (const [input, expected] of [
+      ["x-api-key: abc-123", `x-api-key: ${REDACTED}`],
+      ["{ 'x-api-key': 'abc 123' }", `{ 'x-api-key': '${REDACTED}' }`],
+      ["csrf_token=abc123; theme=dark", `csrf_token=${REDACTED}; theme=dark`],
+      ["refresh_token=abc&x=1", `refresh_token=${REDACTED}&x=1`],
+      ["client_secret=abc", `client_secret=${REDACTED}`],
+      ["CLIENT_SECRET = abc", `CLIENT_SECRET = ${REDACTED}`],
+      ["newPassword=hunter2", `newPassword=${REDACTED}`],
+      ["currentPassword: hunter2", `currentPassword: ${REDACTED}`],
+      ['"confirm_password":"hunter 2"', `"confirm_password":"${REDACTED}"`],
+      ["passwordHash=abc", `passwordHash=${REDACTED}`],
+      ["SMTP_PASS=abc DB_PW=def", `SMTP_PASS=${REDACTED} DB_PW=${REDACTED}`],
+      ["secretKey: abc", `secretKey: ${REDACTED}`],
+      ["X-CSRF-Token: abc", `X-CSRF-Token: ${REDACTED}`],
+      ["apiKey=abc", `apiKey=${REDACTED}`],
+      ["x-guest-token: abc", `x-guest-token: ${REDACTED}`],
+    ]) {
+      assert.equal(sanitizeText(input), expected, input);
+      assert.equal(sanitizeText(expected), expected, `twice: ${input}`);
+    }
+  });
+
+  test("the password of a connection URL, and nothing else of it", () => {
+    for (const [input, expected] of [
+      ["mysql://root:hunter2@10.0.0.5:3306/db", `mysql://root:${REDACTED}@10.0.0.5:3306/db`],
+      ["redis://:hunter2@cache:6379", `redis://:${REDACTED}@cache:6379`],
+      ["postgres://app:p@ss@db.internal/x", `postgres://app:${REDACTED}@db.internal/x`],
+    ]) {
+      assert.equal(sanitizeText(input), expected, input);
+      assert.equal(sanitizeText(expected), expected, `twice: ${input}`);
+    }
+  });
+
+  test("reasons, IPs and plain addresses stay readable", () => {
+    for (const safe of [
+      "token_invalid: Authentication required.",
+      "csrf_invalid: Invalid or missing CSRF token.",
+      "api_key_missing: Unauthorized. Missing or invalid API key.",
+      "api_key_invalid: Unauthorized. Missing or invalid API key.",
+      "invalid_request_password",
+      "Duplicate entry for key 'x'",
+      "connect ECONNREFUSED 10.0.0.5:3306",
+      "mysql://10.0.0.5:3306/db",
+      "http://203.0.113.9:3000/a/b",
+      "compass: north",
+      "Unexpected token '}' in JSON",
+    ]) {
+      assert.equal(sanitizeText(safe), safe, safe);
+    }
+  });
+
+  test("long crafted input stays cheap", () => {
+    const started = Date.now();
+    for (const unit of ["a_", "a.", "a-", "-token_key", "x://a:", "a@a.", "+1 "]) {
+      sanitizeText(unit.repeat(Math.ceil(100_000 / unit.length)));
+    }
+    // quadratic patterns take tens of seconds here
+    assert.ok(Date.now() - started < 5000, `${Date.now() - started}ms`);
+  });
+
   test("leaves ids, uuids, request ids, timestamps, status codes and IPs alone", () => {
     for (const safe of [
       "req_912345678abc",
@@ -113,9 +174,9 @@ describe("sanitizePath", () => {
 describe("logger (PM2 lines)", () => {
   test("every line is sanitised; debug is dev-only", (t) => {
     const lines: string[] = [];
-    t.mock.method(console, "warn", (line: string) => lines.push(line));
+    t.mock.method(console, "log", (line: string) => lines.push(line));
     logger.warn("Mailer", "SMTP 550 for alice@example.com, otp=123456");
-    assert.match(lines[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \| WARN  \| Mailer {25}\| /);
+    assert.match(lines[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}  WARN Mailer \| /);
     assert.ok(lines[0].endsWith("SMTP 550 for a****@example.com, otp=[Redacted]"), lines[0]);
   });
 });

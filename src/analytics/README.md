@@ -21,7 +21,7 @@ All responses use the usual envelope `{ code, status, data }`. Errors use the re
 
 ### `POST /analytics/collect` — ingest, contract v1
 
-Public (`OptionalTokenFilter`: a logged-in user's username is stored, otherwise NULL). `analyticsLimiter` 120/min/IP. Not sent to Telegram (`RestRequestLogger` skip list).
+Public (`OptionalTokenFilter`: a logged-in user's username is stored, otherwise NULL). `analyticsLimiter` 120/min/IP.
 
 ```json
 {

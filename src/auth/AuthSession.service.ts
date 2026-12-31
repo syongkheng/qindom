@@ -5,7 +5,6 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
 import { MailerUtilities } from "../utils/MailerUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
-import { maskEmail } from "../utils/logging/LogSanitizer.js";
 import { signToken, verifyToken } from "../token/Token.service.js";
 import { parseRoles } from "./Permission.js";
 import { passwordChangedMail } from "./Auth.emailTemplate.js";
@@ -46,7 +45,7 @@ export class AuthSessionService {
       throw new Exceptions.InvalidLoginCredentials();
     }
     if (user.email_verified !== 1) {
-      logger.warn("AuthSessionService.login", `Unverified login attempt for ${maskEmail(email)}`);
+      logger.warn("AuthSessionService.login", `Unverified login attempt for user ${user.id}`);
       throw new Exceptions.EmailNotVerified();
     }
 
@@ -159,10 +158,7 @@ export class AuthSessionService {
     if (email) {
       // Fire-and-forget: a mail failure must not fail the change.
       MailerUtilities.sendMail(passwordChangedMail(email, user.username)).catch(() => {
-        logger.warn(
-          "AuthSessionService.updatePassword",
-          `Failed to send password-change notification to ${maskEmail(email)}`,
-        );
+        logger.warn("AuthSessionService.updatePassword", `Failed to send password-change notice to user ${userId}`);
       });
     }
     return { token };

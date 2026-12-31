@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { IS_PRD } from "../../config/env.js";
 import { logger } from "../../utils/logging/Logger.js";
+import { describeError } from "../../utils/logging/ErrorDetail.js";
 
 export const ResponseStatus = {
   OK: "Ok",
@@ -35,11 +36,18 @@ export class ControllerResponse {
    * In prd the client only ever sees a generic message.
    */
   ko(data: unknown, cause: { source: string; error: unknown }): Response {
-    const error = cause.error;
-    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
-    logger.error(cause.source, `${this.requestId ?? "no-request-id"} ${detail}`);
-    this.res.locals.errorDetail = detail; // for the request log, which sanitises it
+    this.noteError(cause.source, cause.error);
     return this.send(500, ResponseStatus.KO, IS_PRD ? PRD_INTERNAL_ERROR_MESSAGE : data);
+  }
+
+  /**
+   * Keeps a 5xx's stack and causes for the request's log entry (RequestRecorder sanitises it); the client
+   * never sees it. A failure after that entry was written (the client left long ago) is logged here instead.
+   */
+  noteError(source: string, error: unknown): void {
+    const detail = describeError(error);
+    this.res.locals.errorDetail = detail;
+    if (this.res.locals.logged) logger.error(source, detail);
   }
 
   /** 401 Ko (plain-string body; the x-api-key contract in `ApiKeyFilter`). */
@@ -54,10 +62,11 @@ export class ControllerResponse {
 
   private send(code: number, status: string, data: unknown): Response {
     const responseBody = { code, status, data };
-    // The registry error code (for the request's log line) and message (for the request log)
+    // The registry error code and message, for the request's log entry. A body without a code keeps
+    // the log-only reason its sender put in `res.locals.errorCode`.
     if (code >= 400) {
       const body = data as { code?: string; message?: unknown } | null;
-      this.res.locals.errorCode = body?.code;
+      this.res.locals.errorCode = body?.code ?? this.res.locals.errorCode;
       const message = typeof data === "string" ? data : body?.message;
       if (typeof message === "string") this.res.locals.errorDetail ??= message;
     }

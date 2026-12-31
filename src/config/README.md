@@ -45,19 +45,19 @@ server    Environment: <APP_ENV> (env file: <.env | .env.dev>)
 
 ## Crash guard (log and keep serving)
 
-`installCrashGuard()` (user decision C2, 2026-11-26) registers `uncaughtException` and `unhandledRejection` listeners. An error that escapes every handler while serving (a stream or event callback nobody awaits, a forgotten promise) is written to the PM2 error log as one `crashGuard` line, `[uncaughtException|unhandledRejection] process kept running: <message>` followed by the stack, and **the process does not exit**. It is then also sent to Telegram (user decision X1, 2026-11-27, see below).
+`installCrashGuard()` (user decision C2, 2026-11-26) registers `uncaughtException` and `unhandledRejection` listeners. An error that escapes every handler while serving (a stream or event callback nobody awaits, a forgotten promise) is written to the PM2 error log as one `crashGuard` entry, `[uncaughtException|unhandledRejection] process kept running: <message>` followed by the stack and causes (every line starts with the entry's ref), and **the process does not exit**. It is then also sent to Telegram (user decision X1, 2026-11-27, see below).
 
 Trade-off, chosen deliberately: Node's default (exit, then PM2 restarts) guarantees a clean state but drops every in-flight request and every camera WebSocket, and a request that triggers the bug repeatedly can keep the API down in a restart loop. Keeping the process alive means one bad request can't stop other clients, but the state after an uncaught exception isn't guaranteed (a half-finished operation, a leaked socket or timer). So:
 
-- the guard is a backstop, not error handling: every known un-awaited callback still has its own `try`/`.catch` (camera WS `guard()`, RestRequestLogger's log write, bot `polling_error`), and each `crashGuard` line in the PM2 log is a bug to fix where it happened;
+- the guard is a backstop, not error handling: every known un-awaited callback still has its own `try`/`.catch` (camera WS `guard()`, RestRequestLogger's log line, bot `polling_error`), and each `crashGuard` line in the PM2 log is a bug to fix where it happened;
 - boot failures still exit: `startServer().catch(… process.exit(1))` (missing `JWT_SECRET` / `ALLOWED_ORIGINS`, …) and `initializeDatabase()`'s exit when the DB is unreachable at boot, so PM2's restart loop and deploy.sh's health check still catch a broken deploy;
 - if the process ends up unhealthy anyway, `GET /connectivity` (deploy.sh's health check) or a manual `pm2 restart` is the way out.
 
 ### Telegram alert (`crashAlert.ts`)
 
-The request-log alerts can't carry a process-level error (they describe one request and go to the chats `RestRequestLogger` resolves per request), so the guard has its own send path:
+The guard has no request to answer, so it has its own send path:
 
-- **Who:** every subscribed chat (active `tb_telegram_admin` rows with a `telegram_chat_id`, `TelegramLogSubscriptionService.listSubscribedChatIdsCached`), like request errors, which also ignore the per-module toggles. Sent with `sendTelegramHtml`.
+- **Who:** the admins ticked to receive alerts (`TgBotService.listAlertChatIdsCached`, see `tgbot/README.md`). Sent with `sendTelegramHtml`.
 - **When:** only when `IS_PRD` and `AWENSE_CDN_TELEGRAM_BOT_TOKEN` is set (the token is read on every crash; blank = unset), and only after `setupCrashAlerts(db)` ran in the `listen` callback. A crash during boot, before that, is only logged. Dev crashes stay in the console.
 - **What:** `🚨 Process error (kept running)`, the event type, `APP_ENV`, the message (≤ 500 code points) and the stack (≤ 1500 code points) in a `<pre>`. Text goes through the same best-effort scrubbing as the PM2 lines (`sanitizeText`) and is escaped.
 - **How often:** the same event type + message at most once per `CRASH_ALERT_DEDUPE_WINDOW_MS` (5 min), and at most `CRASH_ALERT_MAX_PER_WINDOW` (10) alerts per 5 min in total, so a crash loop (even one whose message carries an id) can't flood the chat. Suppressed repeats are still in the PM2 log, one line each.

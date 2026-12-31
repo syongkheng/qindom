@@ -7,7 +7,7 @@ import db from "./db/mysql.js";
 import { DB_PORT, readDbConnection } from "./db/connection.js";
 import { EventEmitter } from "node:events";
 import { createCorsOptions, parseAllowedOrigins, requireAllowedOrigins } from "./cors.js";
-import { CRASH_GUARD_TAG, describeCrash, installCrashGuard } from "./crashGuard.js";
+import { CRASH_GUARD_TAG, describeCrash, installCrashGuard, UNHANDLED_REJECTION } from "./crashGuard.js";
 import {
   alertCrash,
   buildCrashAlertHtml,
@@ -23,7 +23,7 @@ import {
 } from "./crashAlert.js";
 import type KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { TELEGRAM_BOT_TOKEN_ENV } from "../utils/TelegramUtilities.js";
-import { clearTelegramLogSubscriptionCaches } from "../utils/logging/TelegramLogSubscriptionService.js";
+import { clearAlertChatCache } from "../tgbot/TgBot.service.js";
 import { BaseException, ForbiddenAccessException } from "../exceptions/AppExceptions.js";
 
 const SRC_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -215,10 +215,21 @@ describe("crashGuard (C2)", () => {
     assert.equal(exit.mock.callCount(), 0);
   });
 
+  test("a rejection with a plain object is spelled out and sanitised in the log", (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, "error", (line: string) => lines.push(line));
+    const target = new EventEmitter();
+    installCrashGuard(target as never, undefined, () => {});
+    target.emit(UNHANDLED_REJECTION, { email: "alice@example.com", password: "hunter2" });
+    assert.match(lines[0], /process kept running: \{ email: 'a\*{4}@example\.com', password: '\[Redacted\]' \}/);
+    assert.doesNotMatch(lines[0], /hunter2|object Object/);
+  });
+
   test("describeCrash: message + stack for errors, String() otherwise", () => {
     const error = new Error("x");
     assert.equal(describeCrash(error), `x\n${error.stack}`);
     assert.equal(describeCrash(42), "42");
+    assert.equal(describeCrash({ reason: "gone", retry: 2 }), "{ reason: 'gone', retry: 2 }");
   });
 
   test("index.ts installs the guard; boot failures still exit 1", () => {
@@ -414,12 +425,9 @@ describe("crash alerts (X1)", () => {
     assert.equal(truncateText("😀😀😀", 2), "😀😀…");
   });
 
-  describe("setupCrashAlerts → subscribed chats via sendTelegramHtml (fetch stubbed)", () => {
+  describe("setupCrashAlerts → ticked admins via sendTelegramHtml (fetch stubbed)", () => {
     const fakeDb = {
-      raw: async () => [
-        { telegram_user_id: 1, telegram_chat_id: 111 },
-        { telegram_user_id: 2, telegram_chat_id: 222 },
-      ],
+      find: async () => [{ telegram_chat_id: 111 }, { telegram_chat_id: 222 }],
     } as unknown as KnexSqlUtilities;
 
     async function run(isPrd: boolean, token: string | undefined, fetchImpl: typeof fetch) {
@@ -429,7 +437,7 @@ describe("crash alerts (X1)", () => {
         chatIds.push(JSON.parse(String(init?.body)).chat_id);
         return fetchImpl(input, init);
       }) as typeof fetch;
-      clearTelegramLogSubscriptionCaches();
+      clearAlertChatCache();
       try {
         await withBotToken(token, async () => {
           setupCrashAlerts(fakeDb, { isPrd });
@@ -440,14 +448,14 @@ describe("crash alerts (X1)", () => {
       } finally {
         globalThis.fetch = realFetch;
         resetCrashAlerts();
-        clearTelegramLogSubscriptionCaches();
+        clearAlertChatCache();
       }
       return chatIds;
     }
 
     const ok = (async () => new Response("{}", { status: 200 })) as typeof fetch;
 
-    test("prd + token: every subscribed chat gets the alert", async () => {
+    test("prd + token: every ticked admin gets the alert", async () => {
       assert.deepEqual(await run(true, "123:abc", ok), [111, 222]);
     });
 

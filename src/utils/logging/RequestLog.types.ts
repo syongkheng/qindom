@@ -1,5 +1,8 @@
 // The request log the OWNER searches at /auth/admin/request-logs (RequestLogStore writes and reads it).
 
+/** Sent on every response and readable by the sites (CORS), so a user can quote it and it can be searched. */
+export const REQUEST_ID_HEADER = "X-Request-Id";
+
 /** One finished request. Never bodies, query strings or headers. */
 export interface RequestLogRecord {
   /** When the response finished (ms epoch). */
@@ -13,8 +16,10 @@ export interface RequestLogRecord {
   errorCode: string | null;
   ms: number;
   ip: string;
+  /** Which site or caller sent it (`requestSource`); absent on lines written before it was recorded. */
+  source?: string;
   userId?: number;
-  /** 4xx: the error message; 500: the stack. Sanitised and capped. */
+  /** 4xx: the error message; 5xx: the stack and its causes. Sanitised and capped. */
   error?: string;
 }
 
@@ -28,11 +33,13 @@ export const RequestLogStatus = {
 export type RequestLogStatus = (typeof RequestLogStatus)[keyof typeof RequestLogStatus];
 
 export interface RequestLogQuery {
-  /** Case-insensitive, over id, path, errorCode, error and ip. */
+  /** Case-insensitive, over id, path, source, errorCode, error and ip. */
   q?: string;
   /** Case-insensitive part of the path. */
   path?: string;
   method?: string;
+  /** Case-insensitive, the whole source label. */
+  source?: string;
   status: RequestLogStatus;
   /** "YYYY-MM-DD" (APP_TIMEZONE); absent = every day kept. */
   date?: string;

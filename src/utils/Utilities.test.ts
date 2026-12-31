@@ -30,7 +30,7 @@ describe("toDecimalNumber", () => {
   });
 
   test("garbage → null with one PM2 warning naming the field (never NaN, never a string)", (t) => {
-    const warn = t.mock.method(console, "warn", () => {});
+    const warn = t.mock.method(console, "log", () => {});
     for (const garbage of ["", " ", "abc", "12,50", "1e3", "0x10", " 12.5", "12.", NaN, Infinity]) {
       assert.equal(toDecimalNumber(garbage, "amount"), null, String(garbage));
     }
@@ -67,6 +67,9 @@ describe("sha256Hex / toMessage", () => {
     assert.equal(toMessage(new Error("x")), "x");
     assert.equal(toMessage("plain"), "plain");
     assert.equal(toMessage(42), "42");
+    assert.equal(toMessage(null), "null");
+    assert.equal(toMessage({ a: { b: 1 } }), "{ a: { b: 1 } }");
+    assert.equal(toMessage(Object.create(null)), "[Object: null prototype] {}");
   });
 });
 

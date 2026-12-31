@@ -5,6 +5,7 @@ import type { Server } from "node:http";
 import express, { RequestHandler } from "express";
 import createDebugController from "./Debug.controller.js";
 import { logger } from "../utils/logging/Logger.js";
+import { RestRequestLogger } from "../middlewares/RestRequestLogger.js";
 
 // The controller on a throwaway server (non-prd: IS_PRD is false under `npm test`), so the OWNER
 // check is skipped here; the prd lock is covered in app.test.ts.
@@ -14,8 +15,9 @@ describe("HTTP /debug/status/:code", () => {
   let base: string;
 
   before(async () => {
-    mock.method(logger, "error", () => {});
+    mock.method(logger, "request", () => {});
     const app = express();
+    app.use(RestRequestLogger);
     app.use("/debug", createDebugController());
     server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
@@ -60,14 +62,17 @@ describe("HTTP /debug/status/:code", () => {
     }
   });
 
-  test("500 → a real thrown error routed to the 500 fallback, logged to the service error log", async () => {
-    const errorLog = logger.error as unknown as { mock: { callCount(): number } };
-    const before = errorLog.mock.callCount();
+  test("500 → a real thrown error routed to the 500 fallback, logged with its stack", async () => {
+    const requestLog = logger.request as unknown as { mock: { calls: { arguments: unknown[] }[] } };
     const { status, json } = await get("500");
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(status, 500);
     assert.equal(json.status, "Ko");
     assert.equal(json.data, "Simulated failure");
-    assert.equal(errorLog.mock.callCount(), before + 1);
+    const { calls } = requestLog.mock;
+    const [level, , , , detail] = calls[calls.length - 1].arguments;
+    assert.equal(level, "ERROR");
+    assert.match(String(detail), /^Error: Simulated unhandled exception[^\n]*\n\s+at /);
   });
 
   test("out-of-range or non-integer codes → 400 invalid_request_code", async () => {

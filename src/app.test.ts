@@ -5,7 +5,6 @@ import type { Server } from "node:http";
 import { createApp } from "./app.js";
 import type KnexSqlUtilities from "./utils/KnexSqlUtilities.js";
 import type { CameraService } from "./camera/Camera.service.js";
-import { TelegramLogSubscriptionService } from "./utils/logging/TelegramLogSubscriptionService.js";
 import { logger } from "./utils/logging/Logger.js";
 
 // The real app (route table, CORS, headers, 404, ErrorHandler) over a fake DB. Nothing leaves the
@@ -35,7 +34,7 @@ let prd: { server: Server; base: string };
 
 before(async () => {
   mock.method(logger, "info", () => {});
-  mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => []);
+  mock.method(logger, "request", () => {});
   mock.method(logger, "error", () => {});
   dev = await listen(false);
   prd = await listen(true);

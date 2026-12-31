@@ -87,7 +87,10 @@ export const RequestApiKeyFilter = (...allowedPrefixes: ApiKeyPrefix[]) =>
     } catch (err) {
       return handleException(err, cr, LOG_LABEL, LOOKUP_FAILED_MESSAGE);
     }
-    if (userId === null) return cr.badAuthorization(INVALID_API_KEY_MESSAGE);
+    if (userId === null) {
+      res.locals.errorCode = apiKey ? "api_key_invalid" : "api_key_missing"; // for the log only
+      return cr.badAuthorization(INVALID_API_KEY_MESSAGE);
+    }
 
     req.apiKeyUserId = userId;
     next();

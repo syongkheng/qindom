@@ -5,6 +5,8 @@ import KnexSqlUtilities from "./utils/KnexSqlUtilities.js";
 import { IS_PRD } from "./config/env.js";
 import { createCorsOptions } from "./config/cors.js";
 import { globalLimiter } from "./middlewares/RateLimiter.js";
+import { RestRequestLogger } from "./middlewares/RestRequestLogger.js";
+import { markUnmatched } from "./middlewares/UnmatchedPath.js";
 import { mw } from "./middlewares/presets.js";
 import { ErrorHandler } from "./middlewares/ErrorHandler.js";
 import { Exceptions } from "./exceptions/AppExceptions.js";
@@ -112,12 +114,13 @@ function securityHeaders(isPrd: boolean): RequestHandler {
  * (`status` "EntityNotFoundException", `data.code` "entity_not_found") instead of Express's HTML page.
  */
 const notFound: RequestHandler = (req, res) => {
+  res.locals.unmatched = true; // the request log doesn't keep these
   const err = new Exceptions.NotFound(ROUTE_NOT_FOUND_MESSAGE);
   new ControllerResponse(req, res).result(err.httpStatus, err.name, err.toResponseMessage());
 };
 
 /**
- * The Express app, without listening: CORS → security headers → global limiter → cookies/body parsers →
+ * The Express app, without listening: request logger → CORS → security headers → global limiter → cookies/body parsers →
  * route table → JSON 404 → ErrorHandler. index.ts listens and attaches the camera WebSockets.
  */
 export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions = {}): Application {
@@ -126,7 +129,12 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   // Express's weak ETag format (W/"len-hash") fingerprints the framework; responses are uncached JSON anyway.
   app.set("etag", false);
 
-  // CORS first, so preflight OPTIONS requests are answered (204) before the rate limiter.
+  const routes = createRoutes(deps.db, deps.cameraService, isPrd, deps.guestbookRelay);
+
+  // Before everything, so refusals by CORS, the limiter and the body parsers are logged too.
+  app.use(RestRequestLogger);
+  app.use(markUnmatched(routes));
+  // CORS next, so preflight OPTIONS requests are answered (204) before the rate limiter.
   app.use(cors(createCorsOptions(deps.allowedOrigins)));
   app.use(securityHeaders(isPrd));
   // cookies before the limiter: it reads the session to choose a bucket
@@ -136,7 +144,7 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   app.use(express.json({ limit: BODY_LIMIT }));
   app.use(express.urlencoded({ limit: BODY_LIMIT, extended: true, parameterLimit: URLENCODED_PARAMETER_LIMIT }));
 
-  for (const [prefix, preset, router] of createRoutes(deps.db, deps.cameraService, isPrd, deps.guestbookRelay)) {
+  for (const [prefix, preset, router] of routes) {
     app.use(prefix, preset, router);
   }
 

@@ -3,7 +3,7 @@ import { APP_ENV, IS_PRD } from "./env.js";
 import { Time } from "../constants/Time.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { sanitizeText } from "../utils/logging/LogSanitizer.js";
-import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
+import { TgBotService } from "../tgbot/TgBot.service.js";
 import { escapeTelegramHtml, getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import type { CrashEventType } from "./crashGuard.js";
 import { logger } from "../utils/logging/Logger.js";
@@ -130,15 +130,15 @@ export function resetCrashAlerts(): void {
 export const crashAlertsEnabled = (isPrd: boolean = IS_PRD) => isPrd && !!getTelegramBotToken();
 
 /**
- * Called once at boot after the DB is up (the chats come from `tb_telegram_admin`, like the
- * request-log error alerts that go to every subscribed chat). Sends only in prd with a bot token.
+ * Called once at boot after the DB is up (the chats are the admins ticked to receive alerts).
+ * Sends only in prd with a bot token.
  */
 export function setupCrashAlerts(db: KnexSqlUtilities, { isPrd = IS_PRD }: { isPrd?: boolean } = {}): void {
-  const subscriptions = new TelegramLogSubscriptionService(db);
+  const admins = new TgBotService(db);
   activeAlerter = createCrashAlerter({
     isEnabled: () => crashAlertsEnabled(isPrd),
     send: async (html) => {
-      const chatIds = await subscriptions.listSubscribedChatIdsCached();
+      const chatIds = await admins.listAlertChatIdsCached();
       await Promise.all(chatIds.map((chatId) => sendTelegramHtml(chatId, html)));
     },
   });

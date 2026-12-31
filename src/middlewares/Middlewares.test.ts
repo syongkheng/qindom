@@ -10,7 +10,6 @@ import mysqlDb from "../config/db/mysql.js";
 import { signToken } from "../token/Token.service.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { clientIp, getApiKeyUserId } from "../utils/RequestUtilities.js";
-import { TelegramLogSubscriptionService } from "../utils/logging/TelegramLogSubscriptionService.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { mw } from "./presets.js";
 import { RestRequestLogger } from "./RestRequestLogger.js";
@@ -18,13 +17,11 @@ import { RequestHeaderFilter } from "./RequestHeaderFilter.js";
 import { MandatoryTokenFilter, OptionalTokenFilter, resolveSessionUser } from "./TokenFilter.js";
 import { ErrorHandler } from "./ErrorHandler.js";
 import * as Limiters from "./RateLimiter.js";
-import { TelegramLogSender } from "../utils/logging/TelegramLogSender.js";
 import { logger } from "../utils/logging/Logger.js";
 
 // Pins the request pipeline's behaviour (who gets through, CSRF, limiter windows/limits/keys,
-// Telegram alert targets, error shapes). Everything runs in-process: the shared MySQL handle's
-// findOne is mocked onto in-memory tables, log lines and Telegram alerts are captured,
-// and the Telegram subscription lookups are stubbed. Nothing leaves the machine.
+// request log lines, error shapes). Everything runs in-process: the shared MySQL handle's findOne is
+// mocked onto in-memory tables and log lines are captured. Nothing leaves the machine.
 
 type Row = Record<string, any>;
 
@@ -48,19 +45,18 @@ function fakeFindOne(table: string, where: Row = {}, columns: readonly string[] 
   return Promise.resolve(columns.includes("*") ? { ...row } : Object.fromEntries(columns.map((c) => [c, row[c]])));
 }
 
-// ── Captured request log lines / Telegram targets ─────────────────────────────
+// ── Captured request log lines ───────────────────────────────────────────────
 
 interface Logged {
+  level: string;
   line: string;
-  telegramChatIds: number[];
+  ref: string;
+  detail?: string;
 }
 let logged: Logged[] = [];
 let logWaiters: (() => void)[] = [];
 let errors: string[] = [];
-let failSend = false;
-let subscribedChats: number[] = [];
-let failSubscriptions = false;
-let disabled = new Set<string>(); // "chatId:moduleKey"
+let failLog = false;
 
 /** Resolves with the next request log line (written in `res.on("finish")`, after the response). */
 function nextLog(): Promise<Logged> {
@@ -149,6 +145,7 @@ const echoUser: RequestHandler = (req, res) => {
 
 function buildApp() {
   const app = express();
+  app.use(RestRequestLogger); // as app.ts mounts it: before everything
   app.use(cookieParser());
 
   // Express apps for the route presets, as app.ts mounts them.
@@ -157,7 +154,7 @@ function buildApp() {
   echo.all("/", echoUser);
   app.use("/std", json, mw.std, echo);
   app.use("/auth", json, mw.auth, echo);
-  app.use("/optional", json, RestRequestLogger, OptionalTokenFilter, echo);
+  app.use("/optional", json, OptionalTokenFilter, echo);
   const ssRouter = Router();
   ssRouter.all("/", (req, res) => {
     res.status(200).json({ userId: getApiKeyUserId(req) });
@@ -165,14 +162,13 @@ function buildApp() {
   app.use("/sskey", json, mw.ssKey, ssRouter);
   app.use(
     "/typed",
-    RestRequestLogger,
     route("Test.GET /typed", "fallback", () => {
       throw new Exceptions.NotFound("Nope");
     }),
   );
 
-  // Everything else: RestRequestLogger alone, no body parser (req.body stays undefined).
-  app.all("/{*path}", RestRequestLogger, (req, res) => {
+  // Everything else: no body parser (req.body stays undefined).
+  app.all("/{*path}", (req, res) => {
     res.status(Number(req.query.status ?? 200)).json({});
   });
 
@@ -189,17 +185,11 @@ before(async () => {
   process.env.JWT_SECRET = SECRET;
   process.on("unhandledRejection", onUnhandled);
   mock.method(mysqlDb, "findOne", fakeFindOne);
-  mock.method(TelegramLogSender, "send", (telegramChatIds: number[], line: string) => {
-    if (failSend) throw new Error("send failed");
-    logged.push({ line, telegramChatIds });
+  mock.method(logger, "request", (level: string, status: number, line: string, ref: string, detail?: string) => {
+    if (failLog) throw new Error("log failed");
+    logged.push({ level, line: `${status} ${line}`, ref, detail });
+    if (detail) errors.push(detail);
     logWaiters.splice(0).forEach((resolve) => resolve());
-  });
-  mock.method(TelegramLogSubscriptionService.prototype, "listSubscribedChatIdsCached", async () => {
-    if (failSubscriptions) throw new Error("whitelist down");
-    return subscribedChats;
-  });
-  mock.method(TelegramLogSubscriptionService.prototype, "isEnabled", async (chatId: number, moduleKey: string) => {
-    return !disabled.has(`${chatId}:${moduleKey}`);
   });
   mock.method(logger, "info", () => {});
   mock.method(logger, "warn", () => {});
@@ -223,16 +213,13 @@ beforeEach(() => {
   tables[SIRI_KEY_TABLE] = [];
   findOneCalls.length = 0;
   failDb = false;
-  failSend = false;
-  failSubscriptions = false;
-  subscribedChats = [];
-  disabled = new Set();
+  failLog = false;
   logged = [];
   logWaiters = [];
   errors = [];
 });
 
-/** Runs a request and waits for its log line and Telegram send. */
+/** Runs a request and waits for its log line. */
 async function withLog(run: () => Promise<Res>): Promise<{ res: Res; log: Logged }> {
   const logPromise = nextLog();
   const res = await run();
@@ -632,88 +619,104 @@ describe("RequestHeaderFilter", () => {
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe("RestRequestLogger", () => {
-  test("one line per request: id, method, path, status, IP; never the query string or body", async () => {
+  test("one line per request: status, method, path, source, time, IP; never the query string or body", async () => {
     const { res, log } = await withLog(() =>
-      request("GET", "/raw/x?status=418&password=hunter2", { headers: { "X-Real-IP": "203.0.113.9" } }),
+      request("GET", "/raw/x?status=200&password=hunter2", { headers: { "X-Real-IP": "203.0.113.9" } }),
     );
-    assert.equal(res.status, 418);
     const requestId = String(res.headers["x-request-id"]);
     assert.match(requestId, /^req_[0-9a-f]{12}$/);
-    assert.match(log.line, /^req_[0-9a-f]{12} GET \/raw\/x 418 \d+ms 203\.0\.113\.9$/);
-    assert.ok(log.line.startsWith(requestId));
+    assert.equal(log.ref, requestId);
+    assert.equal(log.level, "OK");
+    // a success says no more than that: no reason and no ref
+    assert.match(log.line, /^200 GET  \/raw\/x \[direct\] \d+ms 203\.0\.113\.9$/);
 
     const post = await withLog(() => postJson("/raw/anything", { apiKey: "ss_secret" }));
+    assert.match(post.log.line, /^200 POST \/raw\/anything \[direct\]/);
     assert.ok(!post.log.line.includes("ss_secret"));
     assert.ok(!post.log.line.includes("apiKey"));
   });
 
-  test("a registry error code is part of the line", async () => {
-    const { log } = await withLog(() => request("GET", "/typed"));
-    assert.match(log.line, / GET \/typed 404 entity_not_found \d+ms /);
+  test("the source label comes from Origin", async () => {
+    const { log } = await withLog(() => request("GET", "/raw/x", { headers: { Origin: "https://budget.awense.com" } }));
+    assert.match(log.line, / \[budget\] /);
   });
 
-  describe("Telegram targets", () => {
-    test("no subscribed chats → none", async () => {
-      const { log } = await withLog(() => request("GET", "/raw/x"));
-      assert.deepEqual(log.telegramChatIds, []);
-    });
+  test("a 4xx is a WARN with its code, reason and ref on the same line", async () => {
+    const { res, log } = await withLog(() => request("GET", "/typed"));
+    assert.equal(log.level, "WARN");
+    assert.match(log.line, /^404 GET  \/typed \[direct\] \d+ms \S+ \| entity_not_found: Nope \| req_[0-9a-f]{12}$/);
+    assert.ok(log.line.endsWith(String(res.headers["x-request-id"])));
+    assert.equal(log.detail, undefined);
+  });
 
-    test("unmapped route → every subscribed chat", async () => {
-      subscribedChats = [1, 2];
-      const { log } = await withLog(() => request("GET", "/raw/x"));
-      assert.deepEqual(log.telegramChatIds, [1, 2]);
-    });
+  test("failures whose bodies carry no code still get a reason", async () => {
+    const reason = async (run: () => Promise<Res>) => (await withLog(run)).log.line.split(" | ")[1];
+    assert.equal(await reason(() => request("GET", "/auth")), "token_invalid: Authentication required.");
+    assert.equal(
+      await reason(() => request("GET", "/sskey")),
+      "api_key_missing: Unauthorized. Missing or invalid API key.",
+    );
+    assert.equal(
+      await reason(() => request("GET", "/sskey", { headers: { "x-api-key": "nonsense" } })),
+      "api_key_invalid: Unauthorized. Missing or invalid API key.",
+    );
+    const token = addUser(1, "amy");
+    assert.equal(
+      await reason(() => postJson("/auth", {}, { Cookie: authCookie(token) })),
+      "csrf_invalid: Invalid or missing CSRF token.",
+    );
+  });
 
-    test("silent routes: successes go nowhere, errors still alert everyone; query string ignored", async () => {
-      subscribedChats = [1, 2];
-      for (const path of ["/analytics/collect?x=1", "/camera/device/register"]) {
-        const ok = await withLog(() => request("POST", path));
-        assert.deepEqual(ok.log.telegramChatIds, [], path);
-        const failed = await withLog(() => request("POST", `${path}${path.includes("?") ? "&" : "?"}status=400`));
-        assert.deepEqual(failed.log.telegramChatIds, [1, 2], path);
-      }
-    });
+  test("a signed-out session check is not a warning; other signed-out 401s are", async () => {
+    const app = express();
+    app.use(RestRequestLogger, express.json());
+    app.use("/auth/verification", mw.auth, Router());
+    app.use(ErrorHandler);
+    const checks = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => checks.once("listening", resolve));
+    const url = `http://127.0.0.1:${(checks.address() as AddressInfo).port}/auth/verification`;
+    try {
+      const next = nextLog();
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      assert.equal(res.status, 401);
+      const log = await next;
+      assert.equal(log.level, "OK");
+      assert.ok(!log.line.includes("|"), log.line);
+    } finally {
+      await new Promise<void>((resolve) => checks.close(() => resolve()));
+    }
+    assert.equal((await withLog(() => request("GET", "/auth"))).log.level, "WARN");
+  });
 
-    test("silent routes are per method: GET /analytics/collect is not silenced", async () => {
-      subscribedChats = [1, 2];
-      const { log } = await withLog(() => request("GET", "/analytics/collect"));
-      assert.deepEqual(log.telegramChatIds, [1, 2]);
-    });
+  test("a 5xx is an ERROR with the stack as its detail", async () => {
+    addSsKey(1, "a".repeat(64));
+    failDb = true;
+    const { log } = await withLog(() => request("GET", "/sskey", { headers: { "x-api-key": `ss_${"a".repeat(64)}` } }));
+    assert.equal(log.level, "ERROR");
+    assert.match(log.line, /^500 GET  \/sskey .* \| Error: db down \| req_[0-9a-f]{12}$/);
+    assert.match(log.detail!, /^Error: db down\n\s+at /);
+  });
 
-    test("mapped module: successes go to chats that haven't muted it; errors (4xx/5xx) to every chat", async () => {
-      subscribedChats = [1, 2, 3];
-      disabled = new Set(["2:contact", "3:analytics"]);
-      const ok = await withLog(() => request("GET", "/contact/list"));
-      assert.deepEqual(ok.log.telegramChatIds, [1, 3]);
-      const exact = await withLog(() => request("GET", "/contact"));
-      assert.deepEqual(exact.log.telegramChatIds, [1, 3]);
-      const notFound = await withLog(() => request("GET", "/contact/list?status=404"));
-      assert.deepEqual(notFound.log.telegramChatIds, [1, 2, 3]);
-      const crashed = await withLog(() => request("GET", "/contact/list?status=500"));
-      assert.deepEqual(crashed.log.telegramChatIds, [1, 2, 3]);
-      // a prefix match needs a "/" boundary: /contacts is not the contact module
-      const other = await withLog(() => request("GET", "/contacts"));
-      assert.deepEqual(other.log.telegramChatIds, [1, 2, 3]);
-    });
+  test("a successful preflight is not logged; a refused one is", async () => {
+    await request("OPTIONS", "/raw/x");
+    const { log } = await withLog(() => request("GET", "/raw/after"));
+    assert.equal(logged.length, 1);
+    assert.match(log.line, /\/raw\/after/);
 
-    test("subscription lookup failure → no Telegram targets, but the request is still logged", async () => {
-      subscribedChats = [1];
-      failSubscriptions = true;
-      const { res, log } = await withLog(() => request("GET", "/raw/x?status=500"));
-      assert.equal(res.status, 500);
-      assert.deepEqual(log.telegramChatIds, []);
-    });
+    const refused = await withLog(() => request("OPTIONS", "/raw/x?status=403"));
+    assert.match(refused.log.line, /^403 OPTIONS \/raw\/x /);
+  });
 
-    test("a throwing Telegram send is caught: no unhandled rejection, the server keeps answering", async () => {
-      failSend = true;
-      const before = unhandled.length;
-      const res = await request("GET", "/raw/x");
-      assert.equal(res.status, 200);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      assert.equal(unhandled.length, before);
-      failSend = false;
-      assert.equal((await request("GET", "/raw/x")).status, 200);
-    });
+  test("a failing log line is caught: no unhandled rejection, the server keeps answering", async () => {
+    failLog = true;
+    const before = unhandled.length;
+    const res = await request("GET", "/raw/x");
+    assert.equal(res.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(unhandled.length, before);
+    assert.match(errors.join(), /Failed to log req_/);
+    failLog = false;
+    assert.equal((await request("GET", "/raw/x")).status, 200);
   });
 });
 
@@ -1127,14 +1130,14 @@ describe("clientIp", () => {
 });
 
 describe("presets", () => {
-  test("every chain starts with RestRequestLogger; auth/ssKey filters follow RequestHeaderFilter", () => {
-    for (const [name, chain] of Object.entries(mw)) assert.equal(chain[0], RestRequestLogger, name);
-    assert.deepEqual(mw.pub, [RestRequestLogger]);
-    assert.deepEqual(mw.std, [RestRequestLogger, RequestHeaderFilter]);
-    assert.deepEqual(mw.auth, [RestRequestLogger, RequestHeaderFilter, MandatoryTokenFilter]);
-    assert.equal(mw.ssKey.length, 3);
-    assert.equal(mw.ssKey[1], RequestHeaderFilter);
-    assert.equal(mw.housePublic[1], Limiters.houseViewLimiter);
-    assert.equal(mw.contactPublic[1], RequestHeaderFilter);
+  test("auth/ssKey filters follow RequestHeaderFilter; the request logger is app-wide, in no chain", () => {
+    for (const [name, chain] of Object.entries(mw))
+      assert.ok(!(chain as RequestHandler[]).includes(RestRequestLogger), name);
+    assert.deepEqual(mw.std, [RequestHeaderFilter]);
+    assert.deepEqual(mw.auth, [RequestHeaderFilter, MandatoryTokenFilter]);
+    assert.equal(mw.ssKey.length, 2);
+    assert.equal(mw.ssKey[0], RequestHeaderFilter);
+    assert.ok(mw.housePublic[0] === Limiters.houseViewLimiter);
+    assert.equal(mw.contactPublic[0], RequestHeaderFilter);
   });
 });

@@ -1,24 +1,33 @@
 ## Middlewares
 
-The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware stack"): CORS → security headers → cookieParser → `globalLimiter` → body parsers → the route's preset chain → router → 404 catch-all (registry `Exceptions.NotFound`) → `ErrorHandler`.
+The request pipeline. Global order (see `src/app.ts` and MINDMAP "Middleware stack"): `RestRequestLogger` → CORS → security headers → cookieParser → `globalLimiter` → body parsers → the route's preset chain → router → 404 catch-all (registry `Exceptions.NotFound`) → `ErrorHandler`.
 
 Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add per-route `MandatoryTokenFilter` / `OptionalTokenFilter` / limiters only when some of their routes need them.
 
-| Preset           | Chain                                                               | Used by                           |
-| ---------------- | ------------------------------------------------------------------- | --------------------------------- |
-| `mw.pub`         | RestRequestLogger                                                   | (no route today)                  |
-| `mw.std`         | RestRequestLogger → RequestHeaderFilter                             | open routers (auth, analytics, …) |
-| `mw.auth`        | … → MandatoryTokenFilter                                            | JWT routers (applepay, camera, …) |
-| `mw.ssKey`       | RestRequestLogger → RequestHeaderFilter → RequestApiKeyFilter("ss") | `/v2/ss` (iPhone Shortcuts)       |
-| `mw.housePublic` | RestRequestLogger → houseViewLimiter                                | `/house/view/:token`              |
-| `mw.guestbook`   | RestRequestLogger → guestbookIpLimiter → RequestHeaderFilter        | `/guestbook` (guests, wall)       |
+| Preset            | Chain                                                                | Used by                           |
+| ----------------- | -------------------------------------------------------------------- | --------------------------------- |
+| `mw.std`          | RequestHeaderFilter                                                  | open routers (auth, analytics, …) |
+| `mw.auth`         | RequestHeaderFilter → MandatoryTokenFilter                           | JWT routers (applepay, camera, …) |
+| `mw.ssKey`        | RequestHeaderFilter → RequestApiKeyFilter("ss")                      | `/v2/ss` (iPhone Shortcuts)       |
+| `mw.housePublic`  | houseViewLimiter                                                     | `/house/view/:token`              |
+| `mw.contactPublic` | RequestHeaderFilter                                                 | `/contact`                        |
+| `mw.guestbook`    | guestbookIpLimiter → RequestHeaderFilter                             | `/guestbook` (guests, wall)       |
+| `mw.guestbookAdmin` | failure limiter → header + token filters → per-user limiter        | `/guestbook/admin`                |
 
 ---
 
 ### RestRequestLogger
 
-- Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header). On `finish` it logs one line, `requestId METHOD path status [errorCode] Nms ip` (path without the query string; bodies are never logged), and sends it to Telegram. It also hands the request to `RequestLogStore` (the admin log search), with the user id and, for 4xx/5xx, the error text `ControllerResponse` left in `res.locals.errorDetail`. A failure in either is caught and logged.
-- Telegram targets: 4xx/5xx and unmapped routes → every subscribed chat; successes on a mapped module → chats that haven't muted it (`TelegramLogModules.ts`, `tb_telegram_log_subscription`); successes on `TELEGRAM_SILENT_ROUTES` (`POST /analytics/collect`, `/camera/device/register`) → none; public `/guestbook` requests alert only on 5xx; successful `/auth/admin/request-logs*` reads → none, and they are not stored either. A subscription lookup failure sends nothing.
+The app's first middleware (not part of any preset), so CORS refusals, 429s, unreadable bodies and unknown paths are logged too. Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header, which CORS exposes to the sites). On `finish` it hands the request to `utils/logging/RequestRecorder.ts`, which writes the terminal line and the `RequestLogStore` record (the admin log search). A client that leaves first gets one entry too, once the handler ends the response (a failure included), marked `client_aborted`; 499 if nothing answers within `ABORT_ANSWER_WAIT_MS`.
+
+`UnmatchedPath.ts` (`markUnmatched`, right after the logger) asks the route table whether any route answers the path and method, so an unknown path stays out of the stored log even when CORS, the rate limit or a body parser refuses it first.
+
+- Terminal: `date time LEVEL status METHOD path [source] Nms ip` (level right-aligned); a 4xx (`WARN`) adds `| code: reason | ref` on the same line; a 5xx (`ERROR`) adds that and the stack and causes on further lines, each starting with the ref. Lines logged while the request is served carry the same ref. See CODING_STYLE §4b.
+- `source` comes from `requestSource` (Origin, else Referer, else what was called).
+- A signed-out `POST /auth/verification` (401) is `OK`: it is an ordinary answer.
+- Not logged: successful preflights. Printed but not stored: unknown paths (mostly bots). Printed but not stored: `/auth/admin/request-logs*` reads.
+- Log-only reasons for bodies without a `data.code` are set in `res.locals.errorCode` (`token_invalid`, `csrf_invalid`, `api_key_missing` / `api_key_invalid`, `too_many_requests`, body-parser's `entity.*`). Response bodies are unchanged.
+- A failure while logging is caught and logged.
 
 ### RequestHeaderFilter
 
@@ -88,6 +97,6 @@ Raw WebSocket upgrades never reach Express, so `createUpgradeLimiter({ windowMs,
 
 ### ErrorHandler
 
-Last middleware; replaces Express's HTML error page (no stack leaks). `BaseException` → its status + registry body; http-errors 4xx (body-parser, CORS) → message if `expose`, else the status text; malformed JSON → 400 `Malformed JSON body`; anything else → 500 generic message. Errors raised before RestRequestLogger (CORS, JSON parsing) get no request line. Headers already sent → handed to Express to close the connection.
+Last middleware; replaces Express's HTML error page (no stack leaks). `BaseException` → its status + registry body; http-errors 4xx (body-parser) → our fixed message per status; anything else → 500 generic message. A 5xx keeps its stack for the request's log entry. Headers already sent → handed to Express to close the connection.
 
-Tests: `Middlewares.test.ts` (in-process, fake DB, log and Telegram stubbed).
+Tests: `Middlewares.test.ts` and `RequestLogging.test.ts` (in-process, fake DB, log lines captured), `utils/logging/Logging.test.ts` (the lines through the real app).

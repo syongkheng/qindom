@@ -1,4 +1,5 @@
 import { test, describe, before, after, beforeEach } from "node:test";
+import { clearAlertChatCache } from "../tgbot/TgBot.service.js";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
@@ -515,16 +516,18 @@ describe("visit notifier", () => {
     assert.equal(outbound.length, 0);
   });
 
-  test("sends to every subscribed chat; a failing DB never throws", async () => {
+  test("sends to every ticked admin; a failing DB never throws", async () => {
     process.env.AWENSE_CDN_TELEGRAM_BOT_TOKEN = "test-token";
     try {
-      const db = { raw: async () => [{ telegram_user_id: 1, telegram_chat_id: 11 }] };
+      clearAlertChatCache();
+      const db = { find: async () => [{ telegram_chat_id: 11 }] };
       await new WeddingVisitNotifier(db as never).notify(visit);
       assert.equal(outbound.length, 1);
       assert.equal(outbound[0].url, "https://api.telegram.org/bottest-token/sendMessage");
       assert.equal(JSON.parse(String(outbound[0].init?.body)).chat_id, 11);
 
-      const broken = { raw: async () => Promise.reject(new Error("db down")) };
+      clearAlertChatCache();
+      const broken = { find: async () => Promise.reject(new Error("db down")) };
       await assert.doesNotReject(new WeddingVisitNotifier(broken as never).notify(visit));
     } finally {
       process.env.AWENSE_CDN_TELEGRAM_BOT_TOKEN = "";

@@ -54,6 +54,10 @@ export const ErrorHandler: ErrorRequestHandler = (err, req, res, next) => {
 
     const cr = new ControllerResponse(req, res);
     if (!clientError) return cr.ko(GENERIC_500, { source: LOG_TAG, error: err });
+    if (status >= MIN_SERVER_ERROR) cr.noteError(LOG_TAG, err);
+    // body-parser's fixed kind ("entity.parse.failed"), for the log only
+    const kind = (err as { type?: unknown }).type;
+    if (typeof kind === "string") res.locals.errorCode = kind;
     // Any status by design: this handler answers for every error kind above.
     return cr.result(status, statusText, clientError.message);
   } catch (handlerError) {

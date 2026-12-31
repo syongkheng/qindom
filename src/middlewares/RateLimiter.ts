@@ -78,6 +78,9 @@ const limiter = ({
         ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / Time.SECOND_MS))
         : undefined;
       if (retryAfterS) res.setHeader("Retry-After", String(retryAfterS));
+      // for the request's log entry: this answer doesn't go through ControllerResponse
+      res.locals.errorCode = TOO_MANY_REQUESTS_CODE;
+      res.locals.errorDetail = message;
       res.status(TOO_MANY_REQUESTS).json({
         code: TOO_MANY_REQUESTS,
         status: TOO_MANY_REQUESTS_STATUS,
