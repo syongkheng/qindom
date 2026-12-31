@@ -1,7 +1,7 @@
 /**
  * Loads the server's env file. Must be the FIRST import of `src/index.ts`: ESM evaluates imports in order,
- * so everything imported after it sees the loaded values. Nothing else imports this module (tests load no
- * env file at all). `npm run migrate` / `src/migrate.ts` load `.env` themselves (see config/README.md).
+ * so everything imported after it sees the loaded values. The only other importer is `src/tools/recoverNotes.ts`,
+ * a command-line run that loads it before anything of the app; tests load no env file at all. `npm run migrate` / `src/migrate.ts` load `.env` themselves (see config/README.md).
  */
 import dotenv from "dotenv";
 import { IS_PRD } from "./env.js";

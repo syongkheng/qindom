@@ -48,6 +48,12 @@ export class MailerUtilities {
     });
   }
 
+  /** For a command-line run (`src/tools`), which must end when its work is done. */
+  static close(): void {
+    transporter?.close();
+    transporter = null;
+  }
+
   /** Escape user-supplied text (e.g. usernames) before interpolating it into an html body. */
   static escapeHtml(value: string): string {
     return value

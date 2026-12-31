@@ -4,6 +4,8 @@ export const GUESTBOOK_EVENT_TABLE = "tb_guestbook_event";
 export const GUESTBOOK_GUEST_TABLE = "tb_guestbook_guest";
 export const GUESTBOOK_MESSAGE_TABLE = "tb_guestbook_message";
 export const GUESTBOOK_MOMENT_TABLE = "tb_guestbook_moment";
+/** The audit of the operator's recovery of secret notes: insert-only (`GuestbookRecovery.audit.ts`). */
+export const GUESTBOOK_NOTE_RECOVERY_TABLE = "tb_guestbook_note_recovery";
 
 /** Live guestbooks per account, and ever created (deleted ones keep their rows). */
 export const MAX_GUESTBOOKS_PER_USER = 5;

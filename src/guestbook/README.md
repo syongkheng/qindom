@@ -10,7 +10,10 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 | `GuestbookAdmin.service.ts`    | create, list, settings, delete, moderation, CSV, replay (all through `access(userId, id)`) |
 | `Guestbook.notes.ts`           | secret notes: the key, sealing, the unlock token, `openNote` (the only decryption)         |
 | `Guestbook.codes.ts`           | the emailed code behind an unlock (`auth/EmailedCodes.ts`)                                 |
-| `Guestbook.emailTemplate.ts`   | that email                                                                                 |
+| `GuestbookRecovery.service.ts` | the operator's break-glass recovery, run by `src/tools/recoverNotes.ts` only (no route)    |
+| `GuestbookRecovery.audit.ts`   | its audit table: insert and read only                                                      |
+| `GuestbookRecovery.proof.ts`   | the proof of consent: accepted file types, sealing under a key derived from the note key   |
+| `Guestbook.emailTemplate.ts`   | that email, and the recovery's code and notice                                             |
 | `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)      |
 | `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher             |
 | `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure      |

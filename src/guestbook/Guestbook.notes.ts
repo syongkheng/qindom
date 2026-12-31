@@ -7,8 +7,8 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { Time } from "../constants/Time.js";
 import type { ITB_GUESTBOOK_MESSAGE } from "../models/databases/tb_guestbook_message.js";
 
-// Secret notes: encrypted at rest, and opened only through an unlock the couple earned with an emailed code.
-// `openNote` is the one place a note is decrypted.
+// Secret notes: encrypted at rest, and opened only through an unlock the couple earned with an emailed code,
+// or through the operator's audited recovery (`recoveryUnlock`). `openNote` is the one place a note is decrypted.
 
 export const NOTE_KEY_ENV = "GUESTBOOK_NOTE_KEY";
 export const UNLOCK_TTL_MS = 30 * Time.MINUTE_MS;
@@ -50,12 +50,18 @@ export interface UnlockBinding {
   coupleEmail: string;
 }
 
-/** Proof that the couple unlocked a guestbook's notes. Only `verifyUnlock` makes one. */
+/** Leave to open a guestbook's notes. Only `verifyUnlock` and `recoveryUnlock` make one. */
 export interface NoteUnlock {
   readonly eventId: number;
 }
 
 const verified = new WeakSet<NoteUnlock>();
+
+function grant(eventId: number): NoteUnlock {
+  const unlock = Object.freeze({ eventId });
+  verified.add(unlock);
+  return unlock;
+}
 
 const unlockKey = () => crypto.createHmac("sha256", getJwtSecret()).update(UNLOCK_KEY_LABEL).digest();
 
@@ -83,14 +89,25 @@ export function verifyUnlock(token: unknown, binding: UnlockBinding): NoteUnlock
   } catch {
     return null;
   }
-  const unlock = Object.freeze({ eventId: binding.eventId });
-  verified.add(unlock);
-  return unlock;
+  return grant(binding.eventId);
+}
+
+/**
+ * The one way to open notes without the couple's unlock: the operator's recovery (`GuestbookRecovery.service.ts`).
+ * `record` writes the audit row, and leave is given only once it has, so no note is opened without a trace.
+ */
+export async function recoveryUnlock(
+  eventId: number,
+  record: () => Promise<{ id?: number; event_id?: number | null }>,
+): Promise<NoteUnlock> {
+  const row = await record();
+  if (!row?.id || row.event_id !== eventId) throw new Exceptions.NotesLocked();
+  return grant(eventId);
 }
 
 type SealedRow = Pick<ITB_GUESTBOOK_MESSAGE, "id" | "event_id" | "guest_id" | "private_text">;
 
-/** A note's words, for a verified unlock of its guestbook; null when it cannot be opened. */
+/** A note's words, given leave for its guestbook; null when it cannot be opened. */
 export function openNote(unlock: NoteUnlock, row: SealedRow): string | null {
   if (!verified.has(unlock) || unlock.eventId !== row.event_id) throw new Exceptions.NotesLocked();
   try {
