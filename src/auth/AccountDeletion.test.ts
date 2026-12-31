@@ -700,6 +700,46 @@ describe("guestbooks", () => {
     assert.equal(JSON.stringify(coupleOnly), before);
   });
 
+  // Two deletions at once: neither sees the other's until both have committed. `meanwhile` is the other
+  // side committing after this one has planned, just before this one's commit.
+  const committingMeanwhile = (meanwhile: () => Promise<unknown>) => {
+    const own = store.db.transaction.bind(store.db);
+    mock.method(
+      store.db,
+      "transaction",
+      (work: (tx: unknown) => Promise<unknown>) =>
+        own(async (tx) => {
+          const result = await work(tx);
+          await meanwhile();
+          return result;
+        }),
+      { times: 1 },
+    );
+  };
+
+  test("the couple deleting as their organiser does leaves no guestbook nobody can manage", async () => {
+    const organiser = await seedUser({ username: "org" });
+    const couple = await seedUser({ username: "bride" });
+    const book = await event({ user_id: organiser.id, couple_email: "bride@example.com" });
+    // the organiser, for another couple, writes nothing to the guestbook: only the account goes
+    committingMeanwhile(() => store.db.update(USERS, { id: organiser.id }, { record_status: "D" }));
+    await deleteAccount(sessionFor(couple));
+    const p = user(couple.id).username;
+    assert.deepEqual([book.title, book.couple_email, book.wishes, book.record_status], [p, p, null, "D"]);
+    assert.deepEqual(closedRooms, [book.id]);
+  });
+
+  test("the organiser deleting as their couple does leaves no guestbook nobody can manage", async () => {
+    const organiser = await seedUser({ username: "org2" });
+    const gone = "!deleted_1700000000000_Abcd1234";
+    const book = await event({ user_id: organiser.id, couple_email: "bride2@example.com" });
+    committingMeanwhile(() => store.db.update(EVENTS, { id: book.id }, { couple_email: gone }));
+    await deleteAccount(sessionFor(organiser));
+    const p = user(organiser.id).username;
+    assert.deepEqual([book.title, book.couple_email, book.wishes, book.record_status], [p, gone, null, "D"]);
+    assert.deepEqual(closedRooms, [book.id]);
+  });
+
   test("the check names each guestbook, its notes and what deleting will do, and changes nothing", async () => {
     const owner = await seedUser({ username: "chk" });
     const friend = await seedUser({ username: "pal" });

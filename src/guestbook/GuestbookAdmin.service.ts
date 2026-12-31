@@ -157,16 +157,19 @@ export async function guestbookDeletionImpact(
 /**
  * Account deletion, following `planGuestbookDeletion`: a deleted guestbook loses its title and wishes, and
  * the user's email is replaced wherever it names them as the couple. Guests' nicknames, messages and moments
- * are never touched. Returns the deleted guestbooks, whose live rooms are to be closed after the commit.
+ * are never touched. Returns the deleted guestbooks, whose live rooms are to be closed after the commit, and
+ * those left to someone else, to be looked at again then (`removeIfUnmanaged`).
  */
 export async function anonymiseGuestbooks(
   tx: KnexSqlUtilities,
   { placeholder, now, userId, email, emailStillInUse }: AccountAnonymisation & GuestbookAccountRef,
-): Promise<number[]> {
+): Promise<{ deleted: number[]; leftToOthers: number[] }> {
   const deleted: number[] = [];
+  const leftToOthers: number[] = [];
   for (const { event, isCouple, outcome } of await planGuestbookDeletion(tx, { userId, email, emailStillInUse })) {
-    if (outcome === "to_couple") continue;
     const id = event.id!;
+    (outcome === "deleted" ? deleted : leftToOthers).push(id);
+    if (outcome === "to_couple") continue;
     await tx.updateMany<ITB_GUESTBOOK_EVENT>(
       GUESTBOOK_EVENT_TABLE,
       { id },
@@ -176,9 +179,31 @@ export async function anonymiseGuestbooks(
         updated_dt: now,
       },
     );
-    if (outcome === "deleted") deleted.push(id);
   }
-  return deleted;
+  return { deleted, leftToOthers };
+}
+
+/**
+ * The creator and the couple deleting their accounts at the same moment each still see the other's, so each
+ * leaves the guestbook to the other. Run once a deletion has committed (the later of the two sees both): a
+ * guestbook whose couple have deleted their account and whose creator has none any more is deleted. Says
+ * whether it was, so that its live room can be closed.
+ */
+export async function removeIfUnmanaged(
+  db: KnexSqlUtilities,
+  eventId: number,
+  { placeholder, now }: Pick<AccountAnonymisation, "placeholder" | "now">,
+): Promise<boolean> {
+  const active = { id: eventId, record_status: RecordStatus.ACTIVE };
+  const event = await db.findOne<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, active, ["user_id", "couple_email"]);
+  if (!event || !isDeletedPlaceholder(event.couple_email) || (await hasActiveAccount(db, event.user_id))) return false;
+  await db.updateMany<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, active, {
+    title: placeholder,
+    wishes: null,
+    record_status: RecordStatus.DELETED,
+    updated_dt: now,
+  });
+  return true;
 }
 
 /** The session a request came with, and the unlock of the secret notes it sent, if any. */

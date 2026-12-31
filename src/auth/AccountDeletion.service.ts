@@ -24,7 +24,11 @@ import { anonymiseApplePay } from "../applepay/ApplePay.service.js";
 import { anonymiseCameraDevices, CameraService } from "../camera/Camera.service.js";
 import { anonymiseHouseLayouts } from "../house/HouseLayout.service.js";
 import { anonymiseHouseShares } from "../house/HouseShare.service.js";
-import { anonymiseGuestbooks, guestbookDeletionImpact } from "../guestbook/GuestbookAdmin.service.js";
+import {
+  anonymiseGuestbooks,
+  guestbookDeletionImpact,
+  removeIfUnmanaged,
+} from "../guestbook/GuestbookAdmin.service.js";
 import type { GuestbookRelay } from "../guestbook/Guestbook.relay.js";
 import { anonymiseAnalyticsEvents } from "../analytics/AnalyticsDashboard.service.js";
 import { anonymiseLtaAuthor } from "../lta/Lta.service.js";
@@ -70,9 +74,11 @@ const codeFor = (userId: number, sessionToken: string, email: string): CodeSubje
 
 /** What is left to do once the transaction has committed. */
 interface Deletion {
-  userId: number;
+  target: AccountAnonymisation;
   externalId: string;
   closedGuestbooks: number[];
+  /** Left to someone else, who may have been deleting their account at the same moment. */
+  sharedGuestbooks: number[];
 }
 
 const verifiedEmailOf = (user: Pick<ITB_AA_AUTH_USER, "email" | "email_verified">): string | null =>
@@ -149,7 +155,7 @@ export class AccountDeletionService {
       this.codes.use(codeFor(userId, sessionToken, email), code);
       return this.anonymise(tx, user);
     });
-    if (deletion) this.disconnect(deletion);
+    if (deletion) await this.afterCommit(deletion);
   }
 
   /**
@@ -178,7 +184,7 @@ export class AccountDeletionService {
     await anonymiseCameraDevices(tx, target);
     await anonymiseHouseLayouts(tx, target);
     await anonymiseHouseShares(tx, target);
-    const closedGuestbooks = await anonymiseGuestbooks(tx, {
+    const guestbooks = await anonymiseGuestbooks(tx, {
       ...target,
       email,
       emailStillInUse: !!email && (await this.isEmailInUseElsewhere(tx, userId, email)),
@@ -197,7 +203,7 @@ export class AccountDeletionService {
     await this.anonymiseLapsedSignUps(tx, user, now);
     await this.anonymiseUser(tx, user, externalId, now);
 
-    return { userId, externalId, closedGuestbooks };
+    return { target, externalId, closedGuestbooks: guestbooks.deleted, sharedGuestbooks: guestbooks.leftToOthers };
   }
 
   /** Another active account (of another system) that has verified the same email. */
@@ -291,17 +297,20 @@ export class AccountDeletionService {
   }
 
   /** After the commit: the account is gone, so a failure here is only logged. */
-  private disconnect({ userId, externalId, closedGuestbooks }: Deletion): void {
-    const steps: (() => void)[] = [
-      () => this.live.camera?.disconnectUser(userId),
-      ...closedGuestbooks.map((eventId) => () => this.live.guestbooks?.closeRoom(eventId)),
-    ];
-    for (const step of steps) {
+  private async afterCommit({ target, externalId, closedGuestbooks, sharedGuestbooks }: Deletion): Promise<void> {
+    const attempt = async (step: () => unknown) => {
       try {
-        step();
+        await step();
       } catch (err) {
-        logger.warn("AccountDeletionService.disconnect", `Cleanup for user ${externalId} failed: ${toMessage(err)}`);
+        logger.warn("AccountDeletionService.afterCommit", `Cleanup for user ${externalId} failed: ${toMessage(err)}`);
       }
+    };
+    await attempt(() => this.live.camera?.disconnectUser(target.userId));
+    for (const eventId of closedGuestbooks) await attempt(() => this.live.guestbooks?.closeRoom(eventId));
+    for (const eventId of sharedGuestbooks) {
+      await attempt(async () => {
+        if (await removeIfUnmanaged(this.db, eventId, target)) this.live.guestbooks?.closeRoom(eventId);
+      });
     }
   }
 }
