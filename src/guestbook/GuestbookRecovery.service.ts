@@ -220,7 +220,7 @@ export class GuestbookRecoveryService {
     this.codes = new EmailedCodes(LOG_TAG, { devBypass: false, now: this.now, generateCode: deps.generateCode });
   }
 
-  /** Writes the guestbook's export, secret notes opened, to `outPath` and tells the couple. */
+  /** Tells the couple, then writes the guestbook's export, secret notes opened, to `outPath`. */
   async recover(input: RecoveryInput): Promise<RecoveryResult> {
     const eventId = EVENT_ID_PATTERN.test(input.eventId) ? Number(input.eventId) : null;
     const reason = cleanText(input.reason);
@@ -487,10 +487,10 @@ export class GuestbookRecoveryService {
       detail: unreadable ? `unreadable: ${unreadable}` : null,
     });
 
+    // before there is a file: a run that is killed can't leave one that the couple were never told of
+    const warning = await this.tellCouple(audit, event);
     const written = await this.write(audit, RecoveryStep.FILE, out, toGuestbookCsv(messages));
     if (written) return written;
-
-    const warning = await this.tellCouple(audit, event);
     return {
       message: [
         `Recovered ${opened.length} secret note(s)${unreadable ? `; ${unreadable} could not be opened` : ""}.`,
@@ -517,21 +517,39 @@ export class GuestbookRecoveryService {
     try {
       await audit.add(step, RecoveryOutcome.OK, { ...(detail && { detail }) });
     } catch (error) {
-      fs.unlinkSync(out);
+      try {
+        fs.unlinkSync(out);
+        this.deps.say("No file was kept: that it was written could not be recorded.");
+      } catch {
+        this.deps.say(`A file is at ${out}, not recorded as written, and it could not be removed. Delete it now.`);
+      }
       throw error;
     }
     return null;
   }
 
-  /** The warning to show when the couple could not be told. */
+  /**
+   * Emails the couple and records that. Neither a mail that fails nor a row that can't be added stops the
+   * recovery: the warning returned says what the admin has to know.
+   */
   private async tellCouple(audit: RecoveryAudit, event: RecoverableBook["event"]): Promise<string | null> {
+    let told = true;
     try {
       await this.deps.sendMail(recoveryNoticeMail(event.couple_email, event.title, this.now(), audit.requestId));
     } catch {
-      await audit.add(RecoveryStep.NOTICE, RecoveryOutcome.FAILED, { detail: "mail_failed" });
-      return "The couple could NOT be emailed that their notes were recovered. Tell them yourself. This is recorded.";
+      told = false;
     }
-    await audit.add(RecoveryStep.NOTICE, RecoveryOutcome.OK);
-    return null;
+    const problems = told ? [] : ["The couple could NOT be emailed that their notes were opened. Tell them yourself."];
+    if (told) this.deps.say("The couple have been emailed that their secret notes were opened.");
+    try {
+      await (told
+        ? audit.add(RecoveryStep.NOTICE, RecoveryOutcome.OK)
+        : audit.add(RecoveryStep.NOTICE, RecoveryOutcome.FAILED, { detail: "mail_failed" }));
+      if (!told) problems.push("This is recorded.");
+    } catch (error) {
+      logger.error(LOG_TAG, `The notice could not be audited: ${toMessage(error)}`);
+      problems.push("Whether they were told could NOT be recorded.");
+    }
+    return problems.join(" ") || null;
   }
 }

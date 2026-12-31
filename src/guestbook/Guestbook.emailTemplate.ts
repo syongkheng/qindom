@@ -25,7 +25,7 @@ export function notesCodeMail(to: string, title: string, code: string, ttlMinute
 }
 
 const RECOVERY_CODE_SUBJECT = "Your code for the secret note recovery tool";
-const RECOVERY_NOTICE_SUBJECT = "Your secret notes were recovered";
+const RECOVERY_NOTICE_SUBJECT = "Your secret notes were opened for recovery";
 
 /** What the operator's recovery tool is about to do, as its code email says it. */
 export interface RecoveryCodeDetails {
@@ -57,7 +57,10 @@ export function recoveryCodeMail(
   };
 }
 
-/** Tells the couple that the operator recovered their secret notes. No note's words, ever. */
+/**
+ * Tells the couple that the operator opened their secret notes to recover them. Sent before the file is
+ * written, so it promises nothing about the file. No note's words, ever.
+ */
 export function recoveryNoticeMail(to: string, title: string, at: number, reference: string): MailOptions {
   const when = new Date(at).toLocaleString("en-GB", {
     dateStyle: "long",
@@ -69,10 +72,11 @@ export function recoveryNoticeMail(to: string, title: string, at: number, refere
     fromName: FROM_NAME,
     subject: RECOVERY_NOTICE_SUBJECT,
     html: `
-      <p>The operator of Awense Wedding recovered the secret notes of your guestbook <strong>${esc(title)}</strong>
-      on <strong>${esc(when)}</strong> (Singapore time), with the proof of your consent that they hold.</p>
+      <p>The operator of Awense Wedding opened the secret notes of your guestbook <strong>${esc(title)}</strong>
+      on <strong>${esc(when)}</strong> (Singapore time) to recover them for you, with the proof of your consent that
+      they hold.</p>
       <p>The recovery is recorded under the reference ${esc(reference)}.</p>
-      <p>If you did not agree to this, or have a question, contact us through the form at
+      <p>If you did not agree to this, do not receive your notes, or have a question, contact us through the form at
       <a href="${PRIVACY_URL}">${PRIVACY_URL}</a> and quote that reference.</p>
     `,
   };

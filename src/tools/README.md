@@ -5,7 +5,9 @@ Command-line tools, run by hand on the server. **Nothing here is reachable over 
 ## recoverNotes: break-glass recovery of secret notes
 
 For a couple who cannot open their guestbook's secret notes themselves and ask you to. It writes the same CSV
-their own export gives, notes opened, records every step, and emails the couple that it was done.
+their own export gives, notes opened, and records every step. The couple are emailed that their notes were
+opened before the file is written; if that email can't be sent, the tool says so (tell them yourself), records it,
+and still writes the file.
 
 ### Before you start
 

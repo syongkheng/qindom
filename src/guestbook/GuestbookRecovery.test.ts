@@ -173,8 +173,8 @@ const HAPPY_TRAIL = [
   "code_check:ok",
   "decrypt:started",
   "decrypt:ok",
-  "file:ok",
   "notice:ok",
+  "file:ok",
 ];
 
 describe("Secret note recovery", () => {
@@ -259,7 +259,15 @@ describe("Secret note recovery", () => {
       await assert.rejects(t.service.recover(t.input), /Insert failed/);
       assert.ok(!fs.existsSync(t.out), step);
       assert.equal(t.trail().at(-1), "error:failed:error");
-      assert.ok(!t.sent.some((mail) => mail.to === COUPLE_EMAIL));
+      // the couple hear of it only once the notes were opened, and then before there is a file
+      assert.equal(
+        t.sent.some((mail) => mail.to === COUPLE_EMAIL),
+        step === "file",
+      );
+      assert.equal(
+        t.said.includes("The couple have been emailed that their secret notes were opened."),
+        step === "file",
+      );
     }
   });
 
@@ -474,8 +482,48 @@ describe("Secret note recovery", () => {
     const result = await t.service.recover(t.input);
     assert.equal(result.ok, true);
     assert.match(result.warning!, /could NOT be emailed/);
-    assert.equal(t.trail().at(-1), "notice:failed:mail_failed");
+    assert.deepEqual(t.trail().slice(-2), ["notice:failed:mail_failed", "file:ok"]);
     assert.ok(fs.existsSync(t.out));
+  });
+
+  test("the couple are told before there is a file", async () => {
+    const t = await setup();
+    let there: boolean | undefined;
+    t.state.mailFails = (mail) => {
+      if (mail.to === COUPLE_EMAIL) there = fs.existsSync(t.out);
+      return false;
+    };
+    assert.equal((await t.service.recover(t.input)).ok, true);
+    assert.equal(there, false);
+  });
+
+  test("a notice that can't be audited still gives the file, and says where it is", async () => {
+    for (const mailDown of [false, true]) {
+      const t = await setup();
+      t.state.mailFails = (mail) => mailDown && mail.to === COUPLE_EMAIL;
+      t.failing.when = (table, row) => table === AUDIT && row.step === "notice";
+      const result = await t.service.recover(t.input);
+      assert.equal(result.ok, true, result.message);
+      assert.ok(fs.existsSync(t.out));
+      assert.ok(result.message.includes(t.out) && /delete it/.test(result.message));
+      assert.match(result.warning!, /could NOT be recorded/);
+      assert.equal(/could NOT be emailed/.test(result.warning!), mailDown);
+    }
+  });
+
+  test("says so when a file that couldn't be audited couldn't be removed either", async () => {
+    const t = await setup();
+    t.failing.when = (table, row) => table === AUDIT && row.step === "file" && row.outcome === "ok";
+    const unlink = mock.method(fs, "unlinkSync", () => {
+      throw new Error("busy");
+    });
+    try {
+      await assert.rejects(t.service.recover(t.input), /Insert failed/);
+    } finally {
+      unlink.mock.restore();
+    }
+    assert.ok(fs.existsSync(t.out));
+    assert.ok(t.said.some((line) => line.includes(t.out) && line.includes("Delete it now")));
   });
 });
 

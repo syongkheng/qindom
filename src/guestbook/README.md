@@ -21,7 +21,7 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 
 Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = creator, `couple_email`), `tb_guestbook_guest`, `tb_guestbook_message`, `tb_guestbook_moment` (what the screens played).
 
-- `private_text` is sealed (AES-256-GCM, `GUESTBOOK_NOTE_KEY` in the env file, 64 hex: `openssl rand -hex 32`; see the protocol's Secret notes). Only `openNote` decrypts, and only for a `NoteUnlock` that `verifyUnlock` made. Wall queries don't select it. Losing or changing the key makes every stored note unreadable.
+- `private_text` is sealed (AES-256-GCM, `GUESTBOOK_NOTE_KEY` in the env file, 64 hex: `openssl rand -hex 32`; see the protocol's Secret notes). Only `openNote` decrypts, and only for a `NoteUnlock`, which `verifyUnlock` (the couple's emailed code) or `recoveryUnlock` (the operator's audited recovery, `src/tools`) makes. Wall queries don't select it. Losing or changing the key makes every stored note unreadable.
 - A note is inserted and `couple_email` changed under `noteLock`, so a change can't slip past the first note.
 - The replay shows what the wall shows: both go through `onShow`, which never selects `private_text`. The notes the owner may show beside it come from a route of their own (`replayNotes`), only from guests who agreed to `REPLAY_NOTES_CONSENT_VERSION` or later.
 - There are no seats: a guest's `table_no` is stored as 0, and `table_count` is only how many tables the wall draws.
