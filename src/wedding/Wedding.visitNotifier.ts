@@ -1,7 +1,7 @@
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MailerUtilities } from "../utils/MailerUtilities.js";
 import { TgBotService } from "../tgbot/TgBot.service.js";
-import { toMessage } from "../utils/ErrorUtilities.js";
+import { describeFailure } from "../utils/logging/ErrorDetail.js";
 import { getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import { WeddingVisit } from "./Wedding.types.js";
 import { logger } from "../utils/logging/Logger.js";
@@ -84,7 +84,7 @@ export class WeddingVisitNotifier {
       const chatIds = await this.admins.listAlertChatIdsCached();
       await Promise.all(chatIds.map((chatId) => sendTelegramHtml(chatId, text)));
     } catch (err) {
-      logger.warn(LOG_LABEL, `Visit alert not sent: ${toMessage(err)}`);
+      logger.warn(LOG_LABEL, `Visit alert not sent: ${describeFailure(err)}`);
     }
   }
 }

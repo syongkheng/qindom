@@ -3,6 +3,7 @@ import { APP_ENV, IS_PRD } from "./env.js";
 import { Time } from "../constants/Time.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { sanitizeText } from "../utils/logging/LogSanitizer.js";
+import { describeFailure } from "../utils/logging/ErrorDetail.js";
 import { TgBotService } from "../tgbot/TgBot.service.js";
 import { escapeTelegramHtml, getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import type { CrashEventType } from "./crashGuard.js";
@@ -104,7 +105,7 @@ export function createCrashAlerter({
       lastSentAt.set(key, at);
       windowSends.push(at);
       send(buildCrashAlertHtml(type, error)).catch((err: unknown) =>
-        log(LOG_LABEL, `Crash alert not sent: ${toMessage(err)}`),
+        log(LOG_LABEL, `Crash alert not sent: ${describeFailure(err)}`),
       );
     } catch (err) {
       log(LOG_LABEL, `Crash alert failed: ${toMessage(err)}`);

@@ -12,11 +12,15 @@ import { AA_AUTH_USER_TABLE } from "./AuthSession.service.js";
 import { DEV_OTP_BYPASS_CODE, generateOtp, MAX_VERIFY_ATTEMPTS } from "./AuthRegistration.service.js";
 import { adminStepUpCodeMail } from "./Auth.emailTemplate.js";
 import { signStepUpToken, STEP_UP_TTL_MS } from "./AdminStepUp.js";
+import { IDecodedTokenUser } from "../token/Token.types.js";
 import { AuthStepUpCodeSentDto, AuthStepUpTokenDto } from "./Auth.types.js";
 
 export const STEP_UP_CODE_TTL_MINUTES = 10;
 export const STEP_UP_CODE_TTL_MS = STEP_UP_CODE_TTL_MINUTES * Time.MINUTE_MS;
 export const STEP_UP_COOLDOWN_MS = Time.MINUTE_MS;
+
+/** The signed-in owner: codes are kept and looked up by `id`; the token and the log carry `externalId`. */
+type StepUpUser = Pick<IDecodedTokenUser, "id" | "externalId">;
 
 interface PendingCode {
   codeHash: string;
@@ -53,7 +57,8 @@ export class AdminStepUpService {
   }
 
   /** Emails a new code, replacing any earlier one. If it can't be sent, the earlier one stays as it was. */
-  async requestCode(userId: number, sessionToken: string): Promise<AuthStepUpCodeSentDto> {
+  async requestCode(user: StepUpUser, sessionToken: string): Promise<AuthStepUpCodeSentDto> {
+    const userId = user.id;
     const now = this.now();
     const previous = this.pending.get(userId);
     if (previous && now - previous.sentAt < STEP_UP_COOLDOWN_MS) throw new Exceptions.StepUpCooldown();
@@ -69,7 +74,7 @@ export class AdminStepUpService {
     // Stored before anything is awaited, so two quick requests can't both send.
     this.pending.set(userId, entry);
     try {
-      if (!this.devBypass) await this.mail(userId, code);
+      if (!this.devBypass) await this.mail(user, code);
     } catch (error) {
       if (this.pending.get(userId) === entry) {
         if (previous) this.pending.set(userId, previous);
@@ -81,10 +86,10 @@ export class AdminStepUpService {
   }
 
   /** A right code is used up and answered with the step-up token; five wrong ones kill it. */
-  verifyCode(userId: number, sessionToken: string, code: string): AuthStepUpTokenDto {
-    if (!(this.devBypass && code === DEV_OTP_BYPASS_CODE)) this.checkCode(userId, sessionToken, code);
-    this.pending.delete(userId);
-    return { token: signStepUpToken(userId, sessionToken), expiresAt: this.now() + STEP_UP_TTL_MS };
+  verifyCode({ id, externalId }: StepUpUser, sessionToken: string, code: string): AuthStepUpTokenDto {
+    if (!(this.devBypass && code === DEV_OTP_BYPASS_CODE)) this.checkCode(id, sessionToken, code);
+    this.pending.delete(id);
+    return { token: signStepUpToken(externalId, sessionToken), expiresAt: this.now() + STEP_UP_TTL_MS };
   }
 
   private checkCode(userId: number, sessionToken: string, code: string): void {
@@ -99,17 +104,20 @@ export class AdminStepUpService {
     throw new Exceptions.InvalidStepUpCode();
   }
 
-  private async mail(userId: number, code: string): Promise<void> {
+  private async mail({ id, externalId }: StepUpUser, code: string): Promise<void> {
     const user = await this.db.findOne<ITB_AA_AUTH_USER>(
       AA_AUTH_USER_TABLE,
-      { id: userId, record_status: RecordStatus.ACTIVE },
+      { id, record_status: RecordStatus.ACTIVE },
       ["email"],
     );
     if (!user?.email) throw new Exceptions.StepUpNoEmail();
     try {
       await MailerUtilities.sendMail(adminStepUpCodeMail(user.email, code, STEP_UP_CODE_TTL_MINUTES));
     } catch (error) {
-      logger.error("AdminStepUpService.requestCode", `Failed to send the code to user ${userId}: ${toMessage(error)}`);
+      logger.error(
+        "AdminStepUpService.requestCode",
+        `Failed to send the code to user ${externalId} (${toMessage(error)})`,
+      );
       throw Object.assign(new Exceptions.StepUpSendFailed(), { cause: error });
     }
   }

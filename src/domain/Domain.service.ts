@@ -81,7 +81,7 @@ export class DomainService {
    * Safe to repeat. Vercel goes first, so DNS never points at Vercel for a name the project doesn't hold
    * (someone else could claim it).
    */
-  async add(actorId: number, name: string): Promise<DomainChangeDto> {
+  async add(actorId: string, name: string): Promise<DomainChangeDto> {
     const config = this.requireConfig();
     const hostname = `${name}${SUFFIX}`;
     const zone = new CloudflareZone(config, this.fetchImpl);
@@ -108,7 +108,7 @@ export class DomainService {
    * Safe to repeat. DNS goes first, and only CNAMEs pointing at our target are deleted. Vercel keeps the
    * name while any address record remains, so nothing is left pointing at a name the project gave up.
    */
-  async remove(actorId: number, name: string): Promise<DomainChangeDto> {
+  async remove(actorId: string, name: string): Promise<DomainChangeDto> {
     const config = this.requireConfig();
     const hostname = `${name}${SUFFIX}`;
     const zone = new CloudflareZone(config, this.fetchImpl);
@@ -141,7 +141,7 @@ export class DomainService {
     throw new Exceptions.Unknown();
   }
 
-  private report(actorId: number, action: "add" | "remove", change: DomainChangeDto): DomainChangeDto {
+  private report(actorId: string, action: "add" | "remove", change: DomainChangeDto): DomainChangeDto {
     const outcome = `vercel=${change.vercel} cloudflare=${change.cloudflare}`;
     logger.info(LOG_TAG, `User ${actorId} asked to ${action} ${change.hostname}: ${outcome}`);
     return change;

@@ -61,7 +61,7 @@ export class ProfileService {
     if (conflict) throw new Exceptions.UsernameAlreadyTaken();
 
     const token = signToken({
-      id: userId,
+      id: user.external_id!,
       username: newUsername,
       system,
       roles: parseRoles(user.roles),

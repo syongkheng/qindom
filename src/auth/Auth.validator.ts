@@ -1,6 +1,7 @@
 import { Exceptions } from "../exceptions/AppExceptions.js";
 import { StructuralValidationUtilities as V, charLength } from "../utils/StructuralValidationUtilities.js";
 import { requireConsent } from "../utils/ConsentUtilities.js";
+import { EXTERNAL_ID_PATTERN } from "../utils/ExternalIdUtilities.js";
 import { isValidRole } from "./Permission.js";
 import {
   AuthConsentBody,
@@ -132,14 +133,10 @@ export function validatePasswordUpdateBody(body: Record<string, unknown>): AuthP
 
 // ── Admin params and bodies ────────────────────────────────────
 
-function positiveIntParam(raw: string, fieldName: string): number {
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value <= 0) throw new Exceptions.InvalidRequest(fieldName, "format");
-  return value;
-}
-
-export function validateUserIdParam(raw: string): number {
-  return positiveIntParam(raw, "id");
+/** A user is named by external id: the auto-increment id is never taken from a client. */
+export function validateUserIdParam(raw: string): string {
+  if (!EXTERNAL_ID_PATTERN.test(raw)) throw new Exceptions.InvalidRequest("id", "format");
+  return raw;
 }
 
 export function validateUserRolesBody(body: Record<string, unknown>): AuthUserRolesBody {

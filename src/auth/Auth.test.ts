@@ -98,9 +98,11 @@ const { db, tables } = fakeDb();
 const users = () => tables[USER_TABLE];
 const activeUser = (email: string) => users().find((u) => u.email === email && u.record_status === "A");
 
+let seeded = 0;
 async function seedUser(over: Row = {}): Promise<Row> {
   const username = over.username ?? `user${users().length + 1}`;
   const row = {
+    external_id: `seed${String(++seeded).padStart(4, "0")}`,
     username,
     email: `${username}@example.com`,
     email_verified: 1,
@@ -124,7 +126,7 @@ async function seedUser(over: Row = {}): Promise<Row> {
 /** Signs a session for `user` and stores it as the user's current token (what login does). */
 function sessionFor(user: Row): string {
   const token = signToken({
-    id: user.id,
+    id: user.external_id,
     username: user.username,
     system: user.system,
     roles: [],
@@ -182,7 +184,7 @@ interface Res {
 }
 
 /** The step-up token the OWNER routes also need (`AdminStepUp.test.ts` covers going without). */
-const stepUpFor = (token: string) => signStepUpToken((jwt.decode(token) as { id?: number } | null)?.id ?? 0, token);
+const stepUpFor = (token: string) => signStepUpToken((jwt.decode(token) as { id?: string } | null)?.id ?? "", token);
 
 /** Each request gets its own X-Real-IP so the per-IP auth limiters never interfere. */
 async function call(method: "GET" | "POST", path: string, body?: unknown, token?: string, csrf = true): Promise<Res> {
@@ -612,7 +614,7 @@ describe("POST /auth/login", () => {
       403,
     );
     const line = lines.find((l) => l.includes("Unverified login attempt"));
-    assert.ok(line?.includes(`user ${user.id}`), line);
+    assert.ok(line?.includes(`user ${user.external_id}`), line);
     assert.doesNotMatch(lines.join("\n"), /@example\.com|maskme/);
   });
 });
@@ -787,7 +789,7 @@ describe("/auth/admin (OWNER only)", () => {
     // JWT claims OWNER but the DB row has no roles: the DB wins.
     const demoted = await seedUser({ username: "demoted", roles: "[]" });
     jwtOnlyOwnerToken = signToken({
-      id: demoted.id,
+      id: demoted.external_id,
       username: "demoted",
       system: SYSTEM,
       roles: [OWNER_ROLE],
@@ -798,7 +800,7 @@ describe("/auth/admin (OWNER only)", () => {
 
   const routes: ["GET" | "POST", string, unknown?][] = [
     ["GET", "/admin/users"],
-    ["POST", "/admin/users/1/roles", { roles: [] }],
+    ["POST", "/admin/users/seed0001/roles", { roles: [] }],
     ["GET", "/admin/request-logs"],
     ["GET", "/admin/request-logs/summary"],
   ];
@@ -829,22 +831,23 @@ describe("/auth/admin (OWNER only)", () => {
       "username",
     ]);
     assert.deepEqual(boss.roles, [OWNER_ROLE]);
+    assert.equal(boss.id, activeUser("boss@example.com")!.external_id);
     assert.ok(!JSON.stringify(res.json).includes("$2"));
     assert.ok(!JSON.stringify(res.json).includes(ownerToken));
   });
 
   test("POST /admin/users/:id/roles validates id and roles, then stores JSON", async () => {
     const target = await seedUser({ username: "promoteme" });
-    for (const id of ["abc", "0", "1.5"]) {
+    for (const id of ["abc", "0", "1.5", "7", "1234567", "123456789", "abcd-fgh"]) {
       const res = await post(`/admin/users/${id}/roles`, { roles: [] }, ownerToken);
       assert.equal(res.status, 400, id);
       assert.equal(res.json.data.code, "invalid_request_id", id);
     }
-    const badRole = await post(`/admin/users/${target.id}/roles`, { roles: ["SYSTEM_r5"] }, ownerToken);
+    const badRole = await post(`/admin/users/${target.external_id}/roles`, { roles: ["SYSTEM_r5"] }, ownerToken);
     assert.equal(badRole.status, 400);
     assert.equal(badRole.json.data.code, "invalid_request_roles");
-    assert.equal((await post(`/admin/users/${target.id}/roles`, { roles: "admin" }, ownerToken)).status, 400);
-    const ok = await post(`/admin/users/${target.id}/roles`, { roles: ["TRAVEL_R4", "admin"] }, ownerToken);
+    assert.equal((await post(`/admin/users/${target.external_id}/roles`, { roles: "admin" }, ownerToken)).status, 400);
+    const ok = await post(`/admin/users/${target.external_id}/roles`, { roles: ["TRAVEL_R4", "admin"] }, ownerToken);
     assert.equal(ok.status, 200);
     assert.deepEqual(ok.json.data, { updated: true });
     assert.equal(target.roles, JSON.stringify(["TRAVEL_R4", "admin"]));
@@ -853,25 +856,25 @@ describe("/auth/admin (OWNER only)", () => {
   test("POST /admin/users/:id/roles: an OWNER can't drop their own SYSTEM_R5 (A3), others' roles unchanged", async () => {
     const boss = activeUser("boss@example.com")!;
     for (const roles of [[], ["TRAVEL_R5"]]) {
-      const res = await post(`/admin/users/${boss.id}/roles`, { roles }, ownerToken);
+      const res = await post(`/admin/users/${boss.external_id}/roles`, { roles }, ownerToken);
       assert.equal(res.status, 403);
       assert.equal(res.json.data.code, "forbidden_access");
       assert.equal(res.json.data.message, "You can't remove your own owner role");
     }
     assert.equal(boss.roles, JSON.stringify([OWNER_ROLE]));
     // Keeping SYSTEM_R5 while changing the rest is fine.
-    const keep = await post(`/admin/users/${boss.id}/roles`, { roles: [OWNER_ROLE, "TRAVEL_R5"] }, ownerToken);
+    const keep = await post(`/admin/users/${boss.external_id}/roles`, { roles: [OWNER_ROLE, "TRAVEL_R5"] }, ownerToken);
     assert.equal(keep.status, 200);
     assert.equal(boss.roles, JSON.stringify([OWNER_ROLE, "TRAVEL_R5"]));
     // Another owner can still be demoted.
     const otherOwner = await seedUser({ username: "boss2", roles: JSON.stringify([OWNER_ROLE]) });
-    assert.equal((await post(`/admin/users/${otherOwner.id}/roles`, { roles: [] }, ownerToken)).status, 200);
+    assert.equal((await post(`/admin/users/${otherOwner.external_id}/roles`, { roles: [] }, ownerToken)).status, 200);
     assert.equal(otherOwner.roles, "[]");
   });
 
   test("POST /admin/users/:id/roles on a soft-deleted or unknown user → 404, nothing written (A3)", async () => {
     const deleted = await seedUser({ username: "deletedrole", record_status: "D" });
-    for (const id of [deleted.id, 999_999]) {
+    for (const id of [deleted.external_id, "nobody12"]) {
       const res = await post(`/admin/users/${id}/roles`, { roles: ["TRAVEL_R4"] }, ownerToken);
       assert.equal(res.status, 404, String(id));
       assert.equal(res.json.data.code, "entity_not_found");
@@ -885,8 +888,10 @@ describe("/auth/admin (OWNER only)", () => {
     t.mock.method(logger, "info", (_tag: string, message: string) => lines.push(message));
     const boss = activeUser("boss@example.com")!;
     const target = await seedUser({ username: "audited", roles: JSON.stringify(["TRAVEL_R1"]) });
-    await post(`/admin/users/${target.id}/roles`, { roles: ["TRAVEL_R4"] }, ownerToken);
-    assert.deepEqual(lines, [`User ${boss.id} changed the roles of user ${target.id}: ["TRAVEL_R1"] -> ["TRAVEL_R4"]`]);
+    await post(`/admin/users/${target.external_id}/roles`, { roles: ["TRAVEL_R4"] }, ownerToken);
+    assert.deepEqual(lines, [
+      `User ${boss.external_id} changed the roles of user ${target.external_id} (["TRAVEL_R1"] -> ["TRAVEL_R4"])`,
+    ]);
   });
 
   test("request logs: search and summary, never cached", async () => {
@@ -1078,7 +1083,10 @@ describe("Auth validators", () => {
   });
 
   test("admin params", () => {
-    assert.equal(validateUserIdParam("12"), 12);
+    assert.equal(validateUserIdParam("Ab3dE9fG"), "Ab3dE9fG");
+    for (const id of ["12", "Ab3dE9f", "Ab3dE9fGh", "Ab3dE9f!", ""]) {
+      assert.throws(() => validateUserIdParam(id), { code: "invalid_request_id" }, id);
+    }
     assert.deepEqual(validateUserRolesBody({ roles: ["SYSTEM_R5", "admin"] }), { roles: ["SYSTEM_R5", "admin"] });
     assert.deepEqual(validateUserRolesBody({ roles: [] }), { roles: [] });
     for (const roles of [["SYSTEM_R6"], ["Admin"], [1], "admin", undefined]) {
@@ -1115,6 +1123,7 @@ describe("Auth helpers and mappers", () => {
   test("toAdminUserDto: camelCase, parsed roles, nulls for missing values", () => {
     const dto = toAdminUserDto({
       id: 7,
+      external_id: "Ab3dE9fG",
       username: "u",
       email: undefined,
       system: "fnd",
@@ -1128,7 +1137,7 @@ describe("Auth helpers and mappers", () => {
       record_status: "A",
     });
     assert.deepEqual(dto, {
-      id: 7,
+      id: "Ab3dE9fG",
       username: "u",
       email: null,
       system: "fnd",
@@ -1251,10 +1260,55 @@ describe("AuthRegistrationService (injected fakes)", () => {
   });
 });
 
+describe("external ids", () => {
+  const sessionUser = (row: Row) => ({
+    id: row.id,
+    external_id: row.external_id,
+    username: row.username,
+    system: row.system,
+    roles: row.roles,
+    last_logged_in_dt: 0,
+    consent_dt: null,
+  });
+
+  test("register stores one; signing in gives one to a row without it, and never changes it", async (t) => {
+    t.mock.method(MailerUtilities, "sendMail", async () => {});
+    const store = fakeDb();
+    const registration = new AuthRegistrationService(store.db as never, undefined, { generateId: () => "Reg1ster" });
+    await registration.register({
+      username: "newbie",
+      email: "newbie@example.com",
+      password: PASSWORD,
+      system: SYSTEM,
+      consentVersion: PRIVACY_POLICY_VERSION,
+    });
+    assert.equal(store.tables[USER_TABLE][0].external_id, "Reg1ster");
+
+    // a row the old code inserted while the migration was being deployed
+    const row = await store.db.insert(USER_TABLE, {
+      external_id: null,
+      username: "window",
+      system: SYSTEM,
+      roles: "[]",
+      record_status: "A",
+    });
+    const sessions = new AuthSessionService(store.db as never, () => "Ass1gned");
+    const { token } = await sessions.issueSession(sessionUser(row));
+    assert.equal(row.external_id, "Ass1gned");
+    assert.equal(verifyToken(token).id, "Ass1gned");
+
+    const again = new AuthSessionService(store.db as never, () => "Sh0uldNt");
+    assert.equal(verifyToken((await again.issueSession(sessionUser(row))).token).id, "Ass1gned");
+    assert.equal(row.external_id, "Ass1gned");
+  });
+});
+
 describe("AuthSessionService.invalidateSession", () => {
   test("never throws: forged token or DB failure still lets logout finish", async () => {
     const svc = new AuthSessionService({ update: async () => Promise.reject(new Error("db down")) } as never);
     await svc.invalidateSession("forged");
-    await svc.invalidateSession(signToken({ id: 1, username: "u", system: SYSTEM, roles: [], lastLoggedInDt: 0 }));
+    await svc.invalidateSession(
+      signToken({ id: "usr00001", username: "u", system: SYSTEM, roles: [], lastLoggedInDt: 0 }),
+    );
   });
 });

@@ -4,6 +4,7 @@ import type { Response } from "express";
 import { maskName } from "./MaskingUtilities.js";
 import { toDecimalNumber } from "./NumberUtilities.js";
 import { sha256Hex } from "./HashUtilities.js";
+import { EXTERNAL_ID_PATTERN, generateExternalId } from "./ExternalIdUtilities.js";
 import { toMessage } from "./ErrorUtilities.js";
 import { MailerUtilities, formatFromHeader } from "./MailerUtilities.js";
 import { CSRF_COOKIE, JWT_COOKIE, clearAuthCookies, setAuthCookies } from "./AuthCookieUtilities.js";
@@ -188,5 +189,35 @@ describe("TelegramUtilities", () => {
       restore();
     }
     assert.equal(sent.length, 1);
+  });
+});
+
+describe("generateExternalId", () => {
+  test("8 of a-z A-Z 0-9, drawn from the injected randomness", () => {
+    const draws = [0, 25, 26, 51, 52, 61, 1, 27];
+    const max: number[] = [];
+    let next = 0;
+    const id = generateExternalId((bound) => {
+      max.push(bound);
+      return draws[next++];
+    });
+    assert.equal(id, "AZaz09Bb");
+    assert.deepEqual(max, Array(8).fill(62));
+  });
+
+  test("always holds a letter: eight digits (a phone number to the log sanitizer) are drawn again", () => {
+    const draws = [61, 53, 53, 53, 53, 53, 53, 53, 0, 1, 2, 3, 4, 5, 6, 7];
+    let next = 0;
+    assert.equal(
+      generateExternalId(() => draws[next++]),
+      "ABCDEFGH",
+    );
+    assert.equal(next, 16);
+  });
+
+  test("by default: random, and always the pattern", () => {
+    const ids = Array.from({ length: 1000 }, () => generateExternalId());
+    for (const id of ids) assert.ok(EXTERNAL_ID_PATTERN.test(id) && /[A-Za-z]/.test(id), id);
+    assert.equal(new Set(ids).size, ids.length);
   });
 });

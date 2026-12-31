@@ -21,6 +21,7 @@ import * as dropUserActivityMigration from "../migrations/20261202000000_drop_an
 import * as createLogSubscriptionMigration from "../migrations/20260922000000_create_telegram_log_subscription.js";
 import * as dropLogSubscriptionMigration from "../migrations/20261231000000_drop_telegram_log_subscription.js";
 import * as receivesAlertsMigration from "../migrations/20261231000100_add_telegram_admin_receives_alerts.js";
+import * as externalIdMigration from "../migrations/20261231000200_add_external_ids.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DATABASES_DIR = join(HERE, "databases");
@@ -212,6 +213,142 @@ describe("migration 20261231000100_add_telegram_admin_receives_alerts", () => {
       "UPDATE tb_telegram_admin SET receives_alerts = TRUE WHERE record_status = ?",
     ]);
     assert.deepEqual(up.raw[1].bindings, ["A"]);
+  });
+});
+
+describe("migration 20261231000200_add_external_ids", () => {
+  const { planAnalyticsUserIds } = externalIdMigration;
+  const account = (username: string, external_id: string, created_dt: number | string = 1_000) => ({
+    username,
+    external_id,
+    created_dt,
+  });
+  const event = (id: number, user_id: string, created_at: number | string = 2_000) => ({ id, user_id, created_at });
+  const plan = (...args: Parameters<typeof planAnalyticsUserIds>) => {
+    const { convert, erase } = planAnalyticsUserIds(...args);
+    return { convert: Object.fromEntries(convert), erase };
+  };
+
+  test("analytics plan: an account's later events take its external id, the rest are erased", () => {
+    assert.deepEqual(
+      plan(
+        [
+          event(1, "amy"),
+          event(2, "amy", "1000"), // BIGINT may arrive as a string; the account's first moment counts
+          event(3, "amy", 999), // before the account: the name was someone else's
+          event(4, "Amy"), // compared exactly
+          event(5, "gone"),
+          event(6, "Kn0wnExt"), // already an external id
+          event(7, "bob"),
+        ],
+        [account("amy", "amyExt01", "1000"), account("bob", "bobExt01")],
+        new Set(["amyExt01", "bobExt01", "Kn0wnExt"]),
+      ),
+      { convert: { amyExt01: [1, 2], bobExt01: [7] }, erase: [3, 4, 5] },
+    );
+  });
+
+  test("analytics plan: throws rather than erase when the date rule would convert nobody", () => {
+    // seconds against milliseconds
+    assert.throws(
+      () => plan([event(1, "amy", 2), event(2, "gone", 2)], [account("amy", "amyExt01", 1_000)], new Set()),
+      /Nothing was erased/,
+    );
+    // no username matches at all: nothing to doubt
+    assert.deepEqual(plan([event(1, "gone")], [account("amy", "amyExt01")], new Set()), { convert: {}, erase: [1] });
+  });
+
+  interface Data {
+    users: Record<string, any>[];
+    rsvps: Record<string, any>[];
+    events: Record<string, any>[];
+  }
+
+  /** Just enough MySQL for this migration's statements. */
+  function fakeKnex(data: Data) {
+    const ran: string[] = [];
+    const columns = new Set<string>();
+    const indexes = new Set<string>();
+    const rowsOf = (table: string) => (table === "tb_wedding_rsvp" ? data.rsvps : data.users);
+    const knex: any = {
+      schema: { hasColumn: async (table: string) => columns.has(table) },
+      transaction: async (work: (trx: unknown) => Promise<void>) => work(knex),
+      async raw(text: string, bindings: any[] = []) {
+        const sql = text.replace(/\s+/g, " ").trim();
+        ran.push(sql);
+        const table = /(?:ALTER TABLE|UPDATE|FROM) (tb_\w+)/.exec(sql)![1];
+        if (sql.includes("ADD COLUMN")) columns.add(table);
+        else if (sql.includes("ADD UNIQUE KEY")) indexes.add(table);
+        else if (sql.startsWith("SHOW INDEX")) return [indexes.has(table) ? [{}] : []];
+        else if (sql.startsWith("SELECT id FROM")) return [rowsOf(table).filter((row) => !row.external_id)];
+        else if (sql.startsWith("UPDATE") && table === "tb_analytics_event") {
+          const [value, ...ids] = bindings;
+          for (const row of data.events) if (ids.includes(row.id)) row.user_id = value;
+        } else if (sql.startsWith("UPDATE")) {
+          rowsOf(table).find((row) => row.id === bindings[1])!.external_id = bindings[0];
+        } else if (sql.startsWith("SELECT id, user_id")) return [data.events.filter((row) => row.user_id)];
+        else if (sql.startsWith("SELECT username")) {
+          return [data.users.filter((row) => row.system === bindings[0] && row.record_status === bindings[1])];
+        } else if (sql.startsWith("SELECT external_id")) return [data.users.filter((row) => row.external_id)];
+        return [[]];
+      },
+    };
+    return { knex: knex as never, ran };
+  }
+
+  const seed = (): Data => ({
+    users: [
+      { id: 1, username: "amy", system: "fnd", record_status: "A", created_dt: 1_000 },
+      { id: 2, username: "old", system: "fnd", record_status: "D", created_dt: 1_000 },
+      { id: 3, username: "zed", system: "other", record_status: "A", created_dt: 1_000 },
+    ],
+    rsvps: [{ id: 1 }, { id: 2, record_status: "D" }],
+    events: [
+      { id: 1, user_id: "amy", created_at: 2_000 },
+      { id: 2, user_id: "old", created_at: 2_000 },
+      { id: 3, user_id: "zed", created_at: 2_000 },
+      { id: 4, user_id: null, created_at: 2_000 },
+    ],
+  });
+
+  test("up: adds, backfills every row, indexes, rewrites analytics; safe to run again", async (t) => {
+    const printed: string[] = [];
+    t.mock.method(console, "log", (line: string) => void printed.push(line));
+    const data = seed();
+    const first = fakeKnex(data);
+    await externalIdMigration.up(first.knex);
+
+    const ids = [...data.users, ...data.rsvps].map((row) => row.external_id as string);
+    for (const id of ids) assert.match(id, /^[A-Za-z0-9]{8}$/);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.deepEqual(
+      data.events.map((row) => row.user_id),
+      [data.users[0].external_id, null, null, null],
+    );
+    assert.deepEqual(printed, ["Analytics user ids: 1 converted to external ids, 2 erased"]);
+    assert.equal(externalIdMigration.config.transaction, false);
+    const ddl = first.ran.filter((sql) => sql.startsWith("ALTER"));
+    assert.equal(ddl.length, 4);
+    assert.ok(ddl.every((sql) => !/NOT NULL/.test(sql)));
+
+    const events = data.events.map((row) => row.user_id);
+    await externalIdMigration.up(first.knex);
+    assert.equal(first.ran.filter((sql) => sql.startsWith("ALTER")).length, 4);
+    assert.deepEqual(
+      [...data.users, ...data.rsvps].map((row) => row.external_id),
+      ids,
+    );
+    assert.deepEqual(
+      data.events.map((row) => row.user_id),
+      events,
+    );
+  });
+
+  test("up: the guard leaves every stored username in place", async () => {
+    const data = seed();
+    data.events = [{ id: 1, user_id: "amy", created_at: 2 }];
+    await assert.rejects(externalIdMigration.up(fakeKnex(data).knex), /Nothing was erased/);
+    assert.equal(data.events[0].user_id, "amy");
   });
 });
 

@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { readdirSync, readFileSync } from "node:fs";
 import jwt from "jsonwebtoken";
+import { createHmac } from "node:crypto";
 import { createApp } from "../app.js";
 import type KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import type { CameraService } from "../camera/Camera.service.js";
@@ -24,6 +25,7 @@ const ORIGIN = "https://admin.example";
 
 interface User {
   id: number;
+  external_id: string;
   username: string;
   email: string | null;
   roles: string;
@@ -36,6 +38,7 @@ const users: User[] = [];
 function addUser(username: string, roles: string[], email: string | null = `${username}@example.com`): User {
   const user = {
     id: users.length + 1,
+    external_id: `stepUp${String(users.length + 1).padStart(2, "0")}`,
     username,
     email,
     roles: JSON.stringify(roles),
@@ -47,7 +50,13 @@ function addUser(username: string, roles: string[], email: string | null = `${us
   return user;
 }
 function signIn(user: User): string {
-  user.token = signToken({ id: user.id, username: user.username, system: SYSTEM, roles: [], lastLoggedInDt: 0 });
+  user.token = signToken({
+    id: user.external_id,
+    username: user.username,
+    system: SYSTEM,
+    roles: [],
+    lastLoggedInDt: 0,
+  });
   return user.token;
 }
 
@@ -163,10 +172,14 @@ describe("OWNER routes need the step-up token", () => {
   });
 
   test("a token for another user or session, an expired one, or one signed with JWT_SECRET is refused", async () => {
-    const claims = { id: owner.id, sid: sha256Hex(session) };
+    const claims = { id: owner.external_id, sid: sha256Hex(session) };
     const refused = {
-      "other user": signStepUpToken(owner.id + 1, session),
-      "other session": signStepUpToken(owner.id, "an-older-session"),
+      "other user": signStepUpToken("another1", session),
+      "a numeric id": jwt.sign(
+        { id: owner.id, sid: sha256Hex(session) },
+        createHmac("sha256", process.env.JWT_SECRET!).update("admin-step-up").digest(),
+      ),
+      "other session": signStepUpToken(owner.external_id, "an-older-session"),
       expired: jwt.sign({ ...claims, iat: Math.floor((Date.now() - STEP_UP_TTL_MS) / 1000) - 60 }, "test-secret"),
       "session key": jwt.sign(claims, "test-secret", { expiresIn: 60 }),
       "session token": session,
@@ -178,7 +191,7 @@ describe("OWNER routes need the step-up token", () => {
   });
 
   test("it lasts 12 hours", async (t) => {
-    const stepUp = signStepUpToken(owner.id, session);
+    const stepUp = signStepUpToken(owner.external_id, session);
     const issued = Date.now();
     t.mock.timers.enable({ apis: ["Date"], now: issued + STEP_UP_TTL_MS - 5_000 });
     assert.equal((await call("GET", "/auth/admin/users", { session, stepUp })).status, 200);
@@ -192,7 +205,10 @@ describe("OWNER routes need the step-up token", () => {
     const theirs = signIn(plain);
     const systems = await call("GET", "/analytics/systems", { session: theirs });
     assert.deepEqual([systems.status, systems.data], [200, []]);
-    const res = await call("GET", "/auth/admin/users", { session: theirs, stepUp: signStepUpToken(plain.id, theirs) });
+    const res = await call("GET", "/auth/admin/users", {
+      session: theirs,
+      stepUp: signStepUpToken(plain.external_id, theirs),
+    });
     assert.equal(res.data.code, "forbidden_access");
     assert.equal((await call("GET", "/auth/admin/users")).status, 401);
     for (const path of ["/auth/admin/step-up/request", "/auth/admin/step-up/verify"]) {
@@ -304,56 +320,57 @@ describe("AdminStepUpService", () => {
   const make = (devBypass = false) =>
     new AdminStepUpService(fakeDb, { devBypass, generateCode: () => "424242", now: () => now });
   const failsWith = (code: string) => (err: unknown) => (err as { code: string }).code === code;
-  let user: User;
+  let user: { id: number; externalId: string };
 
   before(() => {
-    user = addUser("unit", [Roles.OWNER]);
+    const { id, external_id } = addUser("unit", [Roles.OWNER]);
+    user = { id, externalId: external_id };
   });
 
   test("a code expires after 10 minutes and belongs to the session that asked", async () => {
     const service = make();
-    await service.requestCode(user.id, "session-a");
-    assert.throws(() => service.verifyCode(user.id, "session-b", "424242"), failsWith("code_expired"));
+    await service.requestCode(user, "session-a");
+    assert.throws(() => service.verifyCode(user, "session-b", "424242"), failsWith("code_expired"));
     now += STEP_UP_CODE_TTL_MS + 1;
-    assert.throws(() => service.verifyCode(user.id, "session-a", "424242"), failsWith("code_expired"));
+    assert.throws(() => service.verifyCode(user, "session-a", "424242"), failsWith("code_expired"));
   });
 
   test("a resend that fails to mail leaves the earlier code working, with no cooldown", async () => {
     let next = "111222";
     const service = new AdminStepUpService(fakeDb, { devBypass: false, generateCode: () => next, now: () => now });
-    await service.requestCode(user.id, "s");
+    await service.requestCode(user, "s");
     now += STEP_UP_COOLDOWN_MS;
     next = "333444";
     failMail = true;
     for (let i = 0; i < 2; i++) {
-      await assert.rejects(service.requestCode(user.id, "s"), failsWith("step_up_send_failed"));
+      await assert.rejects(service.requestCode(user, "s"), failsWith("step_up_send_failed"));
     }
-    assert.throws(() => service.verifyCode(user.id, "s", "333444"), failsWith("invalid_step_up_code"));
-    assert.equal(typeof service.verifyCode(user.id, "s", "111222").token, "string");
+    assert.throws(() => service.verifyCode(user, "s", "333444"), failsWith("invalid_step_up_code"));
+    assert.equal(typeof service.verifyCode(user, "s", "111222").token, "string");
   });
 
   test("five wrong tries kill the code; a new one can be asked for after the cooldown", async () => {
     const service = make();
-    await service.requestCode(user.id, "s");
+    await service.requestCode(user, "s");
     for (let i = 0; i < 4; i++) {
-      assert.throws(() => service.verifyCode(user.id, "s", "000000"), failsWith("invalid_step_up_code"));
+      assert.throws(() => service.verifyCode(user, "s", "000000"), failsWith("invalid_step_up_code"));
     }
     for (const code of ["000000", "424242"]) {
-      assert.throws(() => service.verifyCode(user.id, "s", code), failsWith("max_verify_attempts"));
+      assert.throws(() => service.verifyCode(user, "s", code), failsWith("max_verify_attempts"));
     }
     now += STEP_UP_COOLDOWN_MS;
-    await service.requestCode(user.id, "s");
-    assert.equal(typeof service.verifyCode(user.id, "s", "424242").token, "string");
+    await service.requestCode(user, "s");
+    assert.equal(typeof service.verifyCode(user, "s", "424242").token, "string");
   });
 
   test("111111 works only with the dev bypass, which sends nothing", async () => {
     const dev = make(true);
-    await dev.requestCode(user.id, "s");
+    await dev.requestCode(user, "s");
     assert.equal(sent.length, 0);
-    assert.equal(typeof dev.verifyCode(user.id, "s", "111111").token, "string");
+    assert.equal(typeof dev.verifyCode(user, "s", "111111").token, "string");
 
     const prd = make();
-    await prd.requestCode(user.id, "s");
-    assert.throws(() => prd.verifyCode(user.id, "s", "111111"), failsWith("invalid_step_up_code"));
+    await prd.requestCode(user, "s");
+    assert.throws(() => prd.verifyCode(user, "s", "111111"), failsWith("invalid_step_up_code"));
   });
 });

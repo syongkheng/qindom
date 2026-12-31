@@ -521,9 +521,17 @@ describe("HTTP /camera", () => {
   const previousSecret = process.env.JWT_SECRET;
 
   function userWithSession(id: number): string {
-    const user = { id, username: `user${id}`, system: "fnd", roles: "[]", record_status: RecordStatus.ACTIVE } as Row;
+    const externalId = `camUser${id}`.padEnd(8, "x").slice(0, 8);
+    const user = {
+      id,
+      external_id: externalId,
+      username: `user${id}`,
+      system: "fnd",
+      roles: "[]",
+      record_status: RecordStatus.ACTIVE,
+    } as Row;
     user.username_system = `${user.username}_fnd`;
-    user.token = signToken({ id, username: user.username, system: "fnd", roles: [], lastLoggedInDt: 0 });
+    user.token = signToken({ id: externalId, username: user.username, system: "fnd", roles: [], lastLoggedInDt: 0 });
     db.tables[USER_TABLE].push(user);
     return user.token;
   }

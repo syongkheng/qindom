@@ -1,5 +1,5 @@
 import TelegramBot, { type Message } from "node-telegram-bot-api";
-import { toMessage } from "../utils/ErrorUtilities.js";
+import { describeFailure } from "../utils/logging/ErrorDetail.js";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { TgBotService } from "./TgBot.service.js";
 import { getTelegramBotToken, TELEGRAM_BOT_TOKEN_ENV } from "../utils/TelegramUtilities.js";
@@ -30,7 +30,7 @@ export async function initTgBot(db: KnexSqlUtilities): Promise<void> {
   // The library doesn't await handlers: log a failure instead of leaving an unhandled rejection.
   const command = (name: string, handler: CommandHandler) =>
     bot.onText(new RegExp(`\\/${name}`), (msg) => {
-      handler(msg).catch((err) => logger.error(`TgBot./${name}`, toMessage(err)));
+      handler(msg).catch((err) => logger.error(`TgBot./${name}`, describeFailure(err)));
     });
 
   command("start", async (msg) => {
@@ -61,6 +61,6 @@ export async function initTgBot(db: KnexSqlUtilities): Promise<void> {
   });
 
   bot.on("polling_error", (err) => {
-    logger.error("TgBot.polling", err.message);
+    logger.error("TgBot.polling", describeFailure(err));
   });
 }

@@ -79,7 +79,7 @@ Each feature folder `src/<module>/` holds:
 
 ## 4b. Logging
 
-- One line per request, written by `RestRequestLogger` (the app's first middleware): date and time (SGT), level (`OK` / `WARN` / `ERROR`), status, method, path, source, time, IP. A 4xx adds its code, a short reason and the ref on the same line; a 5xx adds the stack and causes, every line starting with the ref, so one grep returns it all. A success says no more than the line. Services and validators don't log their steps.
+- One line per request, written by `RestRequestLogger` (the app's first middleware): date and time (SGT), level (`OK` / `WARN` / `ERROR`), status, method, path, source, time, IP, and `u:<external id>` when signed in (session or API key). A 4xx adds its code, a short reason and the ref on the same line; a 5xx adds the stack and causes, every line starting with the ref, so one grep returns it all. A success says no more than the line. Services and validators don't log their steps.
 - Only `ERROR` goes to stderr. The level is right-aligned with one space before the status, and colour (dev and prd; off with `NO_COLOR` and in tests) covers both as one span, so `ERROR 500` and `WARN 401` can be searched.
 - Printed stacks hide `node_modules` and Node frames, saying how many; the stored log keeps them.
 - A request is logged exactly once, also when the client leaves first (`client_aborted`; 499 if it was never answered). Requests no route answers are printed, never stored, whatever refused them.
@@ -87,11 +87,11 @@ Each feature folder `src/<module>/` holds:
 - The ref is the `X-Request-Id` (`req_…`); everything logged while serving carries it, and an error outside a request gets its own (`err_…`). Users see it on server errors, so the sites show it.
 - A failure whose response body has no `data.code` sets a log-only reason in `res.locals.errorCode`. Never change a response body to improve a log.
 - A typed 5xx that wraps a caught error keeps it: `throw Object.assign(new Exceptions.X(), { cause: error })`.
-- The same request is kept for 7 days by `RequestLogStore` (the OWNER's log search), with the source, the user id and the sanitised 4xx message or 5xx stack. Never add bodies, query strings or headers to it.
+- The same request is kept for 7 days by `RequestLogStore` (the OWNER's log search), with the source, the user's external id and the sanitised 4xx message or 5xx stack. Never add bodies, query strings or headers to it.
 - Request logs are not sent to Telegram.
 - A change to who has access (roles) is logged with actor and target.
 - `logger.*` is for what that line can't say: external calls, caught failures, boot. A 5xx's stack is added to its request entry (`ControllerResponse.noteError`), not logged separately.
-- No emails or usernames in a log line, not even masked: name the user by id.
+- No emails, usernames or auto-increment ids in a log line, not even masked: name the user (or RSVP) by external id (§7). Don't put `": "` straight after an id: the sanitiser can read `…pwd: x` as a secret.
 - Never log request or response bodies, or query strings. Every `logger` line passes through `LogSanitizer.sanitizeText`; a new secret path segment goes in `LogSanitizer.ts`.
 - DB errors keep the driver code + sanitised message, never the SQL or its values (`compileSqlOnError: false`).
 - Don't mark a method `async` unless it awaits something.
@@ -104,7 +104,7 @@ Each feature folder `src/<module>/` holds:
 - Throw typed exceptions; never return error strings or `""` as failure.
 - Don't wrap a method body in `try { ... } catch { throw new Exceptions.Unknown() }`: it hides the real cause from the log. Let errors propagate; `route()` turns them into a 500 and logs them.
 - Never return DB rows to the client (not even "redacted"). Return a DTO with just the fields the client needs; for writes, the new value or `{ updated: true }`.
-- Look up the current user by `getUser(req).id` (JWT routes) or `getApiKeyUserId(req)` (x-api-key routes), never rebuilt `username_system` strings.
+- Look up the current user by `getUser(req).id` (JWT routes; `.externalId` is for clients and logs) or `getApiKeyUserId(req)` (x-api-key routes), never rebuilt `username_system` strings.
 - More than ~3 positional parameters of the same kind → pass an input object (`recordSmsTransaction(userId, { amount, currency, merchant, cardLast4 })`).
 - Numeric path params go through a `validateXyzParam` function; never pass `Number(req.params.x)` straight to SQL.
 - Numeric columns are range-checked against their DECIMAL width, like text against VARCHAR.
@@ -180,6 +180,7 @@ Each feature folder `src/<module>/` holds:
 ## 7. Database
 
 - Soft delete via `record_status` `'A'`/`'D'`; timestamps are ms epoch (`Date.now()`).
+- **No auto-increment id to a client or a log: use the external id.** `tb_aa_auth_user` and `tb_wedding_rsvp` have `external_id` (`generateExternalId`: 8 × a-z A-Z 0-9 with at least one letter; `ascii_bin`, unique). The numeric `id` is for queries and joins only. A row a client can name gets a public id (external id or uuid). Never change, clear or reuse an `external_id`. (The guestbook still sends its own row ids: to be replaced.)
 - **Soft-deleted = gone.** In code, a row with `record_status = 'D'` (above all a user in `tb_aa_auth_user`) behaves exactly as if it didn't exist: lookups, joins, access checks, counts and lists filter on `RecordStatus.ACTIVE`, and every write targets `{ id, record_status: ACTIVE }`. A deleted user's sessions and API keys stop working.
 - Anti-enumeration: when an action looks up an account by a user-supplied identifier (e.g. inviting by email), every "no usable account" case (unknown, unverified, deleted) returns one identical error.
 - Module SQL never lives in `KnexSqlUtilities`; it goes in the service that owns the table, and other modules call that service (e.g. the `/bus` and `/flat` nearby lookups live in `LtaService`, which owns the tables).
@@ -205,6 +206,7 @@ Each feature folder `src/<module>/` holds:
 
 | Date       | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-31 | User: no auto-increment id goes to a client or a log; users and RSVPs get an 8-character external id (§4b, §7), so an anonymised account's logs can't be tied to a person. External ids replace the numeric user ids frontends received (limits IDOR); existing UUIDs stay; IPs stay unmasked. Analytics stores the external id; old usernames there are converted or erased. |
 | 2026-12-31 | User: per-request Telegram logging removed (to be revisited); crash alerts, contact-form messages and wedding visit notices go to the admins ticked on the admin page. Logs: one line per request from an app-wide logger, with the source site and a search ref; stacks only in the logs; no emails or usernames in direct log lines (§4b).                                                                                                                             |
 | 2026-12-26 | User: request log search is back for admin.awense.com: a 7-day JSONL store (`RequestLogStore`) keeping sanitised error messages and 500 stacks, never bodies, query strings or headers (§4b).                                                                                                                                                                                                                                                                            |
 | 2026-12-19 | User: simplify logging to shrink the code. The request trace tree, Log Searcher, request-log files and field-level redaction are gone; one sanitised line per request and error (§4b). Unused `KnexSqlUtilities` helpers (transactions, batch writes) were deleted: restore from git if needed.                                                                                                                                                                          |

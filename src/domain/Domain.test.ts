@@ -89,8 +89,24 @@ const record = (name: string, over: Partial<DnsRecord> = {}): DnsRecord => ({
 const writes = () => calls.filter((c) => c.method !== "GET");
 
 const users = [
-  { id: 1, username: "boss", system: "fnd", roles: '["SYSTEM_R5"]', username_system: "boss_fnd", token: "" },
-  { id: 2, username: "pleb", system: "fnd", roles: "[]", username_system: "pleb_fnd", token: "" },
+  {
+    id: 1,
+    external_id: "bossExt1",
+    username: "boss",
+    system: "fnd",
+    roles: '["SYSTEM_R5"]',
+    username_system: "boss_fnd",
+    token: "",
+  },
+  {
+    id: 2,
+    external_id: "plebExt1",
+    username: "pleb",
+    system: "fnd",
+    roles: "[]",
+    username_system: "pleb_fnd",
+    token: "",
+  },
 ];
 const tokens: Record<string, string> = {};
 const logs: string[] = [];
@@ -102,7 +118,7 @@ before(async () => {
   process.env.JWT_SECRET = "test-secret";
   for (const user of users) {
     // the JWT claims OWNER for both: the roles that count are the DB row's
-    user.token = signToken({ ...user, roles: ["SYSTEM_R5"], lastLoggedInDt: 0 });
+    user.token = signToken({ ...user, id: user.external_id, roles: ["SYSTEM_R5"], lastLoggedInDt: 0 });
     tokens[user.username] = user.token;
   }
   mock.method(tokenFilterDb, "findOne", async (_table: string, where: Record<string, unknown>) =>
@@ -154,7 +170,7 @@ async function request(method: "GET" | "POST", path = "", body?: unknown, user: 
   if (method === "POST") Object.assign(headers, { "Content-Type": "application/json", "X-CSRF-Token": "csrf" });
   if (user) {
     headers.Cookie = `jwt_token=${tokens[user]}; csrf_token=csrf`;
-    headers["X-Admin-Step-Up"] = signStepUpToken(users.find((u) => u.username === user)!.id, tokens[user]);
+    headers["X-Admin-Step-Up"] = signStepUpToken(users.find((u) => u.username === user)!.external_id, tokens[user]);
   }
   const res = await fetch(`${base}${path}`, {
     method,
@@ -248,7 +264,7 @@ describe("/domains", () => {
       proxied: false,
       ttl: 1,
     });
-    assert.ok(logs.includes("User 1 asked to add couple.awense.com: vercel=done cloudflare=done"));
+    assert.ok(logs.includes("User bossExt1 asked to add couple.awense.com: vercel=done cloudflare=done"));
 
     calls = [];
     assert.equal((await request("POST", "", { name: "couple" })).data.cloudflare, "done");

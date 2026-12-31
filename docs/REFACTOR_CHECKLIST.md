@@ -180,3 +180,10 @@ Design/security decisions the refactor deliberately left unchanged. To be decide
 **From the platform batch (2026-11-26)**
 - ~~X1. Crash guard only writes to PM2. Also send a Telegram alert to the whitelist chats (needs a new process-level send path)?~~ **Answered 2026-11-27 ("Yes"), [~] in review:** `config/crashAlert.ts` (`setupCrashAlerts(db)` after the DB is up): prd + bot token only, every subscribed chat, event type + env + message + truncated stack (scrubbed, escaped), fire-and-forget and never throws (guard wraps logger and alert, not re-entrant), same type+message once per 5 min and ≤ 10 alerts per 5 min. Process keeps running as before.
 - ~~X2. fndom-react-native still has its copy of `docs/camera-protocol.md`.~~ **Answered 2026-11-27 ("Yes remove"), applied:** copy deleted and MINDMAP line 6 points at `qindom/docs/camera-protocol.md` (fndom-react-native branch `docs/camera-protocol-master`, made in a worktree so the uncommitted work on `master` is untouched); qindom doc header says it is the only copy.
+
+## External ids: follow-ups (2026-12-31)
+
+- [ ] A later release, once the old process can no longer insert: fill any NULL `external_id` in `tb_aa_auth_user` / `tb_wedding_rsvp` (rows written while `20261231000200` was being deployed), then `NOT NULL` both.
+- [ ] In the same release, repeat the analytics cleanup for events the old process wrote during that window (`tb_analytics_event.user_id` still a username): external id or NULL.
+- [ ] Guestbook ids sent to clients are still auto-increment (a later stage).
+- [ ] Account deletion (a later stage): anonymise personal fields, never clear `external_id`.

@@ -42,6 +42,7 @@ const CSV_DISPOSITION = 'attachment; filename="guestbook.csv"';
 const proof = (req: Request) => {
   const unlock = req.headers[UNLOCK_HEADER];
   return {
+    externalId: getUser(req).externalId,
     sessionToken: String(req.cookies?.[JWT_COOKIE] ?? ""),
     unlockToken: typeof unlock === "string" ? unlock : undefined,
   };

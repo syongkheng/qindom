@@ -26,7 +26,7 @@ before(async () => {
   router.get(
     "/ok",
     route("T.ok", "x", (req, cr) => {
-      req.user = { id: 7 } as never;
+      req.user = { id: 7, externalId: "Ab3dE9fG" } as never;
       cr.ok<null>(null);
     }),
   );
@@ -75,7 +75,7 @@ describe("request log records", () => {
     assert.equal(record.id, res.headers.get("x-request-id"));
     assert.deepEqual(
       [record.method, record.path, record.status, record.errorCode, record.ip, record.userId, record.error],
-      ["GET", "/t/ok", 200, null, "5.6.7.8", 7, undefined],
+      ["GET", "/t/ok", 200, null, "5.6.7.8", "Ab3dE9fG", undefined],
     );
     assert.equal(record.source, "direct");
     assert.ok(!JSON.stringify(record).includes("secret-agent"));

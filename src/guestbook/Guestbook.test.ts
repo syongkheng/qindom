@@ -178,10 +178,15 @@ const newBook = (body: Record<string, unknown> = {}) => ({
   ...body,
 });
 
+const externalIdOf = (userId: number) => `gbUser${String(userId).padStart(2, "0")}`;
+
+/** What a signed-in user's request carries for the notes, before any unlock. */
+const signedIn = (userId: number, sessionToken = "session") => ({ externalId: externalIdOf(userId), sessionToken });
+
 /** An unlock as the couple's browser would send it, without going through the emailed code. */
 const unlocked = (userId: number, eventId: number, coupleEmail: string, sessionToken = "session") => ({
-  sessionToken,
-  unlockToken: signUnlock({ userId, sessionToken, eventId, coupleEmail }),
+  ...signedIn(userId, sessionToken),
+  unlockToken: signUnlock({ ...signedIn(userId, sessionToken), userId, eventId, coupleEmail }),
 });
 
 async function setup(tableCount = 3) {
@@ -1957,21 +1962,28 @@ describe("Guestbook secret notes", () => {
       await shut(OWNER, sent);
       await assert.rejects(admin.replayNotes(OWNER, book.id, sent), forbidden);
     }
-    await assert.rejects(admin.sendNotesCode(OWNER, book.id, { sessionToken: "session" }), forbidden);
-    await assert.rejects(admin.unlockNotes(OWNER, book.id, "123456", { sessionToken: "session" }), forbidden);
+    await assert.rejects(admin.sendNotesCode(OWNER, book.id, signedIn(OWNER)), forbidden);
+    await assert.rejects(admin.unlockNotes(OWNER, book.id, "123456", signedIn(OWNER)), forbidden);
 
     // the couple without an unlock that holds for this account, session, guestbook and email
     const wrong = [
       undefined,
-      { sessionToken: "session" },
-      { sessionToken: "session", unlockToken: "forged" },
+      signedIn(COUPLE),
+      { ...signedIn(COUPLE), unlockToken: "forged" },
       { ...proof, sessionToken: "another sign-in" },
-      unlocked(OWNER, book.id, EMAILS[COUPLE]),
+      // the creator's unlock, sent by the couple: the request names the couple's own account
+      { ...unlocked(OWNER, book.id, EMAILS[COUPLE]), ...signedIn(COUPLE) },
       unlocked(COUPLE, book.id + 1, EMAILS[COUPLE]),
       unlocked(COUPLE, book.id, EMAILS[STRANGER]),
       {
-        sessionToken: "session",
-        unlockToken: signToken({ id: COUPLE, username: "c", system: "fndom", roles: [], lastLoggedInDt: 1 }),
+        ...signedIn(COUPLE),
+        unlockToken: signToken({
+          id: externalIdOf(COUPLE),
+          username: "c",
+          system: "fndom",
+          roles: [],
+          lastLoggedInDt: 1,
+        }),
       },
     ];
     for (const sent of wrong) {
@@ -2110,10 +2122,9 @@ describe("Guestbook secret notes", () => {
       if (broken) throw new Error("smtp down");
       sent.push(options);
     });
-    const session = { sessionToken: "session" };
-    const send = () => admin.sendNotesCode(COUPLE, book.id, session);
+    const send = () => admin.sendNotesCode(COUPLE, book.id, signedIn(COUPLE));
     const unlock = (code: string, sessionToken = "session") =>
-      admin.unlockNotes(COUPLE, book.id, code, { sessionToken });
+      admin.unlockNotes(COUPLE, book.id, code, signedIn(COUPLE, sessionToken));
     try {
       assert.deepEqual(await send(), { sent: true, resendInSeconds: 60 });
       assert.equal(sent[0].to, EMAILS[COUPLE]);
@@ -2125,7 +2136,7 @@ describe("Guestbook secret notes", () => {
 
       const { token, expiresInSeconds } = await unlock("111111");
       assert.equal(expiresInSeconds, 1800);
-      const proof = { sessionToken: "session", unlockToken: token };
+      const proof = { ...signedIn(COUPLE), unlockToken: token };
       assert.equal((await admin.listMessages(COUPLE, book.id, proof)).messages[0].privateText, SECRET_NOTE);
       // used up, and the dev code is refused where there is no bypass
       await assert.rejects(unlock("111111"), { code: "code_expired" });
@@ -2157,7 +2168,7 @@ describe("Guestbook secret notes", () => {
     const app = express();
     app.use(express.json(), (req, _res, next) => {
       const id = Number(req.headers["x-user"]);
-      req.user = { id, username: "u", system: "s", roles: [], lastLoggedInDt: null };
+      req.user = { id, externalId: externalIdOf(id), username: "u", system: "s", roles: [], lastLoggedInDt: null };
       req.cookies = { jwt_token: "session" };
       next();
     });
@@ -2350,7 +2361,7 @@ describe("Guestbook HTTP + WebSockets", () => {
 
     before(async () => {
       process.env.JWT_SECRET = "guestbook-test-secret";
-      cookie = `jwt_token=${signToken({ id: 1, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 })}`;
+      cookie = `jwt_token=${signToken({ id: externalIdOf(1), username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 })}`;
       mock.method(mysqlDb, "findOne", async () => undefined);
       for (const path of ["/no-such-route", "/guestbook/admin/events"]) {
         let last = 0;
@@ -2412,8 +2423,19 @@ describe("Guestbook HTTP + WebSockets", () => {
   test(`the longest list of ${MAX_EXTRAS} extras fits under the body limit`, async () => {
     const previousSecret = process.env.JWT_SECRET;
     process.env.JWT_SECRET = "guestbook-test-secret";
-    const token = signToken({ id: OWNER, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 });
-    const user = mock.method(mysqlDb, "findOne", async () => ({ id: OWNER, token, roles: "[]" }));
+    const token = signToken({
+      id: externalIdOf(OWNER),
+      username: "host",
+      system: "fndom",
+      roles: [],
+      lastLoggedInDt: 1,
+    });
+    const user = mock.method(mysqlDb, "findOne", async () => ({
+      id: OWNER,
+      external_id: externalIdOf(OWNER),
+      token,
+      roles: "[]",
+    }));
     const longest = {
       ...AVATAR,
       hair: "ponytail",
@@ -2436,8 +2458,13 @@ describe("Guestbook HTTP + WebSockets", () => {
   test("any signed-in account can create, but only with the CSRF header", async () => {
     const previousSecret = process.env.JWT_SECRET;
     process.env.JWT_SECRET = "guestbook-test-secret";
-    const token = signToken({ id: 3, username: "new", system: "fndom", roles: [], lastLoggedInDt: 1 });
-    const user = mock.method(mysqlDb, "findOne", async () => ({ id: 3, token, roles: "[]" }));
+    const token = signToken({ id: externalIdOf(3), username: "new", system: "fndom", roles: [], lastLoggedInDt: 1 });
+    const user = mock.method(mysqlDb, "findOne", async () => ({
+      id: 3,
+      external_id: externalIdOf(3),
+      token,
+      roles: "[]",
+    }));
     const post = (extra: Record<string, string>) =>
       fetch(`${base}/guestbook/admin/events`, {
         method: "POST",
@@ -2457,7 +2484,7 @@ describe("Guestbook HTTP + WebSockets", () => {
   test("creating is rate limited per account", async () => {
     const app = express();
     app.use(express.json(), (req, _res, next) => {
-      req.user = { id: 77, username: "u", system: "s", roles: [], lastLoggedInDt: null };
+      req.user = { id: 77, externalId: "gbUser77", username: "u", system: "s", roles: [], lastLoggedInDt: null };
       next();
     });
     app.use(createGuestbookAdminController(context.db, context.relay), ErrorHandler);
@@ -2731,8 +2758,19 @@ describe("Guestbook HTTP + WebSockets", () => {
   test("a moment turned down for want of the couple is an ordinary answer: no error, no alert", async () => {
     const previousSecret = process.env.JWT_SECRET;
     process.env.JWT_SECRET = "guestbook-test-secret";
-    const token = signToken({ id: OWNER, username: "host", system: "fndom", roles: [], lastLoggedInDt: 1 });
-    const user = mock.method(mysqlDb, "findOne", async () => ({ id: OWNER, token, roles: "[]" }));
+    const token = signToken({
+      id: externalIdOf(OWNER),
+      username: "host",
+      system: "fndom",
+      roles: [],
+      lastLoggedInDt: 1,
+    });
+    const user = mock.method(mysqlDb, "findOne", async () => ({
+      id: OWNER,
+      external_id: externalIdOf(OWNER),
+      token,
+      roles: "[]",
+    }));
     const event = await new GuestbookAdminService(context.db, context.relay).create(
       OWNER,
       newBook({

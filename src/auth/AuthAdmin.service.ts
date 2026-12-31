@@ -10,11 +10,20 @@ import { AuthAdminUserDto, AuthUpdatedDto } from "./Auth.types.js";
 const LOG_TAG = "AuthAdminService";
 const USER_NOT_FOUND = "User not found";
 const OWN_OWNER_ROLE_REMOVAL = "You can't remove your own owner role";
-const ADMIN_USER_COLUMNS = ["id", "username", "email", "system", "roles", "state", "last_logged_in_dt", "created_dt"];
+const ADMIN_USER_COLUMNS = [
+  "external_id",
+  "username",
+  "email",
+  "system",
+  "roles",
+  "state",
+  "last_logged_in_dt",
+  "created_dt",
+];
 
 export function toAdminUserDto(user: ITB_AA_AUTH_USER): AuthAdminUserDto {
   return {
-    id: user.id!,
+    id: user.external_id!,
     username: user.username,
     email: user.email ?? null,
     system: user.system,
@@ -40,20 +49,27 @@ export class AuthAdminService {
   }
 
   /**
-   * Replaces a user's roles. The acting OWNER can't drop their own `SYSTEM_R5` (403; it would lock them
+   * Replaces a user's roles. Both ids are external ids. The acting OWNER can't drop their own `SYSTEM_R5` (403; it would lock them
    * out of the admin pages). A missing or soft-deleted user → 404 (soft-deleted = gone).
    */
-  async updateUserRoles(actorId: number, userId: number, roles: string[]): Promise<AuthUpdatedDto> {
+  async updateUserRoles(actorId: string, userId: string, roles: string[]): Promise<AuthUpdatedDto> {
     if (actorId === userId && !roles.includes(Roles.OWNER)) {
       throw new Exceptions.ForbiddenAccess(OWN_OWNER_ROLE_REMOVAL);
     }
-    const activeUser = { id: userId, record_status: RecordStatus.ACTIVE };
-    const user = await this.db.findOne<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, activeUser, ["id", "roles"]);
+    const user = await this.db.findOne<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
+      { external_id: userId, record_status: RecordStatus.ACTIVE },
+      ["id", "roles"],
+    );
     if (!user) throw new Exceptions.NotFound(USER_NOT_FOUND);
-    await this.db.update<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, activeUser, { roles: JSON.stringify(roles) });
+    await this.db.update<ITB_AA_AUTH_USER>(
+      AA_AUTH_USER_TABLE,
+      { id: user.id, record_status: RecordStatus.ACTIVE },
+      { roles: JSON.stringify(roles) },
+    );
     // Who gave or took away access isn't on the request line.
     const change = `${JSON.stringify(parseRoles(user.roles))} -> ${JSON.stringify(roles)}`;
-    logger.info(LOG_TAG, `User ${actorId} changed the roles of user ${userId}: ${change}`);
+    logger.info(LOG_TAG, `User ${actorId} changed the roles of user ${userId} (${change})`);
     return { updated: true };
   }
 }

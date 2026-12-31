@@ -2,7 +2,7 @@ import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { TgBotService } from "../tgbot/TgBot.service.js";
 import { escapeTelegramHtml, getTelegramBotToken, sendTelegramHtml } from "../utils/TelegramUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { toMessage } from "../utils/ErrorUtilities.js";
+import { describeFailure } from "../utils/logging/ErrorDetail.js";
 import { APP_TIMEZONE } from "../constants/Locale.js";
 import { ContactMessageBody } from "./Contact.types.js";
 import { logger } from "../utils/logging/Logger.js";
@@ -63,7 +63,7 @@ export class ContactService {
     const results = await Promise.allSettled(chatIds.map((chatId) => sendTelegramHtml(chatId, text)));
     const delivered = results.filter((r) => r.status === "fulfilled").length;
     for (const r of results) {
-      if (r.status === "rejected") logger.warn(LOG_LABEL, `Send failed: ${toMessage(r.reason)}`);
+      if (r.status === "rejected") logger.warn(LOG_LABEL, `Send failed: ${describeFailure(r.reason)}`);
     }
 
     if (delivered === 0) throw new Exceptions.ExternalRequest(TELEGRAM_SERVICE);

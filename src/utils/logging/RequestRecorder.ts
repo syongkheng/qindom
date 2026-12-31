@@ -32,7 +32,8 @@ export interface FinishedRequest {
   errorCode?: string;
   /** The error message, or for a 5xx the stack and causes. */
   error?: string;
-  userId?: number;
+  /** The signed-in user's (or API key owner's) external id. */
+  userId?: string;
   /** A 4xx that is normal (a signed-out session check) and shouldn't look like a warning. */
   expected?: boolean;
   /** The client left before the answer reached it. */
@@ -63,6 +64,7 @@ export function recordRequest(finished: FinishedRequest): void {
 
   const level = levelOf(finished);
   let summary = `${method.padEnd(METHOD_WIDTH)} ${path.slice(0, MAX_LINE_PATH_LENGTH)} [${source}] ${ms}ms ${ip}`;
+  if (userId) summary += ` u:${userId}`;
   if (level !== LogLevel.OK) {
     const reason = [aborted && CLIENT_ABORTED, reasonOf(errorCode, error)].filter(Boolean).join(": ");
     summary += ` | ${reason || "no reason given"} | ${ref}`;

@@ -9,6 +9,7 @@ import { IS_DEV } from "../config/env.js";
 import { MailerUtilities } from "../utils/MailerUtilities.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
+import { generateExternalId } from "../utils/ExternalIdUtilities.js";
 import { AA_AUTH_USER_TABLE, AuthSessionService, BCRYPT_SALT_ROUNDS, SESSION_COLUMNS } from "./AuthSession.service.js";
 import { verificationCodeMail } from "./Auth.emailTemplate.js";
 import {
@@ -65,20 +66,27 @@ export interface AuthRegistrationOptions {
   /** Accept `DEV_OTP_BYPASS_CODE`. Defaults to `IS_DEV`; injectable for tests. */
   devOtpBypass?: boolean;
   generateCode?: () => string;
+  generateId?: () => string;
 }
 
 /** Preflight, registration, email OTP verification and resend for `tb_aa_auth_user`. */
 export class AuthRegistrationService {
   private readonly devOtpBypass: boolean;
   private readonly generateCode: () => string;
+  private readonly generateId: () => string;
 
   constructor(
     private db: KnexSqlUtilities,
     private sessions = new AuthSessionService(db),
-    { devOtpBypass = IS_DEV, generateCode = generateOtp }: AuthRegistrationOptions = {},
+    {
+      devOtpBypass = IS_DEV,
+      generateCode = generateOtp,
+      generateId = generateExternalId,
+    }: AuthRegistrationOptions = {},
   ) {
     this.devOtpBypass = devOtpBypass;
     this.generateCode = generateCode;
+    this.generateId = generateId;
   }
 
   async preflight({ email, system }: AuthEmailBody): Promise<AuthPreflightDto> {
@@ -130,6 +138,7 @@ export class AuthRegistrationService {
     // failures keep this typed error rather than the generic 500.
     try {
       await this.db.insert<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, {
+        external_id: this.generateId(),
         username,
         email,
         email_verified: 0,
@@ -177,7 +186,7 @@ export class AuthRegistrationService {
 
     const attempts = user.verify_attempts ?? 0;
     if (attempts >= MAX_VERIFY_ATTEMPTS) {
-      logger.warn("AuthRegistrationService.verifyEmail", `Max attempts exceeded for user ${user.id}`);
+      logger.warn("AuthRegistrationService.verifyEmail", `Max attempts exceeded for user ${user.external_id}`);
       throw new Exceptions.MaxVerifyAttempts();
     }
 

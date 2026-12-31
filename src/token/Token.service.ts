@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import { Time } from "../constants/Time.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
-import { IDecodedTokenUser } from "./Token.types.js";
+import { ISessionTokenPayload } from "./Token.types.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
 import { logger } from "../utils/logging/Logger.js";
 
@@ -23,7 +23,7 @@ export function getJwtSecret(): string {
 }
 
 /** Signs a session JWT. Throws `UnknownException` if signing fails. */
-export function signToken(payload: IDecodedTokenUser): string {
+export function signToken(payload: ISessionTokenPayload): string {
   try {
     const { id, username, system, roles, lastLoggedInDt } = payload;
     return jwt.sign({ id, username, system, roles, lastLoggedInDt }, getJwtSecret(), {
@@ -37,9 +37,12 @@ export function signToken(payload: IDecodedTokenUser): string {
 }
 
 /**
- * Verifies signature, algorithm and expiry. Throws jsonwebtoken's errors unchanged
+ * Verifies signature, algorithm, expiry and that `id` is an external id (a session from before
+ * external ids carries a number, and has to sign in again). Throws jsonwebtoken's errors
  * (callers distinguish `jwt.TokenExpiredError`). Does NOT check DB revocation.
  */
-export function verifyToken(token: string): IDecodedTokenUser {
-  return jwt.verify(token, getJwtSecret(), { algorithms: [JWT_ALGORITHM] }) as IDecodedTokenUser;
+export function verifyToken(token: string): ISessionTokenPayload {
+  const payload = jwt.verify(token, getJwtSecret(), { algorithms: [JWT_ALGORITHM] }) as ISessionTokenPayload;
+  if (typeof payload.id !== "string") throw new jwt.JsonWebTokenError("The token id is not an external id");
+  return payload;
 }

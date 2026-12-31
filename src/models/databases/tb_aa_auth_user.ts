@@ -3,6 +3,8 @@ import type { RecordStatus } from "../../constants/RecordStatus.js";
 
 export interface ITB_AA_AUTH_USER {
   id?: number;
+  /** What clients and logs see instead of `id`. NULL only on a row the old code inserted during a deploy. */
+  external_id?: string | null;
   username: string;
   email?: string | null;
   email_verified?: number; // 0 = unverified, 1 = verified

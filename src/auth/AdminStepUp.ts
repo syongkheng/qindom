@@ -19,14 +19,15 @@ export const STEP_UP_TTL_MS = 12 * Time.HOUR_MS;
 const KEY_LABEL = "admin-step-up";
 const signingKey = () => crypto.createHmac("sha256", getJwtSecret()).update(KEY_LABEL).digest();
 
-export function signStepUpToken(userId: number, sessionToken: string): string {
+/** `userId` is the external id. */
+export function signStepUpToken(userId: string, sessionToken: string): string {
   return jwt.sign({ id: userId, sid: sha256Hex(sessionToken) }, signingKey(), {
     algorithm: JWT_ALGORITHM,
     expiresIn: STEP_UP_TTL_MS / Time.SECOND_MS,
   });
 }
 
-function isStepUpTokenValid(token: unknown, userId: number, sessionToken: unknown): boolean {
+function isStepUpTokenValid(token: unknown, userId: string, sessionToken: unknown): boolean {
   if (typeof token !== "string" || typeof sessionToken !== "string") return false;
   try {
     const claims = jwt.verify(token, signingKey(), { algorithms: [JWT_ALGORITHM] }) as jwt.JwtPayload;
@@ -42,6 +43,10 @@ function isStepUpTokenValid(token: unknown, userId: number, sessionToken: unknow
  */
 export function requireOwner(req: Request): void {
   requireRole(req, Roles.OWNER);
-  const isSteppedUp = isStepUpTokenValid(req.headers[STEP_UP_HEADER], getUser(req).id, req.cookies?.[JWT_COOKIE]);
+  const isSteppedUp = isStepUpTokenValid(
+    req.headers[STEP_UP_HEADER],
+    getUser(req).externalId,
+    req.cookies?.[JWT_COOKIE],
+  );
   if (!isSteppedUp) throw new Exceptions.AdminStepUpRequired();
 }

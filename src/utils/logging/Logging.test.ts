@@ -8,7 +8,7 @@ import { ABORT_ANSWER_WAIT_MS, RestRequestLogger } from "../../middlewares/RestR
 import { ControllerResponse } from "../../models/responses/ControllerResponse.js";
 import express from "express";
 import { setTimeout as sleep } from "node:timers/promises";
-import { describeError } from "./ErrorDetail.js";
+import { describeError, describeFailure } from "./ErrorDetail.js";
 import { requestSource } from "./RequestSource.js";
 import { REDACTED } from "./LogSanitizer.js";
 import { createApp } from "../../app.js";
@@ -150,6 +150,40 @@ describe("describeError", () => {
     const text = describeError(Object.assign(new Error("Insert failed"), { cause: driver }));
     assert.ok(text.includes(`Caused by: ER_DUP_ENTRY: Duplicate entry '${REDACTED}' for key 'u'`), text);
     assert.doesNotMatch(text, /bob|insert into/);
+  });
+});
+
+describe("describeFailure", () => {
+  const coded = (message: string, code: string, cause?: unknown) =>
+    Object.assign(new Error(message, { cause }), { code });
+
+  test("a Telegram failure names the code found down its causes", () => {
+    const refused = coded("connect ETIMEDOUT 1.2.3.4:443", "ETIMEDOUT");
+    const unresolved = coded("getaddrinfo ENOTFOUND api.telegram.org", "ENOTFOUND");
+    const failed = new TypeError("fetch failed", { cause: new AggregateError([unresolved, refused]) });
+    assert.equal(
+      describeFailure(coded("EFATAL: fetch failed", "EFATAL", failed)),
+      "EFATAL: fetch failed (ENOTFOUND, ETIMEDOUT)",
+    );
+    const single = new TypeError("fetch failed", { cause: unresolved });
+    assert.equal(describeFailure(coded("EFATAL: fetch failed", "EFATAL", single)), "EFATAL: fetch failed (ENOTFOUND)");
+  });
+
+  test("without codes, the causes' messages; loops end; a plain value is itself", () => {
+    const closed = new Error("other side closed");
+    const wrapped = new TypeError("fetch failed", { cause: closed });
+    Object.assign(closed, { cause: wrapped });
+    assert.equal(describeFailure(wrapped), "fetch failed (other side closed)");
+    assert.equal(describeFailure(new Error("Request failed")), "Request failed");
+    assert.equal(describeFailure("boom"), "boom");
+  });
+
+  test("a bot token in a URL is never printed", () => {
+    const token = "7123456789:AAHfakeFakeFakeFakeFakeFakeFakeFake12";
+    const cause = new Error(`request to https://api.telegram.org/bot${token}/sendMessage failed`);
+    const text = describeFailure(new Error("EFATAL: fetch failed", { cause }));
+    assert.ok(text.includes("api.telegram.org"), text);
+    assert.ok(!text.includes("AAHfake") && !text.includes("7123456789:"), text);
   });
 });
 

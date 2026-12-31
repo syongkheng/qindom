@@ -30,7 +30,7 @@ Mounted at `/domains` with `mw.auth`; OWNER (`SYSTEM_R5`) with the admin step-up
   (`conflict`).
 - Remove: DNS first, and only `CNAME` records whose content is our target. If another `A`, `AAAA` or `CNAME` record
   remains at the name (`kept`), the Vercel domain stays. Other records, such as `TXT`, don't block it.
-- Each add and remove logs the user id, the hostname and both results. Provider answers, headers and error messages
+- Each add and remove logs the user's external id, the hostname and both results. Provider answers, headers and error messages
   are never logged.
 
 ## Configuration
