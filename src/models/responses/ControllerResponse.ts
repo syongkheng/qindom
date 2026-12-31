@@ -42,12 +42,12 @@ export class ControllerResponse {
 
   /**
    * Keeps a 5xx's stack and causes for the request's log entry (RequestRecorder sanitises it); the client
-   * never sees it. A caller who has already gone gets no log entry, so it is logged here instead.
+   * never sees it. A failure after that entry was written (the client left long ago) is logged here instead.
    */
   noteError(source: string, error: unknown): void {
     const detail = describeError(error);
     this.res.locals.errorDetail = detail;
-    if (this.res.destroyed) logger.error(source, detail);
+    if (this.res.locals.logged) logger.error(source, detail);
   }
 
   /** 401 Ko (plain-string body; the x-api-key contract in `ApiKeyFilter`). */

@@ -67,6 +67,9 @@ describe("sha256Hex / toMessage", () => {
     assert.equal(toMessage(new Error("x")), "x");
     assert.equal(toMessage("plain"), "plain");
     assert.equal(toMessage(42), "42");
+    assert.equal(toMessage(null), "null");
+    assert.equal(toMessage({ a: { b: 1 } }), "{ a: { b: 1 } }");
+    assert.equal(toMessage(Object.create(null)), "[Object: null prototype] {}");
   });
 });
 

@@ -2,7 +2,11 @@ import { after, before, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { colourEnabled, createLogRef, logger, LogLevel, runWithLogRef } from "./Logger.js";
+import { colourEnabled, createLogRef, logger, LogLevel, paint, runWithLogRef } from "./Logger.js";
+import { hideLibraryFrames } from "./StackFrames.js";
+import { ABORT_ANSWER_WAIT_MS, RestRequestLogger } from "../../middlewares/RestRequestLogger.js";
+import { ControllerResponse } from "../../models/responses/ControllerResponse.js";
+import express from "express";
 import { describeError } from "./ErrorDetail.js";
 import { requestSource } from "./RequestSource.js";
 import { REDACTED } from "./LogSanitizer.js";
@@ -71,7 +75,7 @@ describe("logger", () => {
       logger.warn("Mailer", "slow");
       logger.error("crashGuard", "boom\nError: boom\n    at x");
     });
-    assert.deepEqual(printed.out, ["INFO  server | started", "WARN  Mailer | slow"]);
+    assert.deepEqual(printed.out, [" INFO server | started", " WARN Mailer | slow"]);
     assert.equal(printed.err.length, 1, "one write, so entries don't interleave");
     const [first, ...rest] = printed.err[0].split("\n");
     const ref = /^ERROR crashGuard \| boom \| (err_[0-9a-f]{12})$/.exec(first)?.[1];
@@ -93,7 +97,7 @@ describe("logger", () => {
           ),
         ),
     );
-    assert.deepEqual(printed.out, [`WARN  Mailer | slow | ${ref}`]);
+    assert.deepEqual(printed.out, [` WARN Mailer | slow | ${ref}`]);
     assert.deepEqual(printed.err, [`ERROR Mailer | down | ${ref}`]);
   });
 
@@ -113,8 +117,14 @@ describe("logger", () => {
     assert.equal(colourEnabled(), false);
   });
 
+  test("coloured, the level and a request's status are one span, so both stay searchable", () => {
+    assert.equal(paint(LogLevel.ERROR, "ERROR 500", true), "\u001b[31mERROR 500\u001b[0m");
+    assert.equal(paint(LogLevel.WARN, "WARN 401", true), " \u001b[33mWARN 401\u001b[0m");
+    assert.equal(paint(LogLevel.WARN, "WARN 401", false), " WARN 401");
+  });
+
   test("a request entry is written as given, its detail lines prefixed with the ref", async () => {
-    const printed = await capture(() => logger.request(LogLevel.ERROR, "500 GET  /x", "req_1", "Error: a\n    at b"));
+    const printed = await capture(() => logger.request(LogLevel.ERROR, 500, "GET  /x", "req_1", "Error: a\n    at b"));
     assert.deepEqual(printed.err, ["ERROR 500 GET  /x\n  req_1 | Error: a\n  req_1 |     at b"]);
   });
 });
@@ -139,6 +149,116 @@ describe("describeError", () => {
     const text = describeError(Object.assign(new Error("Insert failed"), { cause: driver }));
     assert.ok(text.includes(`Caused by: ER_DUP_ENTRY: Duplicate entry '${REDACTED}' for key 'u'`), text);
     assert.doesNotMatch(text, /bob|insert into/);
+  });
+});
+
+describe("hideLibraryFrames", () => {
+  const ours = "    at run (/srv/qindom/src/a.js:1:1)";
+  const library = "    at next (/srv/qindom/node_modules/router/lib/route.js:157:13)";
+  const node = "    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)";
+
+  test("library and Node frames are counted, not printed, in each cause's run", () => {
+    const stack = ["Error: a", ours, library, node, "Caused by: Error: b", library, ours].join("\n");
+    assert.deepEqual(hideLibraryFrames(stack).split("\n"), [
+      "Error: a",
+      ours,
+      "    (2 library frames hidden)",
+      "Caused by: Error: b",
+      ours,
+      "    (1 library frame hidden)",
+    ]);
+  });
+
+  test("a run with none of ours is kept whole", () => {
+    const stack = ["Error: connect", node, "    at node:net:1000:1", "Caused by: x", library].join("\n");
+    assert.equal(hideLibraryFrames(stack), stack);
+  });
+
+  test("printed errors are trimmed", async () => {
+    const printed = await capture(() => logger.error("x", ["Error: a", ours, library].join("\n")));
+    assert.doesNotMatch(printed.err[0], /node_modules/);
+    assert.match(printed.err[0], /1 library frame hidden/);
+  });
+});
+
+// A real server and a client that gives up, one request at a time.
+describe("a client that leaves before the answer", () => {
+  const records: RequestLogRecord[] = [];
+  let server: http.Server;
+  let port = 0;
+  /** The handler of the request in flight, and what lets it answer. */
+  let arrived: (cr: ControllerResponse) => void = () => {};
+  let closed: () => void = () => {};
+
+  before(async () => {
+    mock.method(requestLogStore, "append", async (record: RequestLogRecord) => void records.push(record));
+    const app = express();
+    app.use(RestRequestLogger);
+    app.use((req, res) => {
+      res.on("close", () => setImmediate(closed));
+      arrived(new ControllerResponse(req, res));
+    });
+    server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    port = (server.address() as AddressInfo).port;
+  });
+
+  after(async () => {
+    mock.restoreAll();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  /** Sends a request, leaves while the handler holds it, then runs `later` with that handler's response. */
+  async function leave(later: (cr: ControllerResponse) => void) {
+    records.length = 0;
+    return capture(async () => {
+      const handled = new Promise<ControllerResponse>((resolve) => (arrived = resolve));
+      const gone = new Promise<void>((resolve) => (closed = resolve));
+      const req = http.get({ port, path: "/slow", agent: false });
+      req.on("error", () => {});
+      const cr = await handled;
+      req.destroy();
+      await gone;
+      later(cr);
+    });
+  }
+
+  test("logged once, when the handler answers", async () => {
+    const printed = await leave((cr) => {
+      assert.equal(records.length, 0, "not before the handler is done");
+      cr.ok<null>(null);
+    });
+    assert.deepEqual(printed.err, []);
+    assert.equal(printed.out.length, 1);
+    assert.match(printed.out[0], /^ WARN 200 GET  \/slow .* \| client_aborted \| req_/);
+    assert.equal(records.length, 1);
+    assert.deepEqual([records[0].status, records[0].errorCode], [200, "client_aborted"]);
+  });
+
+  test("a handler that then fails: one ERROR entry with its stack, not a second log", async () => {
+    const printed = await leave((cr) => void cr.ko("failed", { source: "test", error: new Error("late failure") }));
+    assert.deepEqual(printed.out, []);
+    assert.equal(printed.err.length, 1);
+    assert.match(printed.err[0], /^ERROR 500 GET  \/slow .* \| client_aborted: Error: late failure \| req_/);
+    assert.match(printed.err[0], /\| Error: late failure\n  req_\w+ \|     at /);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].status, 500);
+  });
+
+  test("a handler that never answers is logged as 499, and a failure after that on its own", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const printed = await leave((cr) => {
+      t.mock.timers.tick(ABORT_ANSWER_WAIT_MS);
+      cr.ko("failed", { source: "test", error: new Error("very late") });
+    });
+    assert.match(printed.out.join(), /^ WARN 499 GET  \/slow .* \| client_aborted \| req_/);
+    // (Node also writes its mock-timer warning to stderr)
+    const errors = printed.err.filter((entry) => entry.startsWith("ERROR"));
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /^ERROR test \| Error: very late/);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].status, 499);
   });
 });
 
@@ -204,7 +324,7 @@ describe("request lines through the app", () => {
     assert.equal(lines.length, 1);
     assert.match(
       lines[0],
-      /^WARN  403 POST \/wedding\/rsvp \[evil\.example\] \d+ms 5\.6\.7\.8 \| forbidden_access: Origin not allowed \| req_/,
+      /^ WARN 403 POST \/wedding\/rsvp \[evil\.example\] \d+ms 5\.6\.7\.8 \| forbidden_access: Origin not allowed \| req_/,
     );
     assert.equal(kept[0].source, "evil.example");
   });
@@ -218,7 +338,7 @@ describe("request lines through the app", () => {
     assert.equal(res.status, 400);
     assert.match(
       lines[0],
-      /^WARN  400 POST \/auth\/login \[budget\] .* \| entity\.parse\.failed: Invalid request body\./,
+      /^ WARN 400 POST \/auth\/login \[budget\] .* \| entity\.parse\.failed: Invalid request body\./,
     );
     assert.doesNotMatch(lines.join(), /hunter2/);
     assert.equal(kept[0].errorCode, "entity.parse.failed");
@@ -228,8 +348,33 @@ describe("request lines through the app", () => {
   test("an unknown path is printed but not kept", async () => {
     const { res, lines, records: kept } = await send("/wp-login.php");
     assert.equal(res.status, 404);
-    assert.match(lines[0], /^WARN  404 GET  \/wp-login\.php \[direct\]/);
+    assert.match(lines[0], /^ WARN 404 GET  \/wp-login\.php \[direct\]/);
     assert.deepEqual(kept, []);
+  });
+
+  test("an unknown path is never kept, when CORS refuses it either", async () => {
+    for (const method of ["GET", "OPTIONS"]) {
+      const { res, records: kept } = await send("/wp-login.php", {
+        method,
+        headers: { Origin: "https://evil.example", "User-Agent": "t" },
+      });
+      assert.equal(res.status, 403, method);
+      assert.deepEqual(kept, [], method);
+    }
+  });
+
+  test("nor when the rate limit does; a known path that hits it is kept", async () => {
+    // its own address: the limiter is shared by the whole test file
+    const headers = { "User-Agent": "t", "X-Real-IP": "9.9.9.9" };
+    await capture(async () => {
+      for (let i = 0; i < 100; i += 1) await (await fetch(`${base}/nope`, { headers })).arrayBuffer();
+    });
+    const unknown = await send("/nope", { headers });
+    assert.equal(unknown.res.status, 429);
+    assert.deepEqual(unknown.records, []);
+    const known = await send("/connectivity", { headers });
+    assert.equal(known.res.status, 429);
+    assert.equal(known.records.length, 1);
   });
 
   test("a successful preflight leaves nothing", async () => {
@@ -251,7 +396,7 @@ describe("request lines through the app", () => {
     assert.doesNotMatch(body, /socket closed|\bat /);
     const ref = res.headers.get("x-request-id")!;
     // a line logged while serving carries the same ref
-    assert.ok(printed.out.includes(`WARN  FakeDb | about to fail | ${ref}`), printed.out.join());
+    assert.ok(printed.out.includes(` WARN FakeDb | about to fail | ${ref}`), printed.out.join());
     const entry = printed.err.join("\n").split("\n");
     assert.match(entry[0], /^ERROR 502 GET  \/connectivity \[health\] .* \| external_request_exception: /);
     assert.ok(entry[0].endsWith(`| ${ref}`), entry[0]);
@@ -280,11 +425,11 @@ describe("request lines through the app", () => {
     };
 
     const refused = await upgrade("/ws?token=hush");
-    assert.match(refused.line, /^WARN  401 GET  \/ws \[direct\] 0ms \S+ \| upgrade_refused: Unauthorized \| req_/);
+    assert.match(refused.line, /^ WARN 401 GET  \/ws \[direct\] 0ms \S+ \| upgrade_refused: Unauthorized \| req_/);
     assert.equal(refused.kept[0].status, 401);
 
     const unknown = await upgrade("/nope");
-    assert.match(unknown.line, /^WARN  404 GET  \/nope /);
+    assert.match(unknown.line, /^ WARN 404 GET  \/nope /);
     assert.deepEqual(unknown.kept, []);
   });
 });

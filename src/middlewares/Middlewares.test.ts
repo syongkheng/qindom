@@ -185,9 +185,9 @@ before(async () => {
   process.env.JWT_SECRET = SECRET;
   process.on("unhandledRejection", onUnhandled);
   mock.method(mysqlDb, "findOne", fakeFindOne);
-  mock.method(logger, "request", (level: string, line: string, ref: string, detail?: string) => {
+  mock.method(logger, "request", (level: string, status: number, line: string, ref: string, detail?: string) => {
     if (failLog) throw new Error("log failed");
-    logged.push({ level, line, ref, detail });
+    logged.push({ level, line: `${status} ${line}`, ref, detail });
     if (detail) errors.push(detail);
     logWaiters.splice(0).forEach((resolve) => resolve());
   });

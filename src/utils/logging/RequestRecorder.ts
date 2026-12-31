@@ -5,6 +5,7 @@ import { logger, LogLevel } from "./Logger.js";
 import { sanitizeError, sanitizePath, sanitizeText } from "./LogSanitizer.js";
 import { requestSource } from "./RequestSource.js";
 import { requestLogStore } from "./RequestLogStore.js";
+import { hideLibraryFrames } from "./StackFrames.js";
 
 // What one finished request (or refused WebSocket upgrade) leaves behind: its terminal line and its
 // record in the searchable log. Never bodies, query strings or headers (the source label is derived).
@@ -17,6 +18,8 @@ const METHOD_WIDTH = 4;
 /** A bot's endless URL shouldn't bury the lines around it. */
 const MAX_LINE_PATH_LENGTH = 200;
 const MAX_REASON_LENGTH = 160;
+/** The log's word for a client that left before the answer reached it. */
+const CLIENT_ABORTED = "client_aborted";
 
 export interface FinishedRequest {
   /** The `X-Request-Id`. */
@@ -32,12 +35,15 @@ export interface FinishedRequest {
   userId?: number;
   /** A 4xx that is normal (a signed-out session check) and shouldn't look like a warning. */
   expected?: boolean;
+  /** The client left before the answer reached it. */
+  aborted?: boolean;
   /** Keep it for the admin log search. */
   keep: boolean;
 }
 
-function levelOf(status: number, expected: boolean | undefined): LogLevel {
+function levelOf({ status, expected, aborted }: FinishedRequest): LogLevel {
   if (status >= MIN_SERVER_ERROR) return LogLevel.ERROR;
+  if (aborted) return LogLevel.WARN;
   return status >= MIN_CLIENT_ERROR && !expected ? LogLevel.WARN : LogLevel.OK;
 }
 
@@ -48,18 +54,21 @@ function reasonOf(errorCode: string | undefined, error: string | undefined): str
 }
 
 export function recordRequest(finished: FinishedRequest): void {
-  const { ref, req, url, status, ms, errorCode, error, userId } = finished;
+  const { ref, req, url, status, ms, errorCode, error, userId, aborted } = finished;
   const method = req.method ?? "GET";
   const path = sanitizePath(url);
   const ip = clientIp(req);
   const { origin, referer } = req.headers;
   const source = requestSource({ origin, referer, path: url.split("?")[0] });
 
-  const level = levelOf(status, finished.expected);
-  let summary = `${status} ${method.padEnd(METHOD_WIDTH)} ${path.slice(0, MAX_LINE_PATH_LENGTH)} [${source}] ${ms}ms ${ip}`;
-  if (level !== LogLevel.OK) summary += ` | ${reasonOf(errorCode, error) || "no reason given"} | ${ref}`;
-  const detail = level === LogLevel.ERROR && error ? sanitizeError(error) : undefined;
-  logger.request(level, summary, ref, detail);
+  const level = levelOf(finished);
+  let summary = `${method.padEnd(METHOD_WIDTH)} ${path.slice(0, MAX_LINE_PATH_LENGTH)} [${source}] ${ms}ms ${ip}`;
+  if (level !== LogLevel.OK) {
+    const reason = [aborted && CLIENT_ABORTED, reasonOf(errorCode, error)].filter(Boolean).join(": ");
+    summary += ` | ${reason || "no reason given"} | ${ref}`;
+  }
+  const detail = level === LogLevel.ERROR && error ? sanitizeError(hideLibraryFrames(error)) : undefined;
+  logger.request(level, status, summary, ref, detail);
 
   if (!finished.keep) return;
   requestLogStore
@@ -69,7 +78,7 @@ export function recordRequest(finished: FinishedRequest): void {
       method,
       path,
       status,
-      errorCode: errorCode ?? null,
+      errorCode: errorCode ?? (aborted ? CLIENT_ABORTED : null),
       ms,
       ip,
       source,

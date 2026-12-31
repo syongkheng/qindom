@@ -2247,7 +2247,7 @@ describe("Guestbook HTTP + WebSockets", () => {
     for (const level of ["info", "warn", "error"] as const) {
       mock.method(logger, level, (_tag: string, message: string) => lines.push(message));
     }
-    mock.method(logger, "request", (_level: string, line: string) => lines.push(line));
+    mock.method(logger, "request", (_level: string, status: number, line: string) => lines.push(`${status} ${line}`));
     context = await setup();
     const app = createApp({
       db: context.db,

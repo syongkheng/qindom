@@ -18,9 +18,11 @@ Route groups get their chain **only** from `presets.ts` (`mw.*`); routers add pe
 
 ### RestRequestLogger
 
-The app's first middleware (not part of any preset), so CORS refusals, 429s, unreadable bodies and unknown paths are logged too. Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header, which CORS exposes to the sites). On `finish` it hands the request to `utils/logging/RequestRecorder.ts`, which writes the terminal line and the `RequestLogStore` record (the admin log search).
+The app's first middleware (not part of any preset), so CORS refusals, 429s, unreadable bodies and unknown paths are logged too. Sets `req.requestId` (`req_<12 hex>`, also the `X-Request-Id` header, which CORS exposes to the sites). On `finish` it hands the request to `utils/logging/RequestRecorder.ts`, which writes the terminal line and the `RequestLogStore` record (the admin log search). A client that leaves first gets one entry too, once the handler ends the response (a failure included), marked `client_aborted`; 499 if nothing answers within `ABORT_ANSWER_WAIT_MS`.
 
-- Terminal: `date time LEVEL status METHOD path [source] Nms ip`; a 4xx (`WARN`) adds `| code: reason | ref` on the same line; a 5xx (`ERROR`) adds that and the stack and causes on further lines, each starting with the ref. Lines logged while the request is served carry the same ref. See CODING_STYLE §4b.
+`UnmatchedPath.ts` (`markUnmatched`, right after the logger) asks the route table whether any route answers the path and method, so an unknown path stays out of the stored log even when CORS, the rate limit or a body parser refuses it first.
+
+- Terminal: `date time LEVEL status METHOD path [source] Nms ip` (level right-aligned); a 4xx (`WARN`) adds `| code: reason | ref` on the same line; a 5xx (`ERROR`) adds that and the stack and causes on further lines, each starting with the ref. Lines logged while the request is served carry the same ref. See CODING_STYLE §4b.
 - `source` comes from `requestSource` (Origin, else Referer, else what was called).
 - A signed-out `POST /auth/verification` (401) is `OK`: it is an ordinary answer.
 - Not logged: successful preflights. Printed but not stored: unknown paths (mostly bots). Printed but not stored: `/auth/admin/request-logs*` reads.

@@ -26,6 +26,7 @@ values from the env file are read lazily inside functions (see `src/config/READM
 | `Logger.ts`           | `logger.info/warn/error/debug(tag, msg)` + `request(...)`: sanitised lines, only ERROR to stderr, refs (`req_`/`err_`), colour (off with `NO_COLOR` and in tests).       |
 | `RequestRecorder.ts`  | `recordRequest`: the terminal line and stored record of a finished request or refused WebSocket upgrade.                                                                  |
 | `RequestSource.ts`    | `requestSource`: which site or caller a request came from (a label only; the headers are untrusted).                                                                      |
+| `StackFrames.ts`      | `hideLibraryFrames`: printed stacks keep our own frames and count the rest.                                                                                               |
 | `ErrorDetail.ts`      | `describeError`: an error's stack and `cause` chain; a driver error keeps only its code and masked message.                                                               |
 | `LogSanitizer.ts`     | `sanitizeText` (secrets → `[Redacted]`; emails, phones, NRIC masked), `sanitizeError` (also drops URL query strings, capped) and `sanitizePath` (query string, secrets). |
 | `LogTime.ts`          | `logTimestamp` in `APP_TIMEZONE`.                                                                                                                                         |

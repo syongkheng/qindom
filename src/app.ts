@@ -6,6 +6,7 @@ import { IS_PRD } from "./config/env.js";
 import { createCorsOptions } from "./config/cors.js";
 import { globalLimiter } from "./middlewares/RateLimiter.js";
 import { RestRequestLogger } from "./middlewares/RestRequestLogger.js";
+import { markUnmatched } from "./middlewares/UnmatchedPath.js";
 import { mw } from "./middlewares/presets.js";
 import { ErrorHandler } from "./middlewares/ErrorHandler.js";
 import { Exceptions } from "./exceptions/AppExceptions.js";
@@ -128,8 +129,11 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   // Express's weak ETag format (W/"len-hash") fingerprints the framework; responses are uncached JSON anyway.
   app.set("etag", false);
 
+  const routes = createRoutes(deps.db, deps.cameraService, isPrd, deps.guestbookRelay);
+
   // Before everything, so refusals by CORS, the limiter and the body parsers are logged too.
   app.use(RestRequestLogger);
+  app.use(markUnmatched(routes));
   // CORS next, so preflight OPTIONS requests are answered (204) before the rate limiter.
   app.use(cors(createCorsOptions(deps.allowedOrigins)));
   app.use(securityHeaders(isPrd));
@@ -140,7 +144,7 @@ export function createApp(deps: AppDependencies, { isPrd = IS_PRD }: AppOptions 
   app.use(express.json({ limit: BODY_LIMIT }));
   app.use(express.urlencoded({ limit: BODY_LIMIT, extended: true, parameterLimit: URLENCODED_PARAMETER_LIMIT }));
 
-  for (const [prefix, preset, router] of createRoutes(deps.db, deps.cameraService, isPrd, deps.guestbookRelay)) {
+  for (const [prefix, preset, router] of routes) {
     app.use(prefix, preset, router);
   }
 

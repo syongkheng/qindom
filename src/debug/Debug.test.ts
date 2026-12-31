@@ -70,7 +70,7 @@ describe("HTTP /debug/status/:code", () => {
     assert.equal(json.status, "Ko");
     assert.equal(json.data, "Simulated failure");
     const { calls } = requestLog.mock;
-    const [level, , , detail] = calls[calls.length - 1].arguments;
+    const [level, , , , detail] = calls[calls.length - 1].arguments;
     assert.equal(level, "ERROR");
     assert.match(String(detail), /^Error: Simulated unhandled exception[^\n]*\n\s+at /);
   });

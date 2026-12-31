@@ -82,9 +82,12 @@ const codeOf = (expected: string) => (err: unknown) => {
 // ── Mappers ──
 
 test("toTgAdminDto maps columns to camelCase", () => {
-  assert.deepEqual(toTgAdminDto({ telegram_user_id: 42, added_dt: 99, receives_alerts: 1 }), {
+  const row = { telegram_user_id: 42, added_dt: 99, receives_alerts: 1, telegram_chat_id: null };
+  assert.equal(toTgAdminDto({ ...row, telegram_chat_id: 7 }).hasStarted, true);
+  assert.deepEqual(toTgAdminDto(row), {
     telegramUserId: 42,
     addedAt: 99,
+    hasStarted: false,
     receivesAlerts: true,
   });
 });
@@ -243,7 +246,9 @@ test("HTTP: owner ticks an admin; the list shows it; a non-admin → 404", async
   assert.deepEqual((await ok.json()).data, { updated: true });
   const list = await fetch(`${base}/admin/list`);
   // the auto-increment id stays on the server
-  assert.deepEqual((await list.json()).data, [{ telegramUserId: 5, addedAt: 5, receivesAlerts: true }]);
+  assert.deepEqual((await list.json()).data, [
+    { telegramUserId: 5, addedAt: 5, hasStarted: false, receivesAlerts: true },
+  ]);
   const missing = await post(`${base}/admin/receives-alerts`, { telegramUserId: 6, receivesAlerts: true });
   assert.equal(missing.status, 404);
 });

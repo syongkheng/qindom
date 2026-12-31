@@ -80,7 +80,10 @@ Each feature folder `src/<module>/` holds:
 ## 4b. Logging
 
 - One line per request, written by `RestRequestLogger` (the app's first middleware): date and time (SGT), level (`OK` / `WARN` / `ERROR`), status, method, path, source, time, IP. A 4xx adds its code, a short reason and the ref on the same line; a 5xx adds the stack and causes, every line starting with the ref, so one grep returns it all. A success says no more than the line. Services and validators don't log their steps.
-- Only `ERROR` goes to stderr. Colour is on the level word only (dev and prd; off with `NO_COLOR` and in tests).
+- Only `ERROR` goes to stderr. The level is right-aligned with one space before the status, and colour (dev and prd; off with `NO_COLOR` and in tests) covers both as one span, so `ERROR 500` and `WARN 401` can be searched.
+- Printed stacks hide `node_modules` and Node frames, saying how many; the stored log keeps them.
+- A request is logged exactly once, also when the client leaves first (`client_aborted`; 499 if it was never answered). Requests no route answers are printed, never stored, whatever refused them.
+- Secrets are redacted by name (any `*password`, `*token`, `*secret`, `*api_key`, … followed by `=` or `:`) and in connection URLs (`LogSanitizer.ts`). A new kind of secret gets its word and a test there.
 - The ref is the `X-Request-Id` (`req_…`); everything logged while serving carries it, and an error outside a request gets its own (`err_…`). Users see it on server errors, so the sites show it.
 - A failure whose response body has no `data.code` sets a log-only reason in `res.locals.errorCode`. Never change a response body to improve a log.
 - A typed 5xx that wraps a caught error keeps it: `throw Object.assign(new Exceptions.X(), { cause: error })`.

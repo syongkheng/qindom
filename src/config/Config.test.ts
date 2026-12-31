@@ -7,7 +7,7 @@ import db from "./db/mysql.js";
 import { DB_PORT, readDbConnection } from "./db/connection.js";
 import { EventEmitter } from "node:events";
 import { createCorsOptions, parseAllowedOrigins, requireAllowedOrigins } from "./cors.js";
-import { CRASH_GUARD_TAG, describeCrash, installCrashGuard } from "./crashGuard.js";
+import { CRASH_GUARD_TAG, describeCrash, installCrashGuard, UNHANDLED_REJECTION } from "./crashGuard.js";
 import {
   alertCrash,
   buildCrashAlertHtml,
@@ -215,10 +215,21 @@ describe("crashGuard (C2)", () => {
     assert.equal(exit.mock.callCount(), 0);
   });
 
+  test("a rejection with a plain object is spelled out and sanitised in the log", (t) => {
+    const lines: string[] = [];
+    t.mock.method(console, "error", (line: string) => lines.push(line));
+    const target = new EventEmitter();
+    installCrashGuard(target as never, undefined, () => {});
+    target.emit(UNHANDLED_REJECTION, { email: "alice@example.com", password: "hunter2" });
+    assert.match(lines[0], /process kept running: \{ email: 'a\*{4}@example\.com', password: '\[Redacted\]' \}/);
+    assert.doesNotMatch(lines[0], /hunter2|object Object/);
+  });
+
   test("describeCrash: message + stack for errors, String() otherwise", () => {
     const error = new Error("x");
     assert.equal(describeCrash(error), `x\n${error.stack}`);
     assert.equal(describeCrash(42), "42");
+    assert.equal(describeCrash({ reason: "gone", retry: 2 }), "{ reason: 'gone', retry: 2 }");
   });
 
   test("index.ts installs the guard; boot failures still exit 1", () => {
