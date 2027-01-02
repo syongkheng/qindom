@@ -34,6 +34,8 @@ import {
   toWallMessageDto,
 } from "./Guestbook.service.js";
 import type { GuestbookRelay } from "./Guestbook.relay.js";
+import type { AccountAnonymisation } from "../auth/Auth.types.js";
+import { isDeletedPlaceholder } from "../auth/AccountDeletion.placeholder.js";
 import { NoteCodes } from "./Guestbook.codes.js";
 import { NoteUnlock, openNote, signUnlock, UNLOCK_TTL_MS, UnlockBinding, verifyUnlock } from "./Guestbook.notes.js";
 import {
@@ -50,6 +52,8 @@ import {
   GuestbookCue,
   GuestbookCueDto,
   GuestbookDeletedDto,
+  GuestbookDeletionImpactDto,
+  GuestbookDeletionOutcome,
   GuestbookEventBody,
   GuestbookExtrasBody,
   GuestbookReplayDto,
@@ -74,6 +78,134 @@ export function toCsvCell(value: string | number): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+/** The account being deleted, as guestbooks know it. */
+export interface GuestbookAccountRef {
+  userId: number;
+  /** The account's verified email, lower case; null when it has none, so it is nobody's couple. */
+  email: string | null;
+  /** Another active account has verified the same email: it is still theirs, so it isn't rewritten. */
+  emailStillInUse: boolean;
+}
+
+interface GuestbookDeletionPlan {
+  event: Pick<ITB_GUESTBOOK_EVENT, "id" | "user_id" | "title" | "couple_email" | "record_status">;
+  isCouple: boolean;
+  outcome: GuestbookDeletionOutcome;
+}
+
+/** An account that can still sign in. A deleted creator's guestbooks pass to their couples. */
+async function hasActiveAccount(db: KnexSqlUtilities, userId: number): Promise<boolean> {
+  const where = { id: userId, record_status: RecordStatus.ACTIVE };
+  return !!(await db.findOne<ITB_AA_AUTH_USER>(AA_AUTH_USER_TABLE, where, ["id"]));
+}
+
+/**
+ * What deleting an account does to each guestbook it touches, deleted ones included. One it made for
+ * another couple passes to them. One it made as their couple is deleted, and so is one left with nobody to
+ * manage it: made by it for a couple who have deleted their account, or naming it as the couple with its
+ * creator gone. One someone else made and still manages only loses the couple's email.
+ */
+async function planGuestbookDeletion(
+  db: KnexSqlUtilities,
+  { userId, email, emailStillInUse }: GuestbookAccountRef,
+): Promise<GuestbookDeletionPlan[]> {
+  const find = (where: Partial<ITB_GUESTBOOK_EVENT>) =>
+    db.find<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, where, {
+      columns: ["id", "user_id", "title", "couple_email", "record_status"],
+    });
+  // the column's collation also matches accents and the like: only their own address, exactly
+  const named = email ? (await find({ couple_email: email })).filter((event) => event.couple_email === email) : [];
+  const events = new Map([...(await find({ user_id: userId })), ...named].map((event) => [event.id!, event]));
+
+  const plan: GuestbookDeletionPlan[] = [];
+  for (const event of [...events.values()].sort((a, b) => a.id! - b.id!)) {
+    const isCreator = event.user_id === userId;
+    const isCouple = !!email && event.couple_email === email;
+    let outcome: GuestbookDeletionOutcome;
+    if (isCreator) {
+      outcome = isCouple || isDeletedPlaceholder(event.couple_email) ? "deleted" : "to_couple";
+    } else if (emailStillInUse) {
+      continue;
+    } else {
+      outcome = (await hasActiveAccount(db, event.user_id)) ? "couple_email_removed" : "deleted";
+    }
+    plan.push({ event, isCouple, outcome });
+  }
+  return plan;
+}
+
+/** The guestbooks to tell the user about before they delete their account. */
+export async function guestbookDeletionImpact(
+  db: KnexSqlUtilities,
+  account: GuestbookAccountRef,
+): Promise<GuestbookDeletionImpactDto[]> {
+  const plan = await planGuestbookDeletion(db, account);
+  return Promise.all(
+    plan
+      .filter(({ event }) => event.record_status === RecordStatus.ACTIVE)
+      .map(async ({ event, isCouple, outcome }) => {
+        const notes = await db.find<ITB_GUESTBOOK_MESSAGE>(
+          GUESTBOOK_MESSAGE_TABLE,
+          { event_id: event.id, record_status: RecordStatus.ACTIVE },
+          { columns: ["id"], extraWhere: (query) => void query.whereNotNull("private_text") },
+        );
+        return { id: event.id!, title: event.title, secretNoteCount: notes.length, isCouple, outcome };
+      }),
+  );
+}
+
+/**
+ * Account deletion, following `planGuestbookDeletion`: a deleted guestbook loses its title and wishes, and
+ * the user's email is replaced wherever it names them as the couple. Guests' nicknames, messages and moments
+ * are never touched. Returns the deleted guestbooks, whose live rooms are to be closed after the commit, and
+ * those left to someone else, to be looked at again then (`removeIfUnmanaged`).
+ */
+export async function anonymiseGuestbooks(
+  tx: KnexSqlUtilities,
+  { placeholder, now, userId, email, emailStillInUse }: AccountAnonymisation & GuestbookAccountRef,
+): Promise<{ deleted: number[]; leftToOthers: number[] }> {
+  const deleted: number[] = [];
+  const leftToOthers: number[] = [];
+  for (const { event, isCouple, outcome } of await planGuestbookDeletion(tx, { userId, email, emailStillInUse })) {
+    const id = event.id!;
+    (outcome === "deleted" ? deleted : leftToOthers).push(id);
+    if (outcome === "to_couple") continue;
+    await tx.updateMany<ITB_GUESTBOOK_EVENT>(
+      GUESTBOOK_EVENT_TABLE,
+      { id },
+      {
+        ...(outcome === "deleted" ? { title: placeholder, wishes: null, record_status: RecordStatus.DELETED } : {}),
+        ...(isCouple && !emailStillInUse ? { couple_email: placeholder } : {}),
+        updated_dt: now,
+      },
+    );
+  }
+  return { deleted, leftToOthers };
+}
+
+/**
+ * The creator and the couple deleting their accounts at the same moment each still see the other's, so each
+ * leaves the guestbook to the other. Run once a deletion has committed (the later of the two sees both): a
+ * guestbook whose couple have deleted their account and whose creator has none any more is deleted. Says
+ * whether it was, so that its live room can be closed.
+ */
+export async function removeIfUnmanaged(
+  db: KnexSqlUtilities,
+  eventId: number,
+  { placeholder, now }: Pick<AccountAnonymisation, "placeholder" | "now">,
+): Promise<boolean> {
+  const active = { id: eventId, record_status: RecordStatus.ACTIVE };
+  const event = await db.findOne<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, active, ["user_id", "couple_email"]);
+  if (!event || !isDeletedPlaceholder(event.couple_email) || (await hasActiveAccount(db, event.user_id))) return false;
+  await db.updateMany<ITB_GUESTBOOK_EVENT>(GUESTBOOK_EVENT_TABLE, active, {
+    title: placeholder,
+    wishes: null,
+    record_status: RecordStatus.DELETED,
+    updated_dt: now,
+  });
+  return true;
+}
+
 /** The session a request came with, and the unlock of the secret notes it sent, if any. */
 export interface NoteProof {
   sessionToken: string;
@@ -94,7 +226,7 @@ interface Access {
  * The organisers' side: a guestbook's creator and its couple (the account whose verified email it names).
  * Every method takes the signed-in user's id and reaches a guestbook only through `load`, so someone
  * else's id (admins' included) is the same 404 as one that doesn't exist. Only the creator may delete it,
- * and only the couple, unlocked, may read its secret notes. Guest and message ids are only looked up
+ * or the couple once the creator has no account, and only the couple, unlocked, may read its secret notes. Guest and message ids are only looked up
  * within that guestbook.
  */
 export class GuestbookAdminService {
@@ -114,7 +246,9 @@ export class GuestbookAdminService {
     const events = new Map([...(await find({ user_id: userId })), ...named].map((event) => [event.id!, event]));
     const sorted = [...events.values()].sort((a, b) => a.id! - b.id!);
     return {
-      guestbooks: await Promise.all(sorted.map((event) => this.toSummaryDto(event, userId))),
+      guestbooks: await Promise.all(
+        sorted.map((event) => this.toSummaryDto(event, userId, !!email && event.couple_email === email)),
+      ),
       maxGuestbooks: MAX_GUESTBOOKS_PER_USER,
     };
   }
@@ -218,17 +352,19 @@ export class GuestbookAdminService {
 
   /** Soft delete: its links stop working at once and every open screen and phone is disconnected. */
   async remove(userId: number, eventId: number): Promise<GuestbookDeletedDto> {
-    const creatorOnly = async () => {
-      if (!(await this.access(userId, eventId)).isCreator) {
+    const deletable = async () => {
+      const { event, isCreator, isCouple } = await this.access(userId, eventId);
+      if (!isCreator && !(await this.canDelete(event, userId, isCouple))) {
         throw new Exceptions.ForbiddenAccess("Only the person who created the guestbook can delete it");
       }
+      return event;
     };
-    await creatorOnly();
+    await deletable();
     return guestbookLock(joinLock(eventId), async () => {
-      await creatorOnly();
+      const event = await deletable();
       await this.db.update<ITB_GUESTBOOK_EVENT>(
         GUESTBOOK_EVENT_TABLE,
-        { id: eventId, user_id: userId, record_status: RecordStatus.ACTIVE },
+        { id: eventId, user_id: event.user_id, record_status: RecordStatus.ACTIVE },
         { record_status: RecordStatus.DELETED, updated_dt: Date.now() },
       );
       this.relay.closeRoom(eventId);
@@ -557,7 +693,17 @@ export class GuestbookAdminService {
     );
   }
 
-  private async toSummaryDto(event: ITB_GUESTBOOK_EVENT, userId: number): Promise<GuestbookAdminSummaryDto> {
+  /** The creator may; the couple only once the creator has no account any more. */
+  private async canDelete(event: ITB_GUESTBOOK_EVENT, userId: number, isCouple: boolean): Promise<boolean> {
+    if (event.user_id === userId) return true;
+    return isCouple && !(await hasActiveAccount(this.db, event.user_id));
+  }
+
+  private async toSummaryDto(
+    event: ITB_GUESTBOOK_EVENT,
+    userId: number,
+    isCouple: boolean,
+  ): Promise<GuestbookAdminSummaryDto> {
     const active = { event_id: event.id, record_status: RecordStatus.ACTIVE };
     const rows = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, active);
     const extraCount = await this.db.count<ITB_GUESTBOOK_GUEST>(GUESTBOOK_GUEST_TABLE, {
@@ -572,13 +718,14 @@ export class GuestbookAdminService {
       messageCount: await this.db.count<ITB_GUESTBOOK_MESSAGE>(GUESTBOOK_MESSAGE_TABLE, active),
       createdAt: Number(event.created_dt),
       isCreator: event.user_id === userId,
+      canDelete: await this.canDelete(event, userId, isCouple),
     };
   }
 
   private async toAdminDto({ event, isCouple }: Access, userId: number): Promise<GuestbookAdminEventDto> {
     const hasHadSecretNote = await this.hasHadSecretNote(event.id!);
     return {
-      ...(await this.toSummaryDto(event, userId)),
+      ...(await this.toSummaryDto(event, userId, isCouple)),
       joinToken: event.join_token,
       wallKey: event.wall_key,
       isCouple,

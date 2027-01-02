@@ -221,6 +221,22 @@ export interface GuestbookRecentDto {
 
 // ── Owner responses ──
 
+/**
+ * What deleting the signed-in user's account does to a guestbook: it is deleted; it passes to its couple,
+ * another account, to manage; or it stays with its organiser and the user's email is taken off it.
+ */
+export type GuestbookDeletionOutcome = "deleted" | "to_couple" | "couple_email_removed";
+
+export interface GuestbookDeletionImpactDto {
+  id: number;
+  title: string;
+  /** Notes still there, hidden ones included. */
+  secretNoteCount: number;
+  /** The user is the couple: deleting the account ends their way to the secret notes. */
+  isCouple: boolean;
+  outcome: GuestbookDeletionOutcome;
+}
+
 /** One row of the owner's list: no secrets. */
 export interface GuestbookAdminSummaryDto extends GuestbookStateDto {
   id: number;
@@ -231,6 +247,8 @@ export interface GuestbookAdminSummaryDto extends GuestbookStateDto {
   createdAt: number;
   /** False where the signed-in user is the couple and someone else made it. */
   isCreator: boolean;
+  /** The creator, or the couple once the creator has no account any more. */
+  canDelete: boolean;
 }
 
 export interface GuestbookAdminEventDto extends GuestbookAdminSummaryDto {

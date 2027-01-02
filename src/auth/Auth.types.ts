@@ -1,3 +1,4 @@
+import type { GuestbookDeletionImpactDto } from "../guestbook/Guestbook.types.js";
 // Request bodies and response DTOs for /auth. Request-log DTOs live in utils/logging/RequestLog.types.ts
 // (owned by RequestLogStore).
 
@@ -43,6 +44,15 @@ export interface AuthPasswordValidateBody {
 export interface AuthPasswordUpdateBody {
   currentPassword: string;
   newPassword: string;
+}
+
+export interface AuthAccountDeleteCodeBody {
+  password: string;
+}
+
+export interface AuthAccountDeleteBody extends AuthAccountDeleteCodeBody {
+  /** The 6 digits emailed by `/account/delete/code`. */
+  code: string;
 }
 
 export interface AuthUserRolesBody {
@@ -101,6 +111,29 @@ export interface AuthPasswordValidityDto {
 
 export interface AuthUpdatedDto {
   updated: true;
+}
+
+export interface AuthAccountDeleteCodeDto {
+  sent: true;
+  resendInSeconds: number;
+}
+
+/** What deleting the account would do to other things the user should know about first. */
+export interface AuthAccountDeletionCheckDto {
+  guestbooks: GuestbookDeletionImpactDto[];
+}
+
+export interface AuthAccountDeletedDto {
+  deleted: true;
+}
+
+/** What each module needs to anonymise its rows when an account is deleted. */
+export interface AccountAnonymisation {
+  userId: number;
+  /** Replaces every personal text field (`deletedPlaceholder`). */
+  placeholder: string;
+  /** One time for the whole deletion (ms). */
+  now: number;
 }
 
 /** One row of the admin user list. Never includes the password hash, token or OTP fields. */

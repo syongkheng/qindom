@@ -186,4 +186,5 @@ Design/security decisions the refactor deliberately left unchanged. To be decide
 - [ ] A later release, once the old process can no longer insert: fill any NULL `external_id` in `tb_aa_auth_user` / `tb_wedding_rsvp` (rows written while `20261231000200` was being deployed), then `NOT NULL` both.
 - [ ] In the same release, repeat the analytics cleanup for events the old process wrote during that window (`tb_analytics_event.user_id` still a username): external id or NULL.
 - [ ] Guestbook ids sent to clients are still auto-increment (a later stage).
-- [ ] Account deletion (a later stage): anonymise personal fields, never clear `external_id`.
+- [x] Account deletion: `POST /auth/account/delete` anonymises personal fields and keeps `external_id` (2026-12-31, `src/auth/README.md`).
+- [ ] Account deletion only reaches what is tied to the account: a write already in flight (e.g. a Siri shortcut SMS) can land just after it, and `tb_wedding_rsvp*` rows are not linked to accounts.

@@ -14,6 +14,9 @@ import {
 } from "./Analytics.types.js";
 
 export const ANALYTICS_EVENT_TABLE = "tb_analytics_event";
+/** The account system whose people sign in (and so whose usernames analytics once stored). */
+const USERNAME_SYSTEM = "fnd";
+const CHUNK_SIZE = 1000;
 const HOUR_MS = Time.HOUR_MS;
 const TOP_PAGES_LIMIT = 10;
 /** Page stored as "" (or NULL) is shown as the root. */
@@ -47,6 +50,73 @@ export function orderBuckets(
     views: views.get(o.key) ?? 0,
     sessions: sessions.get(o.key) ?? 0,
   }));
+}
+
+/** The account whose events are being made anonymous. */
+export interface AnalyticsAccountRef {
+  externalId: string;
+  username: string;
+  system: string;
+  /** When the account was made (ms): a username on an older event was someone else's. */
+  createdDt: number;
+}
+
+/**
+ * Account deletion: the user's events keep only the external id, and neither they nor the signed-out events
+ * of the same browser sessions keep an IP address or user agent. Events the old process wrote while external
+ * ids were being deployed hold the username: they are given the external id. Compared byte for byte.
+ *
+ * Found by ordinary reads and written by primary key: `user_id` has no index, and an UPDATE filtered on it
+ * would lock the whole table until the commit.
+ */
+export async function anonymiseAnalyticsEvents(
+  tx: KnexSqlUtilities,
+  { externalId, username, system, createdDt }: AnalyticsAccountRef,
+): Promise<void> {
+  const eventsOf = (userId: string, since?: number) =>
+    tx.find<ITB_ANALYTICS_EVENT>(
+      ANALYTICS_EVENT_TABLE,
+      { user_id: userId },
+      {
+        columns: ["id", "session_id"],
+        extraWhere: (query) => {
+          query.whereRaw("CAST(user_id AS BINARY) = ?", [userId]);
+          if (since !== undefined) query.where("created_at", ">=", since);
+        },
+      },
+    );
+  const own = await eventsOf(externalId);
+  // only `fnd` accounts sign in, so only their usernames reached analytics
+  const leftover = system === USERNAME_SYSTEM ? await eventsOf(username, createdDt) : [];
+
+  const unidentified = { ip_address: null, user_agent: null };
+  const writeByIds = async (events: ITB_ANALYTICS_EVENT[], data: Partial<ITB_ANALYTICS_EVENT>) => {
+    for (const ids of chunked(events.map((event) => event.id!))) {
+      await tx.updateMany<ITB_ANALYTICS_EVENT>(
+        ANALYTICS_EVENT_TABLE,
+        {},
+        data,
+        (query) => void query.whereIn("id", ids),
+      );
+    }
+  };
+  await writeByIds(own, unidentified);
+  await writeByIds(leftover, { user_id: externalId, ...unidentified });
+
+  for (const sessions of chunked([...new Set([...own, ...leftover].map((event) => event.session_id))])) {
+    await tx.updateMany<ITB_ANALYTICS_EVENT>(
+      ANALYTICS_EVENT_TABLE,
+      {},
+      unidentified,
+      (query) => void query.whereNull("user_id").whereIn("session_id", sessions),
+    );
+  }
+}
+
+function chunked<T>(values: T[]): T[][] {
+  const chunks: T[][] = [];
+  for (let from = 0; from < values.length; from += CHUNK_SIZE) chunks.push(values.slice(from, from + CHUNK_SIZE));
+  return chunks;
 }
 
 /** Ingest for POST /analytics/collect and the hourly dashboard summary, both on tb_analytics_event. */

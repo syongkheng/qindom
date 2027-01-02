@@ -1,9 +1,11 @@
 import { logger } from "../utils/logging/Logger.js";
-import { Router } from "express";
+import { Request, Router } from "express";
 import KnexSqlUtilities from "../utils/KnexSqlUtilities.js";
 import { MandatoryTokenFilter } from "../middlewares/TokenFilter.js";
 import {
   countAsFailedAttempt,
+  deletionCodeRequestLimiter,
+  deletionCodeVerifyLimiter,
   loginLimiter,
   passwordCheckLimiter,
   preflightLimiter,
@@ -18,8 +20,11 @@ import { setAuthCookies, clearAuthCookies, JWT_COOKIE } from "../utils/AuthCooki
 import { AuthRegistrationService } from "./AuthRegistration.service.js";
 import { AuthSessionService } from "./AuthSession.service.js";
 import createAuthAdminController from "./AuthAdmin.controller.js";
+import { AccountDeletionService, AccountLiveConnections } from "./AccountDeletion.service.js";
 import type { RequestLogStore } from "../utils/logging/RequestLogStore.js";
 import {
+  validateAccountDeleteBody,
+  validateAccountDeleteCodeBody,
   validateConsentBody,
   validateEmailBody,
   validateLoginBody,
@@ -29,6 +34,9 @@ import {
   validateVerifyEmailBody,
 } from "./Auth.validator.js";
 import {
+  AuthAccountDeletedDto,
+  AuthAccountDeleteCodeDto,
+  AuthAccountDeletionCheckDto,
   AuthConsentDto,
   AuthLoggedOutDto,
   AuthPasswordValidityDto,
@@ -44,11 +52,17 @@ import {
  * `/auth` (mounted with `mw.std`): registration, login, session and password routes; the
  * OWNER-only `/auth/admin/*` routes live in `AuthAdmin.controller.ts`.
  * A JWT only ever leaves through `setAuthCookies` (httpOnly cookie), never in a response body.
+ * `live` is what holds a user's open sockets, for account deletion to close.
  */
-export default function createAuthController(db: KnexSqlUtilities, requestLogs?: RequestLogStore): Router {
+export default function createAuthController(
+  db: KnexSqlUtilities,
+  requestLogs?: RequestLogStore,
+  live: AccountLiveConnections = {},
+): Router {
   const router = Router();
   const sessions = new AuthSessionService(db);
   const registration = new AuthRegistrationService(db, sessions);
+  const deletion = new AccountDeletionService(db, live);
 
   router.use("/admin", createAuthAdminController(db, requestLogs));
 
@@ -174,6 +188,42 @@ export default function createAuthController(db: KnexSqlUtilities, requestLogs?:
       // it stays logged in while every other session drops.
       setAuthCookies(res, token);
       return cr.ok<AuthUpdatedDto>({ updated: true });
+    }),
+  );
+
+  const sessionToken = (req: Request) => String(req.cookies?.[JWT_COOKIE] ?? "");
+
+  // Deleting (anonymising) the session user's account: what it reaches, the emailed code, then the deletion.
+  // A wrong password is a 401, so it counts toward passwordCheckLimiter, shared with the password routes.
+  router.get(
+    "/account/delete/check",
+    MandatoryTokenFilter,
+    route("AuthController.GET /account/delete/check", "Failed to check your account", async (req, cr) =>
+      cr.ok<AuthAccountDeletionCheckDto>(await deletion.check(getUser(req).id)),
+    ),
+  );
+
+  router.post(
+    "/account/delete/code",
+    MandatoryTokenFilter,
+    passwordCheckLimiter,
+    deletionCodeRequestLimiter,
+    route("AuthController.POST /account/delete/code", "Failed to send the code", async (req, cr) => {
+      const body = validateAccountDeleteCodeBody(req.body);
+      return cr.ok<AuthAccountDeleteCodeDto>(await deletion.sendCode(getUser(req).id, body, sessionToken(req)));
+    }),
+  );
+
+  router.post(
+    "/account/delete",
+    MandatoryTokenFilter,
+    passwordCheckLimiter,
+    deletionCodeVerifyLimiter,
+    route("AuthController.POST /account/delete", "Failed to delete your account", async (req, cr, res) => {
+      const body = validateAccountDeleteBody(req.body);
+      await deletion.delete(getUser(req).id, body, sessionToken(req));
+      clearAuthCookies(res);
+      return cr.ok<AuthAccountDeletedDto>({ deleted: true });
     }),
   );
 

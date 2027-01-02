@@ -114,7 +114,9 @@ export class AuthSessionService {
   }
 
   /**
-   * Logout-side revocation: clears the stored token so the cookie can't be replayed.
+   * Logout-side revocation: clears the stored token so the cookie can't be replayed. Only when the cookie
+   * holds the stored token: an old one must not sign out a later session, or whoever has taken a deleted
+   * account's username since.
    * Best-effort and never throws: an invalid/expired/forged token means there is nothing to
    * revoke, and a DB failure must not stop logout from clearing the cookies.
    */
@@ -128,7 +130,7 @@ export class AuthSessionService {
     try {
       await this.db.update<ITB_AA_AUTH_USER>(
         AA_AUTH_USER_TABLE,
-        { username_system: `${decoded.username}_${decoded.system}`, record_status: RecordStatus.ACTIVE },
+        { username_system: `${decoded.username}_${decoded.system}`, token, record_status: RecordStatus.ACTIVE },
         { token: "" },
       );
     } catch (err) {

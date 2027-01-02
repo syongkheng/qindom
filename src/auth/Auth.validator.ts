@@ -3,7 +3,10 @@ import { StructuralValidationUtilities as V, charLength } from "../utils/Structu
 import { requireConsent } from "../utils/ConsentUtilities.js";
 import { EXTERNAL_ID_PATTERN } from "../utils/ExternalIdUtilities.js";
 import { isValidRole } from "./Permission.js";
+import { isReservedForDeleted } from "./AccountDeletion.placeholder.js";
 import {
+  AuthAccountDeleteBody,
+  AuthAccountDeleteCodeBody,
   AuthConsentBody,
   AuthEmailBody,
   AuthLoginBody,
@@ -33,12 +36,15 @@ const PASSWORD_MIN_LENGTH = 8;
 /** bcrypt only hashes the first 72 bytes, so a longer password would match on any shared 72-byte prefix. */
 export const PASSWORD_MAX_BYTES = 72;
 
-/** Shared by register and profile username change. Returns the trimmed username. */
+/**
+ * Shared by register and profile username change. Returns the trimmed username. Deleted accounts'
+ * placeholders are reserved.
+ */
 export function validateUsername(value: unknown, fieldName: string): string {
   const username = V.requiredText(value, fieldName, USERNAME_MAX_LENGTH);
   const isLongEnough = charLength(username) >= USERNAME_MIN_LENGTH;
 
-  if (!isLongEnough) throw new Exceptions.InvalidRequest(fieldName, "format");
+  if (!isLongEnough || isReservedForDeleted(username)) throw new Exceptions.InvalidRequest(fieldName, "format");
   return username;
 }
 
@@ -100,6 +106,7 @@ export function validateLoginBody(body: Record<string, unknown>): AuthLoginBody 
 export function validateRegisterBody(body: Record<string, unknown>): AuthRegisterBody {
   const username = validateUsername(body.username, "username");
   const email = validateEmail(body.email);
+  if (isReservedForDeleted(email)) throw new Exceptions.InvalidRequest("email", "format");
   const password = validateNewPassword(body.password, "password");
   const system = validateSystem(body.system);
   const isAllowedSystem = REGISTER_SYSTEMS.includes(system);
@@ -123,6 +130,15 @@ export function validateVerifyEmailBody(body: Record<string, unknown>): AuthVeri
 
 export function validatePasswordValidateBody(body: Record<string, unknown>): AuthPasswordValidateBody {
   return { password: validatePassword(body.password, "password") };
+}
+
+export function validateAccountDeleteCodeBody(body: Record<string, unknown>): AuthAccountDeleteCodeBody {
+  return { password: validatePassword(body.password, "password") };
+}
+
+export function validateAccountDeleteBody(body: Record<string, unknown>): AuthAccountDeleteBody {
+  V.regex(body.code, /^\d{6}$/, "code");
+  return { ...validateAccountDeleteCodeBody(body), code: body.code as string };
 }
 
 export function validatePasswordUpdateBody(body: Record<string, unknown>): AuthPasswordUpdateBody {

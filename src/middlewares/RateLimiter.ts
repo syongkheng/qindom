@@ -141,7 +141,8 @@ export const preflightLimiter = limiter({
 });
 
 /**
- * POST /auth/password/validate and /auth/password/update (one shared bucket, after MandatoryTokenFilter):
+ * POST /auth/password/validate, /auth/password/update, /auth/account/delete/code and /auth/account/delete
+ * (one shared bucket, after MandatoryTokenFilter):
  * 10 wrong passwords per user per 15 min, so a stolen session can't brute-force the account password.
  * Only failures count (a wrong password on validate is flagged with `countAsFailedAttempt`).
  */
@@ -151,6 +152,24 @@ export const passwordCheckLimiter = limiter({
   skipSuccessfulRequests: true,
   keyGenerator: (req: Request) => `password-check-user:${req.user?.id ?? "none"}`,
   message: "Too many password attempts. Please try again in 15 minutes.",
+});
+
+/** POST /auth/account/delete/code, per user: only codes that were sent count. */
+export const deletionCodeRequestLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 3,
+  skipFailedRequests: true,
+  keyGenerator: (req: Request) => `deletion-code-user:${req.user?.id ?? "none"}`,
+  message: "Too many codes requested. Please try again in 15 minutes.",
+});
+
+/** POST /auth/account/delete, per user: only failures count. */
+export const deletionCodeVerifyLimiter = limiter({
+  windowMs: 15 * Time.MINUTE_MS,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req: Request) => `deletion-verify-user:${req.user?.id ?? "none"}`,
+  message: "Too many incorrect codes. Please try again in 15 minutes.",
 });
 
 /** POST /auth/register */

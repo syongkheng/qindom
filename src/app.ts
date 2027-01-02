@@ -67,7 +67,7 @@ export function createRoutes(
     ["/connectivity", mw.std, createConnectivityController(db)],
     ["/analytics", mw.std, createAnalyticsController(db)], // /collect, /report, /systems, /admin/*
     ["/lta", mw.std, createLtaController(db)],
-    ["/auth", mw.std, createAuthController(db)],
+    ["/auth", mw.std, createAuthController(db, undefined, { camera: cameraService, guestbooks: guestbookRelay })],
     ["/pfp", mw.auth, createProfileController(db)],
     ["/house-layout", mw.auth, createHouseLayoutController(db)],
     ["/house/share", mw.auth, createHouseShareController(db)],
