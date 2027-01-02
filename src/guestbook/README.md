@@ -10,7 +10,10 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 | `GuestbookAdmin.service.ts`    | create, list, settings, delete, moderation, CSV, replay (all through `access(userId, id)`) |
 | `Guestbook.notes.ts`           | secret notes: the key, sealing, the unlock token, `openNote` (the only decryption)         |
 | `Guestbook.codes.ts`           | the emailed code behind an unlock (`auth/EmailedCodes.ts`)                                 |
-| `Guestbook.emailTemplate.ts`   | that email                                                                                 |
+| `GuestbookRecovery.service.ts` | the operator's break-glass recovery, run by `src/tools/recoverNotes.ts` only (no route)    |
+| `GuestbookRecovery.audit.ts`   | its audit table: insert and read only                                                      |
+| `GuestbookRecovery.proof.ts`   | the proof of consent: accepted file types, sealing under a key derived from the note key   |
+| `Guestbook.emailTemplate.ts`   | that email, and the recovery's code and notice                                             |
 | `Guestbook.relay.ts`           | the in-memory rooms, one per guestbook (walls, one socket per guest, action throttle)      |
 | `Guestbook.ws.ts`              | `/guestbook/ws/wall` and `/phone`, registered on the shared upgrade dispatcher             |
 | `Guestbook.screen.ts`          | room view: the wall's latest picture in memory, leader, watching phones, backpressure      |
@@ -18,7 +21,7 @@ Wedding digital guestbook: sessions owned by signed-in users, guests without acc
 
 Tables: `tb_guestbook_event` (one row per guestbook, `user_id` = creator, `couple_email`), `tb_guestbook_guest`, `tb_guestbook_message`, `tb_guestbook_moment` (what the screens played).
 
-- `private_text` is sealed (AES-256-GCM, `GUESTBOOK_NOTE_KEY` in the env file, 64 hex: `openssl rand -hex 32`; see the protocol's Secret notes). Only `openNote` decrypts, and only for a `NoteUnlock` that `verifyUnlock` made. Wall queries don't select it. Losing or changing the key makes every stored note unreadable.
+- `private_text` is sealed (AES-256-GCM, `GUESTBOOK_NOTE_KEY` in the env file, 64 hex: `openssl rand -hex 32`; see the protocol's Secret notes). Only `openNote` decrypts, and only for a `NoteUnlock`, which `verifyUnlock` (the couple's emailed code) or `recoveryUnlock` (the operator's audited recovery, `src/tools`) makes. Wall queries don't select it. Losing or changing the key makes every stored note unreadable.
 - A note is inserted and `couple_email` changed under `noteLock`, so a change can't slip past the first note.
 - The replay shows what the wall shows: both go through `onShow`, which never selects `private_text`. The notes the owner may show beside it come from a route of their own (`replayNotes`), only from guests who agreed to `REPLAY_NOTES_CONSENT_VERSION` or later.
 - There are no seats: a guest's `table_no` is stored as 0, and `table_count` is only how many tables the wall draws.

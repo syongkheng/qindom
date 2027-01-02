@@ -67,4 +67,7 @@ export async function initializeDatabase(): Promise<KnexSqlUtilities> {
   }
 }
 
+/** For a command-line run (`src/tools`), which must end when its work is done. */
+export const closeDatabase = (): Promise<void> => knexInstance.destroy();
+
 export default db;

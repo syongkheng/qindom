@@ -65,14 +65,20 @@ describe("env loading", () => {
     assert.match(readFileSync(join(ROOT_DIR, "knexfile.ts"), "utf8"), /dotenv\.config\(\);/);
   });
 
-  test("loadEnv is the first import of index.ts and imported nowhere else", () => {
+  test("loadEnv is the first import of index.ts; only the command-line tool loads it besides", () => {
     const index = readFileSync(join(SRC_DIR, "index.ts"), "utf8");
     const firstImport = index.match(/^import .* from "(.+)";$/m);
     assert.equal(firstImport?.[1], "./config/loadEnv.js");
     const importers = sourceFiles(SRC_DIR)
       .filter((file) => readFileSync(file, "utf8").includes("loadEnv.js"))
       .map((file) => relative(SRC_DIR, file));
-    assert.deepEqual(importers, ["index.ts"]);
+    assert.deepEqual(importers.sort(), ["index.ts", "tools/recoverNotes.ts"]);
+    // the tool imports nothing of the app before it has loaded the settings
+    const tool = readFileSync(join(SRC_DIR, "tools/recoverNotes.ts"), "utf8");
+    assert.deepEqual(
+      [...tool.matchAll(/^import .* from "(.+)";$/gm)].map((match) => match[1]),
+      ["./recoverNotes.args.js"],
+    );
   });
 
   test("loadEnv: .env in prd, .env.dev otherwise, override + quiet", () => {

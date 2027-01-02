@@ -78,6 +78,72 @@ export function toCsvCell(value: string | number): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+/** A guestbook's guests and messages, as its organisers' lists and export read them. */
+export interface GuestbookContents {
+  /** The people who joined: the owner's extras are left out. */
+  guests: ITB_GUESTBOOK_GUEST[];
+  messages: ITB_GUESTBOOK_MESSAGE[];
+}
+
+async function activeGuests(db: KnexSqlUtilities, eventId: number): Promise<ITB_GUESTBOOK_GUEST[]> {
+  const rows = await db.find<ITB_GUESTBOOK_GUEST>(
+    GUESTBOOK_GUEST_TABLE,
+    { event_id: eventId, record_status: RecordStatus.ACTIVE },
+    { columns: ["id", "event_id", "nickname", "table_no", "avatar", "created_dt"], orderBy: "id" },
+  );
+  return rows.filter((row) => row.table_no !== EXTRA_TABLE_NO);
+}
+
+function activeMessages(db: KnexSqlUtilities, eventId: number): Promise<ITB_GUESTBOOK_MESSAGE[]> {
+  return db.find<ITB_GUESTBOOK_MESSAGE>(
+    GUESTBOOK_MESSAGE_TABLE,
+    { event_id: eventId, record_status: RecordStatus.ACTIVE },
+    { orderBy: "id" },
+  );
+}
+
+export async function guestbookContents(db: KnexSqlUtilities, eventId: number): Promise<GuestbookContents> {
+  return { guests: await activeGuests(db, eventId), messages: await activeMessages(db, eventId) };
+}
+
+/** The messages of guests who are still there. `unlock` opens the secret notes; without one they stay shut. */
+export function toAdminMessages(
+  { guests, messages }: GuestbookContents,
+  unlock: NoteUnlock | null,
+): GuestbookAdminMessageDto[] {
+  const byId = new Map(guests.map((g) => [g.id!, g]));
+  return messages.flatMap((m): GuestbookAdminMessageDto[] => {
+    const guest = byId.get(m.guest_id);
+    if (!guest) return [];
+    const text = unlock && m.private_text ? openNote(unlock, m) : null;
+    return [
+      {
+        id: m.id!,
+        guestId: m.guest_id,
+        nickname: guest.nickname,
+        publicText: m.public_text,
+        privateText: text,
+        hasPrivateText: !!m.private_text,
+        ...(unlock && m.private_text && text === null && { noteUnreadable: true as const }),
+        isHidden: Boolean(m.is_hidden),
+        createdAt: Number(m.created_dt),
+      },
+    ];
+  });
+}
+
+/** The export file: one row a message, with a column for the secret notes that are open. */
+export function toGuestbookCsv(messages: GuestbookAdminMessageDto[]): string {
+  const rows = messages.map((m) => [
+    new Date(m.createdAt).toISOString(),
+    m.nickname,
+    m.publicText ?? "",
+    m.noteUnreadable ? UNREADABLE_NOTE : (m.privateText ?? ""),
+    m.isHidden ? "yes" : "no",
+  ]);
+  return CSV_BOM + [CSV_HEADER, ...rows].map((row) => row.map(toCsvCell).join(",")).join("\r\n") + "\r\n";
+}
+
 /** The account being deleted, as guestbooks know it. */
 export interface GuestbookAccountRef {
   userId: number;
@@ -394,7 +460,7 @@ export class GuestbookAdminService {
 
   async listGuests(userId: number, eventId: number): Promise<GuestbookAdminGuestListDto> {
     await this.load(userId, eventId);
-    const [guests, messages] = [await this.activeGuests(eventId), await this.activeMessages(eventId)];
+    const { guests, messages } = await guestbookContents(this.db, eventId);
     return {
       guests: guests.map((guest) => ({
         ...toGuestDto(guest),
@@ -407,29 +473,8 @@ export class GuestbookAdminService {
   /** The secret notes' words only with an unlock; without one, only that there is a note. */
   async listMessages(userId: number, eventId: number, proof?: NoteProof): Promise<GuestbookAdminMessageListDto> {
     const unlock = this.unlockOf(await this.access(userId, eventId), userId, proof);
-    const guests = new Map((await this.activeGuests(eventId)).map((g) => [g.id!, g]));
-    const messages = await this.activeMessages(eventId);
-    return {
-      notesUnlocked: !!unlock,
-      messages: messages.flatMap((m): GuestbookAdminMessageDto[] => {
-        const guest = guests.get(m.guest_id);
-        if (!guest) return [];
-        const text = unlock && m.private_text ? openNote(unlock, m) : null;
-        return [
-          {
-            id: m.id!,
-            guestId: m.guest_id,
-            nickname: guest.nickname,
-            publicText: m.public_text,
-            privateText: text,
-            hasPrivateText: !!m.private_text,
-            ...(unlock && m.private_text && text === null && { noteUnreadable: true as const }),
-            isHidden: Boolean(m.is_hidden),
-            createdAt: Number(m.created_dt),
-          },
-        ];
-      }),
-    };
+    const contents = await guestbookContents(this.db, eventId);
+    return { notesUnlocked: !!unlock, messages: toAdminMessages(contents, unlock) };
   }
 
   /** The day, to be played back: what a screen may show and when. Never a private note: see `replayNotes`. */
@@ -499,14 +544,7 @@ export class GuestbookAdminService {
   /** Every message; the secret notes too for the couple when unlocked, and left out otherwise. */
   async exportCsv(userId: number, eventId: number, proof?: NoteProof): Promise<string> {
     const { messages } = await this.listMessages(userId, eventId, proof);
-    const rows = messages.map((m) => [
-      new Date(m.createdAt).toISOString(),
-      m.nickname,
-      m.publicText ?? "",
-      m.noteUnreadable ? UNREADABLE_NOTE : (m.privateText ?? ""),
-      m.isHidden ? "yes" : "no",
-    ]);
-    return CSV_BOM + [CSV_HEADER, ...rows].map((row) => row.map(toCsvCell).join(",")).join("\r\n") + "\r\n";
+    return toGuestbookCsv(messages);
   }
 
   async setHidden(userId: number, eventId: number, messageId: number, hidden: boolean): Promise<GuestbookUpdatedDto> {
@@ -675,24 +713,6 @@ export class GuestbookAdminService {
     if (!message) throw new Exceptions.NotFound("Message not found");
     return message;
   }
-  /** The people who joined: the owner's extras are left out. */
-  private async activeGuests(eventId: number): Promise<ITB_GUESTBOOK_GUEST[]> {
-    const rows = await this.db.find<ITB_GUESTBOOK_GUEST>(
-      GUESTBOOK_GUEST_TABLE,
-      { event_id: eventId, record_status: RecordStatus.ACTIVE },
-      { columns: ["id", "event_id", "nickname", "table_no", "avatar", "created_dt"], orderBy: "id" },
-    );
-    return rows.filter((row) => row.table_no !== EXTRA_TABLE_NO);
-  }
-
-  private activeMessages(eventId: number): Promise<ITB_GUESTBOOK_MESSAGE[]> {
-    return this.db.find<ITB_GUESTBOOK_MESSAGE>(
-      GUESTBOOK_MESSAGE_TABLE,
-      { event_id: eventId, record_status: RecordStatus.ACTIVE },
-      { orderBy: "id" },
-    );
-  }
-
   /** The creator may; the couple only once the creator has no account any more. */
   private async canDelete(event: ITB_GUESTBOOK_EVENT, userId: number, isCouple: boolean): Promise<boolean> {
     if (event.user_id === userId) return true;

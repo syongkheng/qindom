@@ -360,3 +360,32 @@ export interface GuestbookUpdatedDto {
 export interface GuestbookDeletedDto {
   deleted: true;
 }
+
+// ── Operator recovery of secret notes (`GuestbookRecovery.service.ts`) ──
+
+/** What one audit row is about. */
+export const RecoveryStep = {
+  /** An attempt began: written before anything is looked up. */
+  REQUEST: "request",
+  REASON: "reason",
+  ADMIN: "admin",
+  EVENT: "event",
+  OUTPUT: "output",
+  PROOF: "proof",
+  CODE_SENT: "code_sent",
+  CODE_CHECK: "code_check",
+  DECRYPT: "decrypt",
+  FILE: "file",
+  NOTICE: "notice",
+  PROOF_EXPORT: "proof_export",
+  ERROR: "error",
+} as const;
+export type RecoveryStep = (typeof RecoveryStep)[keyof typeof RecoveryStep];
+
+export const RecoveryOutcome = {
+  STARTED: "started",
+  OK: "ok",
+  REFUSED: "refused",
+  FAILED: "failed",
+} as const;
+export type RecoveryOutcome = (typeof RecoveryOutcome)[keyof typeof RecoveryOutcome];
