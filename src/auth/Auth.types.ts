@@ -105,7 +105,8 @@ export interface AuthUpdatedDto {
 
 /** One row of the admin user list. Never includes the password hash, token or OTP fields. */
 export interface AuthAdminUserDto {
-  id: number;
+  /** The external id. */
+  id: string;
   username: string;
   email: string | null;
   system: string;

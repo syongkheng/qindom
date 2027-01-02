@@ -27,7 +27,7 @@ export default function createDomainController(svc: DomainService = new DomainSe
     route("DomainController.POST /", "Failed to add the domain", async (req, cr) => {
       requireOwner(req);
       const { name } = validateDomainBody(req.body);
-      return cr.ok<DomainChangeDto>(await svc.add(getUser(req).id, name));
+      return cr.ok<DomainChangeDto>(await svc.add(getUser(req).externalId, name));
     }),
   );
 
@@ -36,7 +36,7 @@ export default function createDomainController(svc: DomainService = new DomainSe
     route("DomainController.POST /:name/delete", "Failed to remove the domain", async (req, cr) => {
       requireOwner(req);
       const name = validateDomainName(req.params.name);
-      return cr.ok<DomainChangeDto>(await svc.remove(getUser(req).id, name));
+      return cr.ok<DomainChangeDto>(await svc.remove(getUser(req).externalId, name));
     }),
   );
 

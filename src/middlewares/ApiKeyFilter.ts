@@ -27,15 +27,20 @@ const INVALID_API_KEY_MESSAGE = "Unauthorized. Missing or invalid API key.";
 const LOOKUP_FAILED_MESSAGE = "Failed to check the API key. Please try again later.";
 const LOG_LABEL = "RequestApiKeyFilter";
 
+interface ApiKeyOwner {
+  userId: number;
+  externalId?: string;
+}
+
 /**
- * The key owner's user id, or null when the key is missing, malformed (not exactly `<prefix>_<value>`),
+ * The key owner's user id and external id, or null when the key is missing, malformed (not exactly `<prefix>_<value>`),
  * has the wrong prefix, is unknown/revoked, or its owner has no active user row (soft-deleted = gone,
  * CODING_STYLE §7). A failed lookup throws the DB's error.
  */
 async function resolveApiKeyUserId(
   apiKey: string | undefined,
   allowedPrefixes: readonly ApiKeyPrefix[],
-): Promise<number | null> {
+): Promise<ApiKeyOwner | null> {
   if (!apiKey) {
     return null;
   }
@@ -60,12 +65,13 @@ async function resolveApiKeyUserId(
 
   const user = await db.findOne<ITB_AA_AUTH_USER>(USER_TABLE, { id: key.user_id, record_status: RecordStatus.ACTIVE }, [
     "id",
+    "external_id",
   ]);
   if (!user) {
     return null;
   }
 
-  return key.user_id;
+  return { userId: key.user_id, externalId: user.external_id ?? undefined };
 }
 
 /**
@@ -81,17 +87,18 @@ export const RequestApiKeyFilter = (...allowedPrefixes: ApiKeyPrefix[]) =>
     const apiKey = Array.isArray(header) ? header[0] : header;
 
     const cr = new ControllerResponse(req, res);
-    let userId: number | null;
+    let owner: ApiKeyOwner | null;
     try {
-      userId = await resolveApiKeyUserId(apiKey, allowedPrefixes);
+      owner = await resolveApiKeyUserId(apiKey, allowedPrefixes);
     } catch (err) {
       return handleException(err, cr, LOG_LABEL, LOOKUP_FAILED_MESSAGE);
     }
-    if (userId === null) {
+    if (owner === null) {
       res.locals.errorCode = apiKey ? "api_key_invalid" : "api_key_missing"; // for the log only
       return cr.badAuthorization(INVALID_API_KEY_MESSAGE);
     }
 
-    req.apiKeyUserId = userId;
+    req.apiKeyUserId = owner.userId;
+    req.apiKeyUserExternalId = owner.externalId;
     next();
   };

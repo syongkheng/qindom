@@ -30,7 +30,7 @@ function logRequest(req: Request, res: Response, startedAt: number, aborted: boo
     ms: Date.now() - startedAt,
     errorCode: res.locals.errorCode,
     error: res.locals.errorDetail,
-    userId: req.user?.id ?? req.apiKeyUserId,
+    userId: req.user?.externalId ?? req.apiKeyUserExternalId,
     expected: status === UNAUTHORIZED && SESSION_CHECK_PATH.test(path),
     aborted,
     // unknown paths are mostly bots scanning: printed, but not kept

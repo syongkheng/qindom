@@ -200,10 +200,10 @@ async function startApp(roles: string[], rows: Row[] = []) {
   app.use(express.json());
   // What MandatoryTokenFilter (JWT mount) would set.
   const fakeAuth: RequestHandler = (req, _res, next) => {
-    (req as unknown as { user: unknown }).user = { id: 7, username: "u", roles };
+    (req as unknown as { user: unknown }).user = { id: 7, externalId: "tgOwner7", username: "u", roles };
     // and the step-up the admin site sends (`AdminStepUp.test.ts` covers going without)
     req.headers.cookie = "jwt_token=session";
-    req.headers["x-admin-step-up"] = signStepUpToken(7, "session");
+    req.headers["x-admin-step-up"] = signStepUpToken("tgOwner7", "session");
     next();
   };
   app.use("/img/admin", express.json(), fakeAuth, cookieParser(), createTgBotController(db));

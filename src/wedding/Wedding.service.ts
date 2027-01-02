@@ -7,6 +7,7 @@ import { Exceptions } from "../exceptions/AppExceptions.js";
 import { maskName } from "../utils/MaskingUtilities.js";
 import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
 import { toMessage } from "../utils/ErrorUtilities.js";
+import { generateExternalId } from "../utils/ExternalIdUtilities.js";
 import { rsvpConfirmationMail, rsvpGuestMail } from "./Wedding.emailTemplate.js";
 import {
   ReplacedRsvp,
@@ -99,6 +100,7 @@ export class WeddingService {
   constructor(
     private readonly db: KnexSqlUtilities,
     private readonly nextPin: () => string = randomPin,
+    private readonly nextExternalId: () => string = generateExternalId,
   ) {}
 
   /**
@@ -194,7 +196,9 @@ export class WeddingService {
     }
 
     const pin = await this.generateUniquePin();
+    const externalId = this.nextExternalId();
     const saved = await this.db.insert<Partial<ITB_WEDDING_RSVP>, ITB_WEDDING_RSVP>(WEDDING_RSVP_TABLE, {
+      external_id: externalId,
       pin,
       name: rsvp.name,
       email: rsvp.email,
@@ -222,9 +226,9 @@ export class WeddingService {
 
     const replaced = replacedRsvp(previous, guestEntries.length);
     const recipients = guestMailRecipients(rsvp);
-    this.sendInBackground(rsvpConfirmationMail(rsvp, replaced), `confirmation for RSVP #${saved.id}`);
+    this.sendInBackground(rsvpConfirmationMail(rsvp, replaced), `confirmation for RSVP ${externalId}`);
     for (const { guest, to } of recipients) {
-      this.sendInBackground(rsvpGuestMail(rsvp, guest, to), `guest email for RSVP #${saved.id}`);
+      this.sendInBackground(rsvpGuestMail(rsvp, guest, to), `guest email for RSVP ${externalId}`);
     }
 
     return { pin, notice: WEDDING_PDPA_NOTICE };
@@ -233,7 +237,7 @@ export class WeddingService {
   /** Mail failures (SMTP down, bad address) must never fail or delay an RSVP that's already saved. */
   private sendInBackground(mail: MailOptions, what: string): void {
     MailerUtilities.sendMail(mail).catch((err) => {
-      logger.error(LOG_LABEL, `Failed to send ${what}: ${toMessage(err)}`);
+      logger.error(LOG_LABEL, `Failed to send ${what} (${toMessage(err)})`);
     });
   }
 

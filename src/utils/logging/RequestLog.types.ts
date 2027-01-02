@@ -18,7 +18,8 @@ export interface RequestLogRecord {
   ip: string;
   /** Which site or caller sent it (`requestSource`); absent on lines written before it was recorded. */
   source?: string;
-  userId?: number;
+  /** External id. Lines written before it carried a number, which is dropped on reading. */
+  userId?: string;
   /** 4xx: the error message; 5xx: the stack and its causes. Sanitised and capped. */
   error?: string;
 }
@@ -33,7 +34,7 @@ export const RequestLogStatus = {
 export type RequestLogStatus = (typeof RequestLogStatus)[keyof typeof RequestLogStatus];
 
 export interface RequestLogQuery {
-  /** Case-insensitive, over id, path, source, errorCode, error and ip. */
+  /** Case-insensitive, over id, path, source, errorCode, error, ip and userId. */
   q?: string;
   /** Case-insensitive part of the path. */
   path?: string;

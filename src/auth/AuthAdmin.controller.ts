@@ -54,7 +54,7 @@ export default function createAuthAdminController(
     stepUpRequestLimiter,
     route("AuthAdminController.POST /admin/step-up/request", "Failed to send the code", async (req, cr) => {
       requireRole(req, Roles.OWNER);
-      return cr.ok<AuthStepUpCodeSentDto>(await stepUp.requestCode(getUser(req).id, req.cookies[JWT_COOKIE]));
+      return cr.ok<AuthStepUpCodeSentDto>(await stepUp.requestCode(getUser(req), req.cookies[JWT_COOKIE]));
     }),
   );
 
@@ -66,7 +66,7 @@ export default function createAuthAdminController(
     route("AuthAdminController.POST /admin/step-up/verify", "Failed to check the code", async (req, cr) => {
       requireRole(req, Roles.OWNER);
       const { code } = validateStepUpVerifyBody(req.body);
-      const earned = stepUp.verifyCode(getUser(req).id, req.cookies[JWT_COOKIE], code);
+      const earned = stepUp.verifyCode(getUser(req), req.cookies[JWT_COOKIE], code);
       resetStepUpRequestCount(getUser(req).id);
       return cr.ok<AuthStepUpTokenDto>(earned);
     }),
@@ -88,7 +88,7 @@ export default function createAuthAdminController(
       requireOwner(req);
       const userId = validateUserIdParam(req.params.id);
       const { roles } = validateUserRolesBody(req.body);
-      return cr.ok<AuthUpdatedDto>(await svc.updateUserRoles(getUser(req).id, userId, roles));
+      return cr.ok<AuthUpdatedDto>(await svc.updateUserRoles(getUser(req).externalId, userId, roles));
     }),
   );
 

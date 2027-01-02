@@ -37,7 +37,7 @@ The app's first middleware (not part of any preset), so CORS refusals, 429s, unr
 
 ### MandatoryTokenFilter / OptionalTokenFilter / resolveSessionUser (`TokenFilter.ts`)
 
-- JWT from the httpOnly `jwt_token` cookie, verified (HS256) and compared with `tb_aa_auth_user.token` for an active user (`username_system`, `record_status = 'A'`): logout / password change revoke it. `req.user` = JWT claims + `id` and `roles` **from the DB row**.
+- JWT from the httpOnly `jwt_token` cookie, verified (HS256) and compared with `tb_aa_auth_user.token` for an active user (`username_system`, `record_status = 'A'`): logout / password change revoke it. `req.user` = JWT claims + `id`, `externalId` and `roles` **from the DB row** (the JWT's own `id` is the external id; a numeric one is a bad JWT).
 - CSRF double-submit on non-GET/HEAD/OPTIONS: `X-CSRF-Token` header must equal the `csrf_token` cookie (UTF-8 byte lengths compared first, then timing-safe; a same-character-count header with more bytes is a mismatch → 403, user decision M3). Checked **after** the session.
 - Mandatory answers (fndom's HttpClient logs out on `401` + `status: "token_invalid"`, so these keep their custom envelope status and string `data`):
 
@@ -55,7 +55,7 @@ The app's first middleware (not part of any preset), so CORS refusals, 429s, unr
 
 ### RequestApiKeyFilter (`ApiKeyFilter.ts`)
 
-- `x-api-key: <prefix>_<value>`, exactly one `_` (keys are hex; `ss_<key>_anything` is an invalid key, user decision M4); each mount names its accepted prefixes (only `ss` today). Looks up `sha256Hex(value)` in the prefix's table (`tb_siri_api_key`, active keys) and checks the owner has an active user row (`record_status = 'A'`; a soft-deleted owner counts as gone). The owner's id goes to `req.apiKeyUserId` → read it with `getApiKeyUserId(req)`.
+- `x-api-key: <prefix>_<value>`, exactly one `_` (keys are hex; `ss_<key>_anything` is an invalid key, user decision M4); each mount names its accepted prefixes (only `ss` today). Looks up `sha256Hex(value)` in the prefix's table (`tb_siri_api_key`, active keys) and checks the owner has an active user row (`record_status = 'A'`; a soft-deleted owner counts as gone). The owner's id goes to `req.apiKeyUserId` → read it with `getApiKeyUserId(req)`; their external id to `req.apiKeyUserExternalId` (the request log).
 - Any key failure (missing/empty header, malformed, wrong prefix, unknown or revoked key, owner row missing or soft-deleted) → **401** `{ code: 401, status: "Ko", data: "Unauthorized. Missing or invalid API key." }` (Shortcuts contract, kept as a plain string).
 - A DB failure → **500** `{ code: 500, status: "Ko", data: "Failed to check the API key. Please try again later." }` (generic text in prd; user decision M2), logged with its cause.
 - The raw key is never logged.

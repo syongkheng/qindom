@@ -77,6 +77,8 @@ export function toCsvCell(value: string | number): string {
 /** The session a request came with, and the unlock of the secret notes it sent, if any. */
 export interface NoteProof {
   sessionToken: string;
+  /** The signed-in user's external id, which an unlock is made out to. */
+  externalId: string;
   unlockToken?: string;
 }
 
@@ -502,7 +504,8 @@ export class GuestbookAdminService {
   private bindingOf(access: Access, userId: number, proof: NoteProof): UnlockBinding {
     if (!access.isCouple) throw new Exceptions.ForbiddenAccess("Only the couple can read the secret notes");
     const { id, couple_email } = access.event;
-    return { userId, sessionToken: proof.sessionToken, eventId: id!, coupleEmail: couple_email };
+    const { externalId, sessionToken } = proof;
+    return { userId, externalId, sessionToken, eventId: id!, coupleEmail: couple_email };
   }
 
   private unlockOf(access: Access, userId: number, proof?: NoteProof): NoteUnlock | null {

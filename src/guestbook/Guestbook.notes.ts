@@ -43,6 +43,8 @@ export function sealNote(text: string, eventId: number, guestId: number): string
 /** Who an unlock is for: it holds for this account, session, guestbook and couple email only. */
 export interface UnlockBinding {
   userId: number;
+  /** What the unlock token and the log carry instead of `userId`. */
+  externalId: string;
   sessionToken: string;
   eventId: number;
   coupleEmail: string;
@@ -57,8 +59,8 @@ const verified = new WeakSet<NoteUnlock>();
 
 const unlockKey = () => crypto.createHmac("sha256", getJwtSecret()).update(UNLOCK_KEY_LABEL).digest();
 
-const claimsOf = ({ userId, sessionToken, eventId, coupleEmail }: UnlockBinding) => ({
-  id: userId,
+const claimsOf = ({ externalId, sessionToken, eventId, coupleEmail }: UnlockBinding) => ({
+  id: externalId,
   sid: sha256Hex(sessionToken),
   book: eventId,
   couple: sha256Hex(coupleEmail),

@@ -24,6 +24,7 @@ import { renderReplacedNotice, rsvpConfirmationMail, rsvpGuestMail } from "./Wed
 import { buildEventLinks, buildRsvpUpdateLink } from "./Wedding.eventLinks.js";
 import { parseUserAgent, renderVisitMessage, WeddingVisitNotifier } from "./Wedding.visitNotifier.js";
 import { WeddingRsvpBody } from "./Wedding.types.js";
+import { logger } from "../utils/logging/Logger.js";
 import { MailerUtilities, MailOptions } from "../utils/MailerUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
 
@@ -291,12 +292,17 @@ describe("WeddingService.submitRsvp", () => {
 
   test("first RSVP: new row + guests, new pin, confirmation + guest email, no tamper alert", async () => {
     const { db, rsvps, guests } = fakeDb();
-    const result = await new WeddingService(db, () => "0042").submitRsvp(validateRsvpBody(validBody));
+    const result = await new WeddingService(
+      db,
+      () => "0042",
+      () => "Ab3dE9fG",
+    ).submitRsvp(validateRsvpBody(validBody));
     await flush();
 
     assert.deepEqual(result, { pin: "0042", notice: WEDDING_PDPA_NOTICE });
     assert.equal(rsvps.length, 1);
     assert.equal(rsvps[0].pin, "0042");
+    assert.equal(rsvps[0].external_id, "Ab3dE9fG"); // stored, and not in the response above
     assert.equal(rsvps[0].attending, 1);
     assert.equal(rsvps[0].message, "Congrats!");
     assert.equal(rsvps[0].record_status, "A");
@@ -369,7 +375,9 @@ describe("WeddingService.submitRsvp", () => {
     assert.equal(calls, 20);
   });
 
-  test("a failing mail never fails the RSVP", async () => {
+  test("a failing mail never fails the RSVP, and is logged by external id", async (t) => {
+    const logged: string[] = [];
+    t.mock.method(logger, "error", (_tag: string, message: string) => void logged.push(message));
     const original = MailerUtilities.sendMail;
     MailerUtilities.sendMail = async () => {
       throw new Error("smtp down");
@@ -380,6 +388,11 @@ describe("WeddingService.submitRsvp", () => {
       await flush();
       assert.equal(result.pin, "7777");
       assert.equal(rsvps.length, 1);
+      assert.match(rsvps[0].external_id, /^[A-Za-z0-9]{8}$/);
+      assert.ok(
+        logged.includes(`Failed to send confirmation for RSVP ${rsvps[0].external_id} (smtp down)`),
+        `${logged}`,
+      );
     } finally {
       MailerUtilities.sendMail = original;
     }

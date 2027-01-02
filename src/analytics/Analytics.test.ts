@@ -392,10 +392,18 @@ describe("HTTP /analytics", () => {
   /** Session token → the step-up token earned in it. */
   const stepUps = new Map<string, string>();
 
+  const externalIdOf = (username: string) =>
+    `ext-${username}`
+      .replace(/[^A-Za-z0-9]/g, "")
+      .padEnd(8, "0")
+      .slice(0, 8);
+
   function session(id: number, username: string, roles: string[]): string {
-    const token = signToken({ id, username, system: "fnd", roles, lastLoggedInDt: 0 });
+    const externalId = externalIdOf(username);
+    const token = signToken({ id: externalId, username, system: "fnd", roles, lastLoggedInDt: 0 });
     db.tables[USER_TABLE].push({
       id,
+      external_id: externalId,
       username,
       email: `${username}@x`,
       system: "fnd",
@@ -404,7 +412,7 @@ describe("HTTP /analytics", () => {
       token,
       record_status: RecordStatus.ACTIVE,
     });
-    stepUps.set(token, signStepUpToken(id, token));
+    stepUps.set(token, signStepUpToken(externalId, token));
     return token;
   }
 
@@ -477,7 +485,7 @@ describe("HTTP /analytics", () => {
 
   // /collect (public, frozen)
 
-  test("collect: 200 with the frozen acknowledgement; the logged-in username is stored", async () => {
+  test("collect: 200 with the frozen acknowledgement; the logged-in external id is stored, never the username", async () => {
     const anon = await call("POST", "/collect", { body: collectBody, headers: { "user-agent": "UA-1" } });
     assert.equal(anon.status, 200);
     assert.deepEqual(anon.json, { code: 200, status: "Ok", data: { message: "Event recorded successfully." } });
@@ -487,7 +495,7 @@ describe("HTTP /analytics", () => {
     assert.equal(stored.screen_size, "small"); // derived from the breakpoint
     const authed = await call("POST", "/collect", { body: collectBody, session: viewerSession });
     assert.equal(authed.status, 200);
-    assert.equal(db.tables[EVENT_TABLE].at(-1)!.user_id, "viewer");
+    assert.equal(db.tables[EVENT_TABLE].at(-1)!.user_id, externalIdOf("viewer"));
   });
 
   test("collect: bad body 400 invalid_request_<field>, unknown system 400, wrong origin 403", async () => {

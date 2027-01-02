@@ -18,6 +18,7 @@ import { getNoteKey, NOTE_KEY_ENV } from "./guestbook/Guestbook.notes.js";
 import { GuestbookService } from "./guestbook/Guestbook.service.js";
 import { attachGuestbookWebSockets } from "./guestbook/Guestbook.ws.js";
 import { logger } from "./utils/logging/Logger.js";
+import { describeFailure } from "./utils/logging/ErrorDetail.js";
 
 const DEFAULT_PORT = 3000;
 const LOG_TAG = "server";
@@ -52,7 +53,7 @@ async function startServer() {
     // Telegram bot polling is the only place a new admin's chat_id is captured (/start, for
     // tb_telegram_admin). The CDN upload/serve path doesn't need it. polling_error is caught and
     // logged in TgBot.bot.ts, and a failed start is logged here, so neither can crash the server.
-    initTgBot(db).catch((err) => logger.error("TgBot", toMessage(err)));
+    initTgBot(db).catch((err) => logger.error("TgBot", describeFailure(err)));
   });
 
   // WebSocket upgrades bypass Express middleware; auth happens in the upgrade handler.

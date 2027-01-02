@@ -27,6 +27,7 @@ function fakeDb(rows: Row[]) {
 
 const alice = () => ({
   id: 1,
+  external_id: "Ab3dE9fG",
   username: "alice",
   username_system: "alice_fnd",
   roles: '["MODULE_R1"]',
@@ -44,6 +45,7 @@ test("updateUsername writes username, username_system and a fresh token in one u
   assert.equal(updates[0].data.username_system, "alicia_fnd");
   const decoded = verifyToken(result.token);
   assert.equal(decoded.username, "alicia");
+  assert.equal(decoded.id, "Ab3dE9fG");
   assert.deepEqual(decoded.roles, ["MODULE_R1"]);
 });
 

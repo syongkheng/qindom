@@ -52,7 +52,10 @@ const isMissing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENO
 function parseLine(line: string): RequestLogRecord | null {
   if (!line) return null;
   try {
-    return JSON.parse(line) as RequestLogRecord;
+    const record = JSON.parse(line) as RequestLogRecord;
+    // lines from before external ids carry the auto-increment user id: never shown or searched
+    if (typeof record.userId === "number") delete record.userId;
+    return record;
   } catch {
     return null; // a line cut short (disk full, or still being written)
   }
@@ -73,9 +76,8 @@ function matches(record: RequestLogRecord, query: RequestLogQuery): boolean {
   if (query.path && !record.path.toLowerCase().includes(query.path.toLowerCase())) return false;
   if (!query.q) return true;
   const needle = query.q.toLowerCase();
-  return [record.id, record.path, record.source, record.errorCode, record.error, record.ip].some((value) =>
-    value?.toLowerCase().includes(needle),
-  );
+  const { id, path, source, errorCode, error, ip, userId } = record;
+  return [id, path, source, errorCode, error, ip, userId].some((value) => value?.toLowerCase().includes(needle));
 }
 
 export const formatCursor = ({ date, line }: RequestLogCursor) => `${date}:${line}`;

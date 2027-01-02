@@ -51,10 +51,10 @@ afterEach(() => {
 describe("RequestLogStore", () => {
   test("one JSON line per request, in the Singapore day's file", async () => {
     clock = Date.parse("2026-12-19T16:30:00Z"); // 00:30 on the 20th in Singapore
-    await store().append(record("req_1", { userId: 7 }));
+    await store().append(record("req_1", { userId: "Ab3dE9fG" }));
     assert.deepEqual(readdirSync(dir), ["requests-2026-12-20.jsonl"]);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, "requests-2026-12-20.jsonl"), "utf8")), {
-      ...record("req_1", { userId: 7 }),
+      ...record("req_1", { userId: "Ab3dE9fG" }),
     });
   });
 
@@ -140,6 +140,23 @@ describe("RequestLogStore", () => {
     // a restart counts what is already in the file
     await store(size * 4).append(record("req_9"));
     assert.equal((await ids(logs)).length, 5);
+  });
+
+  test("found by external id; a numeric user id in an older line is never returned", async () => {
+    const logs = store();
+    await logs.append(record("req_new", { userId: "Ab3dE9fG" }));
+    const old = { ...record("req_old"), userId: 7 };
+    appendFileSync(join(dir, `requests-${logDay(clock)}.jsonl`), `${JSON.stringify(old)}\n`);
+    assert.deepEqual(await ids(logs, { q: "ab3de9fg" }), ["req_new"]);
+    const { items } = await logs.search(query());
+    assert.deepEqual(
+      items.map((item) => [item.id, item.userId]),
+      [
+        ["req_old", undefined],
+        ["req_new", "Ab3dE9fG"],
+      ],
+    );
+    assert.ok(!("userId" in items[0]));
   });
 
   test("a damaged line is skipped, and the summary follows the file", async () => {

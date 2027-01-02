@@ -168,10 +168,10 @@ export function parseStoredOrigins(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((v) => typeof v === "string") ? value : null;
 }
 
-/** Who sent an event, from the request (never the body): username ("" for visitors), client IP, user agent. */
+/** Who sent an event, from the request (never the body): external id ("" for visitors), client IP, user agent. */
 export function readRequestMeta(req: Request): AnalyticsRequestMeta {
   return {
-    userId: req.user?.username ?? "",
+    userId: req.user?.externalId ?? "",
     ipAddress: clientIp(req),
     userAgent: req.headers["user-agent"] || UNKNOWN_CLIENT,
   };

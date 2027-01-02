@@ -7,7 +7,7 @@ import express, { ErrorRequestHandler, RequestHandler, Router } from "express";
 import cookieParser from "cookie-parser";
 import jwt from "jsonwebtoken";
 import mysqlDb from "../config/db/mysql.js";
-import { signToken } from "../token/Token.service.js";
+import { getJwtSecret, signToken } from "../token/Token.service.js";
 import { sha256Hex } from "../utils/HashUtilities.js";
 import { clientIp, getApiKeyUserId } from "../utils/RequestUtilities.js";
 import { Exceptions } from "../exceptions/AppExceptions.js";
@@ -112,10 +112,14 @@ const postJson = (path: string, body: unknown = {}, headers: Record<string, stri
 
 // ── Users / tokens ───────────────────────────────────────────────────────────
 
+const externalIdOf = (id: number) => `extUser${id}`.slice(0, 8);
+
 function addUser(id: number, username: string, opts: { roles?: string; status?: string } = {}): string {
-  const token = signToken({ id: 999, username, system: "fndom", roles: ["JWT_ROLE"], lastLoggedInDt: 1 });
+  // the JWT's id is never trusted: req.user takes both ids from the row
+  const token = signToken({ id: "jwtClaim", username, system: "fndom", roles: ["JWT_ROLE"], lastLoggedInDt: 1 });
   tables[USER_TABLE].push({
     id,
+    external_id: externalIdOf(id),
     username,
     username_system: `${username}_fndom`,
     token,
@@ -123,6 +127,14 @@ function addUser(id: number, username: string, opts: { roles?: string; status?: 
     record_status: opts.status ?? "A",
   });
   return token;
+}
+
+/** Makes the stored session one issued before external ids (a numeric `id`), and returns it. */
+function oldSession(token: string): string {
+  const { iat: _iat, exp: _exp, ...claims } = jwt.decode(token) as jwt.JwtPayload;
+  const old = jwt.sign({ ...claims, id: 1 }, getJwtSecret(), { algorithm: "HS256", expiresIn: "1h" });
+  tables[USER_TABLE].find((row) => row.token === token)!.token = old;
+  return old;
 }
 
 const authCookie = (token: string, csrf = CSRF) => `jwt_token=${token}; csrf_token=${csrf}`;
@@ -308,12 +320,21 @@ describe("MandatoryTokenFilter", () => {
     const res = await request("GET", "/auth", { headers: { Cookie: authCookie(token) } });
     assert.equal(res.status, 200);
     assert.equal(res.json.user.id, 7);
+    assert.equal(res.json.user.externalId, "extUser7");
     assert.deepEqual(res.json.user.roles, ["SYSTEM_R5"]);
     assert.equal(res.json.user.username, "amy");
     assert.equal(res.json.user.system, "fndom");
     const lookup = findOneCalls.find((c) => c.table === USER_TABLE)!;
     assert.deepEqual(lookup.where, { username_system: "amy_fndom", record_status: "A" });
-    assert.deepEqual([...lookup.columns].sort(), ["id", "roles", "token"]);
+    assert.deepEqual([...lookup.columns].sort(), ["external_id", "id", "roles", "token"]);
+  });
+
+  test("a session from before external ids (numeric id), though still the stored one → 401 token_invalid", async () => {
+    const token = oldSession(addUser(1, "amy"));
+    const res = await request("GET", "/auth", { headers: { Cookie: authCookie(token) } });
+    assert.equal(res.status, 401);
+    assert.equal(res.json.status, "token_invalid");
+    assert.equal(findOneCalls.length, 0);
   });
 
   test("unparseable roles column → empty roles", async () => {
@@ -387,6 +408,13 @@ describe("OptionalTokenFilter", () => {
     assert.equal(res.json.user, null);
   });
 
+  test("a session from before external ids (numeric id) → visitor", async () => {
+    const token = oldSession(addUser(1, "amy"));
+    const res = await postJson("/optional", {}, { Cookie: authCookie(token) });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.user, null);
+  });
+
   test("revoked token → visitor (no CSRF demanded)", async () => {
     const token = addUser(1, "amy");
     tables[USER_TABLE][0].token = "rotated";
@@ -438,6 +466,10 @@ describe("OptionalTokenFilter", () => {
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe("resolveSessionUser", () => {
+  test("a session from before external ids (numeric id) → null, so the upgrade is a 401", async () => {
+    assert.equal(await resolveSessionUser(oldSession(addUser(5, "amy"))), null);
+  });
+
   test("missing / garbage / revoked → null; DB failure throws (M2); valid → user from the DB row", async () => {
     assert.equal(await resolveSessionUser(undefined), null);
     assert.equal(await resolveSessionUser(""), null);
@@ -446,6 +478,7 @@ describe("resolveSessionUser", () => {
     const token = addUser(5, "amy", { roles: '["OWNER"]' });
     const user = await resolveSessionUser(token);
     assert.equal(user?.id, 5);
+    assert.equal(user?.externalId, "extUser5");
     assert.deepEqual(user?.roles, ["OWNER"]);
     assert.equal(user?.username, "amy");
 
@@ -541,12 +574,13 @@ describe("RequestApiKeyFilter", () => {
     assert.equal((await withKey(`ss_${RAW}`)).status, 200);
   });
 
-  test("the raw key never reaches the log line", async () => {
-    tables[USER_TABLE].push({ id: 9, username: "amy", record_status: "A" });
+  test("the raw key never reaches the log line, which names the owner by external id", async () => {
+    tables[USER_TABLE].push({ id: 9, external_id: "Ab3dE9fG", username: "amy", record_status: "A" });
     addSsKey(9, RAW);
     const { res, log } = await withLog(() => withKey(`ss_${RAW}`));
     assert.equal(res.status, 200);
     assert.ok(!log.line.includes(RAW));
+    assert.match(log.line, / u:Ab3dE9fG$/);
   });
 
   test("a failed lookup is answered 500 and logged as an error", async () => {
@@ -565,7 +599,7 @@ describe("RequestApiKeyFilter", () => {
       findOneCalls.map((c) => [c.table, [...c.columns]]),
       [
         [SIRI_KEY_TABLE, ["user_id"]],
-        [USER_TABLE, ["id"]],
+        [USER_TABLE, ["id", "external_id"]],
       ],
     );
   });
@@ -619,6 +653,13 @@ describe("RequestHeaderFilter", () => {
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe("RestRequestLogger", () => {
+  test("a signed-in request's line ends with the user's external id, never the row id or username", async () => {
+    const token = addUser(7, "amy");
+    const { log } = await withLog(() => request("GET", "/auth", { headers: { Cookie: authCookie(token) } }));
+    assert.match(log.line, / u:extUser7$/);
+    assert.ok(!log.line.includes("amy"), log.line);
+  });
+
   test("one line per request: status, method, path, source, time, IP; never the query string or body", async () => {
     const { res, log } = await withLog(() =>
       request("GET", "/raw/x?status=200&password=hunter2", { headers: { "X-Real-IP": "203.0.113.9" } }),

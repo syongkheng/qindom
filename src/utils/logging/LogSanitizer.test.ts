@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { REDACTED, maskEmail, maskNric, maskTail, sanitizePath, sanitizeText } from "./LogSanitizer.js";
+import { REDACTED, maskEmail, maskNric, maskTail, sanitizeError, sanitizePath, sanitizeText } from "./LogSanitizer.js";
+import { generateExternalId } from "../ExternalIdUtilities.js";
 import { logger } from "./Logger.js";
 
 describe("masking rules", () => {
@@ -178,5 +179,34 @@ describe("logger (PM2 lines)", () => {
     logger.warn("Mailer", "SMTP 550 for alice@example.com, otp=123456");
     assert.match(lines[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}  WARN Mailer \| /);
     assert.ok(lines[0].endsWith("SMTP 550 for a****@example.com, otp=[Redacted]"), lines[0]);
+  });
+});
+
+describe("external ids stay readable", () => {
+  test("in every place a log line or request record names one", () => {
+    // a fixed sequence, so a failure is the same failure every run
+    let seed = 1;
+    const random = (max: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % max;
+    };
+    // the look-alikes: all digits but one, and shaped like the start of a phone or NRIC
+    const ids = ["9123456a", "a9123456", "6591234b", "S123456A", "G123456Z", "3123456x"];
+    for (let i = 0; i < 5000; i++) ids.push(generateExternalId(random));
+
+    for (const id of ids) {
+      for (const line of [
+        ` INFO 200 GET /applepay [budget] 12ms 5.6.7.8 u:${id}`,
+        `User ${id} changed the roles of user ${id} (["TRAVEL_R1"] -> ["TRAVEL_R4"])`,
+        `Failed to send the code to user ${id} (smtp down)`,
+        `Failed to send confirmation for RSVP ${id} (smtp down)`,
+        `User ${id} asked to add couple.awense.com: vercel=done cloudflare=done`,
+        id,
+      ]) {
+        assert.equal(sanitizeText(line), line);
+        assert.equal(sanitizeError(line), line);
+      }
+      assert.equal(sanitizePath(`/auth/admin/users/${id}/roles`), `/auth/admin/users/${id}/roles`);
+    }
   });
 });

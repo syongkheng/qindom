@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import { ControllerResponse } from "../models/responses/ControllerResponse.js";
-import { IDecodedTokenUser } from "../token/Token.types.js";
+import { IDecodedTokenUser, ISessionTokenPayload } from "../token/Token.types.js";
 import { ITB_AA_AUTH_USER } from "../models/databases/tb_aa_auth_user.js";
 import db from "../config/db/mysql.js";
 import { RecordStatus } from "../constants/RecordStatus.js";
@@ -12,7 +12,7 @@ import { parseRoles } from "../auth/Permission.js";
 import { handleException } from "../utils/RequestUtilities.js";
 
 const USER_TABLE = "tb_aa_auth_user";
-const SESSION_COLUMNS = ["id", "token", "roles"] as const;
+const SESSION_COLUMNS = ["id", "external_id", "token", "roles"] as const;
 const CSRF_HEADER = "x-csrf-token";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -57,17 +57,17 @@ function isCsrfValid(req: Request): boolean {
 
 /**
  * Checks the verified token is still the user's current token in the DB (single-session revocation:
- * logout / password change rotate it). Id and roles come from the DB row, not the JWT. Returns null
+ * logout / password change rotate it). Ids and roles come from the DB row, not the JWT. Returns null
  * when the user is gone or the token was rotated; a failed lookup throws the DB's error.
  */
-async function loadSessionUser(decoded: IDecodedTokenUser, token: string): Promise<IDecodedTokenUser | null> {
+async function loadSessionUser(decoded: ISessionTokenPayload, token: string): Promise<IDecodedTokenUser | null> {
   const user = await db.findOne<ITB_AA_AUTH_USER>(
     USER_TABLE,
     { username_system: `${decoded.username}_${decoded.system}`, record_status: RecordStatus.ACTIVE },
     SESSION_COLUMNS,
   );
   if (!user || user.token !== token) return null;
-  return { ...decoded, id: user.id!, roles: parseRoles(user.roles) };
+  return { ...decoded, id: user.id!, externalId: user.external_id!, roles: parseRoles(user.roles) };
 }
 
 /**
@@ -80,7 +80,7 @@ async function loadSessionUser(decoded: IDecodedTokenUser, token: string): Promi
  */
 export async function resolveSessionUser(token: string | undefined): Promise<IDecodedTokenUser | null> {
   if (!token) return null;
-  let decoded: IDecodedTokenUser;
+  let decoded: ISessionTokenPayload;
   try {
     decoded = verifyToken(token);
   } catch {
@@ -104,7 +104,7 @@ async function checkSession(req: Request, optional: boolean): Promise<SessionChe
   const token = req.cookies?.[JWT_COOKIE];
   if (!token) return { kind: "missing" };
 
-  let decoded: IDecodedTokenUser;
+  let decoded: ISessionTokenPayload;
   try {
     decoded = verifyToken(token);
   } catch (error) {
